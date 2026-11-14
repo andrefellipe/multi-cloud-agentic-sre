@@ -1,0 +1,86 @@
+{
+  "stage": "nfr-requirements",
+  "unit": "u1-walking-skeleton",
+  "upstream_ids": [
+    "REQ-110",
+    "REQ-111",
+    "REQ-112",
+    "REQ-120",
+    "REQ-121",
+    "REQ-130",
+    "REQ-131",
+    "REQ-132",
+    "REQ-140",
+    "REQ-141",
+    "REQ-150",
+    "REQ-151",
+    "REQ-152"
+  ],
+  "coverage": [
+    {
+      "id": "REQ-110",
+      "status": "OK",
+      "target": "REQ-110.1, REQ-110.2"
+    },
+    {
+      "id": "REQ-111",
+      "status": "OK",
+      "target": "REQ-111.1"
+    },
+    {
+      "id": "REQ-112",
+      "status": "OK",
+      "target": "REQ-112.1"
+    },
+    {
+      "id": "REQ-120",
+      "status": "OK",
+      "target": "REQ-120.1, REQ-120.2, REQ-120.3, REQ-120.4, REQ-120.5, REQ-120.6"
+    },
+    {
+      "id": "REQ-121",
+      "status": "OK",
+      "target": "REQ-121.1"
+    },
+    {
+      "id": "REQ-130",
+      "status": "OK",
+      "target": "REQ-130.1, REQ-130.2, REQ-130.3"
+    },
+    {
+      "id": "REQ-131",
+      "status": "OK",
+      "target": "REQ-131.1"
+    },
+    {
+      "id": "REQ-132",
+      "status": "OK",
+      "target": "REQ-132.1"
+    },
+    {
+      "id": "REQ-140",
+      "status": "OK",
+      "target": "REQ-140.1, REQ-140.2, REQ-140.3, REQ-140.4"
+    },
+    {
+      "id": "REQ-141",
+      "status": "OK",
+      "target": "REQ-141.1"
+    },
+    {
+      "id": "REQ-150",
+      "status": "OK",
+      "target": "REQ-150.1"
+    },
+    {
+      "id": "REQ-151",
+      "status": "OK",
+      "target": "REQ-151.1"
+    },
+    {
+      "id": "REQ-152",
+      "status": "OK",
+      "target": "REQ-152.1"
+    }
+  ]
+}

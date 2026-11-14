@@ -1,0 +1,28 @@
+## Review
+
+**Verdict:** READY
+**Reviewer:** aidlc-architecture-reviewer-agent
+**Date:** 2026-11-11T22:45:22Z
+**Iteration:** 1
+**Verdict Dictated:** no
+
+### Findings
+
+| ID | Severity | Location | Finding | Required action | Status |
+|---|---|---|---|---|---|
+| R-01 | Major | aidlc/spaces/default/intents/261110-agentic-sre-inception/construction/u1-walking-skeleton/functional-design/functional-spec.md > W1 step 4.4 (duplicate check first), S9, S12, S15; rules.md > BR2.2, BR3.10, BR4.2, BR4.5 | The recovery paths for a lost session and a failed session start rely on "the next alert for the service". Alertmanager repeats a still-firing alert with the same fingerprint and start time, so it gets the same key. BR2.2 stops that repeat as a duplicate before BR3.10 (stale release) or BR4.2 (re-request a session) can run, and S15 says exactly that. A persistent fault whose session died, or whose start was dead-lettered, stays stuck in `investigating` or `open` until the key expires (14 days) or a different alert arrives. S9 and S12 therefore hold only for a new-key alert. | Decide how a stuck incident is released when only duplicate alerts arrive. Either run the stale-session check and the session re-request on duplicates too (without changing the incident otherwise), or add a time-based sweep. Then correct S9, S12 and S15 and the matching rules. | New |
+| R-02 | Major | aidlc/spaces/default/intents/261110-agentic-sre-inception/construction/u1-walking-skeleton/functional-design/rules.md > BR3.5, BR3.6, BR5.7; entities.md > OpenIncidentMarker, AlertRef; functional-spec.md > S5 | A resolved notification finds its alert by looking for "an incident holding the same fingerprint and start time". The only lookup defined is the per-service marker, and BR5.7 removes the marker when the skeleton session ends, seconds after creation. A resolved notification usually arrives later, so it will mostly be recorded as `resolved_unmatched`, which contradicts S5. Matching a terminal incident also needs a fingerprint-to-incident lookup that the entities do not define, and it sits uneasily with BR3.6 (terminal is final). | Define how a resolved alert is located: an index or entity from fingerprint and start time to incident, or the inbound-event record of the firing key. Say that setting `resolved_at` on a terminal incident is allowed and is not a status change, and amend S5. | New |
+| R-03 | Minor | aidlc/spaces/default/intents/261110-agentic-sre-inception/construction/u1-walking-skeleton/functional-design/functional-spec.md > W5 step 1; entities.md > DeadLetterItem.kind | Replay is defined as sending the original message to the intake again. That works for `alert_notification` and `alert` items. A `session_start` item holds a SessionStartRequest, not an alert notification, so W1 and its idempotency rules do not apply to it. | Give `session_start` items their own replay path, for example re-sending to the agent runtime, and say how its double-start protection (BR4.4) applies. | New |
+| R-04 | Minor | aidlc/spaces/default/intents/261110-agentic-sre-inception/construction/u1-walking-skeleton/functional-design/rules.md > BR4.6; entities.md > IncidentTimestamps; functional-spec.md > W3 step 2 | `session_started` is described two ways: "when the runtime accepted the start" (BR4.6) and set by the session itself when it advances the incident to `investigating` (W3 step 2). `alert_fired` is required at creation but is redefined when a severity rise makes a later alert the trigger. AC3.1.1 measures these values. | Fix a single definition for `session_started`. State that `alert_fired` and `record_created` are overwritten when a later alert becomes the triggering alert, or keep the original and add a separate field. | New |
+| R-05 | Minor | aidlc/spaces/default/intents/261110-agentic-sre-inception/construction/u1-walking-skeleton/functional-design/entities.md > DenialCheckResult.access_reviews (min: 7); rules.md > BR7.1 | BR7.1 lists 8 verb and resource combinations (3 on pods, 2 on deployments, 3 on Secrets), each checked in the demo namespace and cluster-wide, which makes 16 checks. The entity minimum is 7. | Set the minimum to the real count (16), or list the exact required checks. | New |
+| R-06 | Minor | aidlc/spaces/default/intents/261110-agentic-sre-inception/construction/u1-walking-skeleton/functional-design/functional-spec.md > state machine table last row and text fallback | The text fallback ("Any non-terminal status except investigating's u1 path may also go to escalated") is confusing. The last table row leaves out `investigating`, which is covered only by the separate u1 row, so a kill switch or budget cap from `investigating` is not listed for u5 to u7. | List `investigating` explicitly in the generic escalation row and rewrite the fallback text to match. | New |
+
+### Validation Tool Results
+
+| Tool | Result | Interpretation |
+|---|---|---|
+| (none declared by the stage) | Not run | I checked cross-references by reading. All BR IDs cited in `traceability.json` exist in `rules.md`, and the entity names used in the workflows resolve in `entities.md`. |
+
+### Summary
+
+The design is implementable and traces to the unit's acceptance criteria. The two Major findings are both about gaps in the failure and recovery path. A stuck incident is never released when only same-key repeats arrive, and resolved notifications cannot be matched once the marker is gone. Neither blocks the happy-path skeleton, but both change what S5, S9, S12 and S15 promise, so weigh them before Code Generation. Total is 2 Major and 4 Minor, which gives READY under the verdict rules.
