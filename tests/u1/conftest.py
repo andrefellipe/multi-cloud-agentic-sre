@@ -25,8 +25,11 @@ import boto3
 import pytest
 from moto import mock_aws
 
+from agents.contracts.alert import AlertPayload, AlertRecord, AlertStatus
 from agents.contracts.incident import Incident
+from agents.contracts.session import SessionStartRequest
 from agents.ledger.items import from_item
+from agents.ledger.ledger import IncidentLedger
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 REGION = "us-east-1"
@@ -256,6 +259,54 @@ def create_pipeline(session: boto3.Session) -> Pipeline:
 def pipeline(aws: None) -> Pipeline:
     """A fresh incident table and queues in moto."""
     return create_pipeline(boto3.Session(region_name=REGION))
+
+
+@dataclass(frozen=True)
+class OpenedIncident:
+    """An open incident that needs a session, and the SessionStartRequest (C4) it produced."""
+
+    incident_id: str
+    request: SessionStartRequest
+    service: str
+    alertname: str
+    fingerprint: str
+
+
+@pytest.fixture
+def open_incident(pipeline: Pipeline, fake_clock: FakeClock) -> Callable[..., OpenedIncident]:
+    """Record a firing alert through the ledger, as the intake does, and return its incident.
+
+    The alert's start time is 25 seconds before the fake clock, so the incident's
+    ``alert_fired`` is 25 seconds before ``record_created``.
+    """
+
+    def open_one(
+        service: str = "payment",
+        *,
+        severity: str = "critical",
+        alertname: str = "PaymentErrorRatioHigh",
+        fingerprint: str = "a3f9c2e17b4d6085",
+    ) -> OpenedIncident:
+        ledger = IncidentLedger(
+            pipeline.dynamodb, pipeline.table_name, clock=fake_clock.now, sleep=lambda _: None
+        )
+        labels = {**DEMO_LABELS, "alertname": alertname, "severity": severity, "service": service}
+        payload = AlertPayload.model_validate(
+            {
+                "labels": labels,
+                "startsAt": (fake_clock.now() - timedelta(seconds=25)).isoformat(),
+                "fingerprint": fingerprint,
+            }
+        )
+        alert = AlertRecord.from_payload(payload, AlertStatus.FIRING, fake_clock.now())
+        applied = ledger.apply_alert(alert, fake_clock.now())
+        assert applied.incident_id is not None
+        assert applied.session_start is not None, "a critical alert's incident needs a session"
+        return OpenedIncident(
+            applied.incident_id, applied.session_start, service, alertname, fingerprint
+        )
+
+    return open_one
 
 
 class InterferingClient:

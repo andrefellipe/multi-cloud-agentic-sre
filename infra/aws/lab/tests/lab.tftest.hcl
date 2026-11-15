@@ -72,12 +72,28 @@ override_data {
   target = data.terraform_remote_state.permanent
   values = {
     outputs = {
-      rancher_certificate_arn = "arn:aws:acm:us-east-1:123456789012:certificate/00000000-0000-0000-0000-000000000000"
-      public_zone_id          = "Z0000000EXAMPLE"
-      ci_plan_role_name       = "sre-lab-ci-terraform-plan"
-      prometheus_workspace_id = "ws-00000000-0000-0000-0000-000000000000"
-      demo_log_group_name     = "/sre-lab/otel-demo"
+      rancher_certificate_arn                = "arn:aws:acm:us-east-1:123456789012:certificate/00000000-0000-0000-0000-000000000000"
+      public_zone_id                         = "Z0000000EXAMPLE"
+      ci_plan_role_name                      = "sre-lab-ci-terraform-plan"
+      prometheus_workspace_id                = "ws-00000000-0000-0000-0000-000000000000"
+      demo_log_group_name                    = "/sre-lab/otel-demo"
+      gateway_id                             = "sre-lab-tools-abcdefghij"
+      gateway_target_name                    = "k8s-read"
+      rancher_agent_credential_provider_name = "sre-lab-rancher-agent"
+      rancher_mcp_certificate_arn            = "arn:aws:acm:us-east-1:123456789012:certificate/11111111-1111-1111-1111-111111111111"
+      rancher_mcp_repository_name            = "sre-lab/rancher-ai-mcp"
     }
+  }
+}
+
+# The read server's repository holds an older release and the pinned one.
+override_data {
+  target = data.aws_ecr_images.rancher_mcp
+  values = {
+    image_ids = [
+      { image_tag = "v1.1.1", image_digest = "sha256:1111111111111111111111111111111111111111111111111111111111111111" },
+      { image_tag = "v1.2.0-alpha.5", image_digest = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+    ]
   }
 }
 
@@ -258,11 +274,220 @@ run "collector_role_waits_for_the_permanent_outputs" {
   }
 
   # The plan warns instead of failing, so CI can plan this root before you apply permanent.
-  expect_failures = [check.permanent_layer_has_the_collector_destinations]
+  expect_failures = [
+    check.permanent_layer_has_the_collector_destinations,
+    check.permanent_layer_has_the_gateway,
+    check.read_server_image_is_in_ecr,
+  ]
 
   assert {
     condition     = [for statement in data.aws_iam_policy_document.collector.statement : statement.sid] == ["WriteTraceSpansInThisRegion"]
     error_message = "Without the permanent layer's outputs, the role gets no metrics or logs permission."
+  }
+
+  # Without the Gateway's outputs and the image, no listener, no target, and no read server.
+  assert {
+    condition = (
+      length(aws_lb_listener.rancher_mcp) == 0
+      && length(aws_bedrockagentcore_api_key_credential_provider.rancher_agent) == 0
+      && length(aws_bedrockagentcore_gateway_target.k8s_read) == 0
+      && length(data.aws_ecr_images.rancher_mcp) == 0
+      && strcontains(nonsensitive(local.rancher_user_data), "readonly RANCHER_MCP_ENABLED='false'")
+      && local.rancher_mcp_manifest == ""
+    )
+    error_message = "Before the permanent layer has the Gateway, the lab plans no target and no read server."
+  }
+}
+
+# LC19 and the Gateway's k8s-read target (u1 PR 4, ADR-0002, ADR-0007), with the
+# IDs AWS would give the parts they connect.
+run "read_server_and_gateway_target_match_the_design" {
+  command = plan
+
+  override_resource {
+    target          = aws_security_group.gateway_endpoint
+    override_during = plan
+    values = {
+      id = "sg-0000000000gateway"
+    }
+  }
+
+  override_resource {
+    target          = aws_security_group.rancher_mcp_alb
+    override_during = plan
+    values = {
+      id = "sg-00000000000mcpalb"
+    }
+  }
+
+  override_resource {
+    target          = aws_security_group.rancher
+    override_during = plan
+    values = {
+      id = "sg-0000000000rancher"
+    }
+  }
+
+  override_resource {
+    target          = aws_lb.rancher_mcp
+    override_during = plan
+    values = {
+      arn      = "arn:aws:elasticloadbalancing:us-east-1:123456789012:loadbalancer/app/sre-lab-rancher-mcp/0123456789abcdef"
+      dns_name = "internal-sre-lab-rancher-mcp-123456789.us-east-1.elb.amazonaws.com"
+    }
+  }
+
+  override_resource {
+    target          = aws_secretsmanager_secret.rancher_agent_token
+    override_during = plan
+    values = {
+      arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:sre-lab/rancher-agent-token-AbCdEf"
+    }
+  }
+
+  override_resource {
+    target          = aws_bedrockagentcore_api_key_credential_provider.rancher_agent
+    override_during = plan
+    values = {
+      credential_provider_arn = "arn:aws:bedrock-agentcore:us-east-1:123456789012:token-vault/default/apikeycredentialprovider/sre-lab-rancher-agent"
+    }
+  }
+
+  # SD-9, ADR-0002: the pinned tag's image, by digest, read-only, in TLS mode, on the node port.
+  assert {
+    condition = (
+      local.rancher_mcp_image == "123456789012.dkr.ecr.us-east-1.amazonaws.com/sre-lab/rancher-ai-mcp@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      && strcontains(local.rancher_mcp_manifest, "image: ${local.rancher_mcp_image}")
+      && strcontains(local.rancher_mcp_manifest, "args: [\"serve\", \"--read-only\", \"--port=9092\"]")
+      && !strcontains(local.rancher_mcp_manifest, "--insecure")
+      && strcontains(local.rancher_mcp_manifest, "nodePort: 30992")
+      && strcontains(local.rancher_mcp_manifest, "readOnlyRootFilesystem: true")
+      && strcontains(local.rancher_mcp_manifest, "runAsNonRoot: true")
+      && output.rancher_mcp_image_digest == "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    )
+    error_message = "The read server must run the pinned image by digest, read-only and in TLS mode, on node port 30992."
+  }
+
+  # The manifest's Kubernetes access mirrors the upstream chart: two settings, two secrets.
+  assert {
+    condition = (
+      [for document in split("\n---\n", local.rancher_mcp_manifest) : yamldecode(document).kind] == [
+        "Namespace", "ServiceAccount", "ClusterRole", "ClusterRoleBinding", "Role", "RoleBinding", "Deployment", "Service",
+      ]
+      && yamldecode(split("\n---\n", local.rancher_mcp_manifest)[2]).rules == [{
+        apiGroups     = ["management.cattle.io"]
+        resources     = ["settings"]
+        resourceNames = ["internal-server-url", "internal-cacerts"]
+        verbs         = ["get"]
+      }]
+      && yamldecode(split("\n---\n", local.rancher_mcp_manifest)[4]).rules[0].resourceNames == ["cattle-mcp-tls", "cattle-mcp-ca"]
+    )
+    error_message = "The read server may read two Rancher settings and manage its own two certificate secrets, and nothing else."
+  }
+
+  # The user data installs the ECR credential provider at its pinned SHA-256, and the manifest.
+  assert {
+    condition = alltrue([
+      for expected in [
+        "readonly RANCHER_MCP_ENABLED='true'",
+        "readonly ECR_PROVIDER_VERSION='v1.31.7'",
+        "7644623e4ec9ad443ab352a8a5800a5180ee28741288be805286ba72bb8e7164",
+        "kind: CredentialProviderConfig",
+        "printf '%s' '${base64encode(local.rancher_mcp_manifest)}' | base64 --decode > \"$MANIFESTS/rancher-mcp.yaml\"",
+      ] : strcontains(nonsensitive(local.rancher_user_data), expected)
+    ])
+    error_message = "The user data must install the pinned credential provider and the read server's manifest."
+  }
+
+  # The host may pull from the read server's repository, and from no other.
+  assert {
+    condition = (
+      { for s in data.aws_iam_policy_document.rancher_host_pull.statement : s.sid => s.actions } == {
+        EcrSignIn              = toset(["ecr:GetAuthorizationToken"])
+        PullTheReadServerImage = toset(["ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer"])
+      }
+      && data.aws_iam_policy_document.rancher_host_pull.statement[1].resources == toset(["arn:aws:ecr:us-east-1:123456789012:repository/sre-lab/rancher-ai-mcp"])
+    )
+    error_message = "The Rancher host may pull the read server's image only."
+  }
+
+  # ADR-0002: an internal load balancer that keeps R_token; the Rancher ones keep dropping invalid headers.
+  assert {
+    condition = (
+      aws_lb.rancher_mcp.internal
+      && !aws_lb.rancher_mcp.drop_invalid_header_fields
+      && alltrue([for balancer in aws_lb.rancher : balancer.drop_invalid_header_fields])
+      && aws_lb_target_group.rancher_mcp.protocol == "HTTPS"
+      && aws_lb_target_group.rancher_mcp.port == 30992
+      && aws_lb_target_group.rancher_mcp.health_check[0].path == "/"
+      && aws_lb_target_group.rancher_mcp.health_check[0].matcher == "200-499"
+      && aws_lb_target_group_attachment.rancher_mcp.port == 30992
+      && aws_lb_listener.rancher_mcp[0].ssl_policy == "ELBSecurityPolicy-TLS13-1-2-2021-06"
+      && nonsensitive(aws_lb_listener.rancher_mcp[0].certificate_arn) == "arn:aws:acm:us-east-1:123456789012:certificate/11111111-1111-1111-1111-111111111111"
+    )
+    error_message = "The MCP load balancer must keep R_token, use the permanent layer's certificate, and reach the server on its node port."
+  }
+
+  # SD-7: the Gateway endpoint reaches the load balancer, and the load balancer the node port, and nothing else.
+  assert {
+    condition = (
+      aws_security_group_rule.gateway_endpoint_to_rancher_mcp_alb.type == "egress"
+      && aws_security_group_rule.gateway_endpoint_to_rancher_mcp_alb.security_group_id == "sg-0000000000gateway"
+      && aws_security_group_rule.gateway_endpoint_to_rancher_mcp_alb.source_security_group_id == "sg-00000000000mcpalb"
+      && aws_security_group_rule.rancher_mcp_alb_from_gateway_endpoint.type == "ingress"
+      && aws_security_group_rule.rancher_mcp_alb_from_gateway_endpoint.security_group_id == "sg-00000000000mcpalb"
+      && aws_security_group_rule.rancher_mcp_alb_from_gateway_endpoint.source_security_group_id == "sg-0000000000gateway"
+      && aws_security_group_rule.rancher_mcp_alb_from_gateway_endpoint.from_port == 443
+      && aws_security_group_rule.read_server_from_rancher_mcp_alb.security_group_id == "sg-0000000000rancher"
+      && aws_security_group_rule.read_server_from_rancher_mcp_alb.source_security_group_id == "sg-00000000000mcpalb"
+      && aws_security_group_rule.read_server_from_rancher_mcp_alb.from_port == 30992
+      && aws_security_group_rule.read_server_from_rancher_mcp_alb.to_port == 30992
+      && aws_security_group_rule.rancher_mcp_alb_to_read_server.source_security_group_id == "sg-0000000000rancher"
+    )
+    error_message = "Only the Gateway endpoint may reach the MCP load balancer, and only that load balancer the read server's port."
+  }
+
+  # SD-4, REQ-103.1: the token comes from its secret at call time, as the JSON key token.
+  assert {
+    condition = (
+      aws_bedrockagentcore_api_key_credential_provider.rancher_agent[0].name == "sre-lab-rancher-agent"
+      && aws_bedrockagentcore_api_key_credential_provider.rancher_agent[0].api_key_secret_source == "EXTERNAL"
+      && aws_bedrockagentcore_api_key_credential_provider.rancher_agent[0].api_key_secret_config[0].secret_id == "arn:aws:secretsmanager:us-east-1:123456789012:secret:sre-lab/rancher-agent-token-AbCdEf"
+      && aws_bedrockagentcore_api_key_credential_provider.rancher_agent[0].api_key_secret_config[0].json_key == "token"
+      && aws_bedrockagentcore_api_key_credential_provider.rancher_agent[0].api_key == null
+    )
+    error_message = "The credential provider must read the token from sre-lab/rancher-agent-token, key token, and hold no copy."
+  }
+
+  # C9, ADR-0002: one target, one listing tool, the token in R_token, reached privately.
+  assert {
+    condition = (
+      aws_bedrockagentcore_gateway_target.k8s_read[0].gateway_identifier == "sre-lab-tools-abcdefghij"
+      && aws_bedrockagentcore_gateway_target.k8s_read[0].name == "k8s-read"
+      && nonsensitive(aws_bedrockagentcore_gateway_target.k8s_read[0].target_configuration[0].mcp[0].mcp_server[0].endpoint) == "https://rancher-mcp.example.com/mcp"
+      && [
+        for tool in jsondecode(aws_bedrockagentcore_gateway_target.k8s_read[0].target_configuration[0].mcp[0].mcp_server[0].mcp_tool_schema[0].inline_payload[0].payload).tools : tool.name
+      ] == ["listKubernetesResources"]
+      && jsondecode(aws_bedrockagentcore_gateway_target.k8s_read[0].target_configuration[0].mcp[0].mcp_server[0].mcp_tool_schema[0].inline_payload[0].payload).tools[0].inputSchema.required == ["cluster", "namespace", "kind"]
+      && aws_bedrockagentcore_gateway_target.k8s_read[0].credential_provider_configuration[0].api_key[0].provider_arn == "arn:aws:bedrock-agentcore:us-east-1:123456789012:token-vault/default/apikeycredentialprovider/sre-lab-rancher-agent"
+      && aws_bedrockagentcore_gateway_target.k8s_read[0].credential_provider_configuration[0].api_key[0].credential_location == "HEADER"
+      && aws_bedrockagentcore_gateway_target.k8s_read[0].credential_provider_configuration[0].api_key[0].credential_parameter_name == "R_token"
+      && aws_bedrockagentcore_gateway_target.k8s_read[0].credential_provider_configuration[0].api_key[0].credential_prefix == null
+      && aws_bedrockagentcore_gateway_target.k8s_read[0].private_endpoint[0].managed_vpc_resource[0].endpoint_ip_address_type == "IPV4"
+      && aws_bedrockagentcore_gateway_target.k8s_read[0].private_endpoint[0].managed_vpc_resource[0].security_group_ids == toset(["sg-0000000000gateway"])
+      && aws_bedrockagentcore_gateway_target.k8s_read[0].private_endpoint[0].managed_vpc_resource[0].routing_domain == "internal-sre-lab-rancher-mcp-123456789.us-east-1.elb.amazonaws.com"
+    )
+    error_message = "The k8s-read target must list one tool, send the token in R_token, and reach the server through the private endpoint."
+  }
+
+  # The runtime finds the cluster through this parameter, which configure_rancher.py fills.
+  assert {
+    condition = (
+      aws_ssm_parameter.rancher_cluster_id.name == "/sre-lab/rancher-cluster-id"
+      && aws_ssm_parameter.rancher_cluster_id.type == "String"
+      && nonsensitive(aws_ssm_parameter.rancher_cluster_id.value) == "unset"
+    )
+    error_message = "The cluster ID parameter must start as unset, for configure_rancher.py to fill."
   }
 }
 

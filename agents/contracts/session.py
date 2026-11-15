@@ -9,12 +9,24 @@ role's unit owns its payload, so the payload is kept as plain JSON here.
 from __future__ import annotations
 
 from enum import StrEnum
-from typing import Literal, Self
+from typing import Final, Literal, Self
 
 from pydantic import Field, JsonValue, model_validator
 
 from agents.contracts.common import ContractModel, Instant, NonEmptyStr
 from agents.contracts.incident import ToolCallRecord
+
+RUNTIME_SESSION_PREFIX: Final = "sre-lab-incident-"
+
+
+def runtime_session_id(incident_id: str) -> str:
+    """The agent runtime session of an incident: one per incident (C4, BR4.4).
+
+    The session starter sends every start for an incident to this session, so a
+    repeated start reaches the session that may already be running. AgentCore takes
+    a session ID of 33 characters or more; an incident ID, a ULID, has 26.
+    """
+    return f"{RUNTIME_SESSION_PREFIX}{incident_id}"
 
 
 class SessionKind(StrEnum):

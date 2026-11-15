@@ -39,10 +39,9 @@ resource "aws_sqs_queue" "dead_letters" {
   sqs_managed_sse_enabled   = true
 }
 
-# LC4: the intake hands session starts here and returns (PD-1). A start that
-# fails is received again after 30 s, 3 receives in all, then moves to LC8
-# (SC-3, BR4.5). The session starter that reads it arrives with u1's last pull
-# request; until then, requests wait here for a day.
+# LC4: the intake hands session starts here and returns (PD-1). The session
+# starter reads it (starter.tf). A start that fails is received again after 30 s,
+# 3 receives in all, then moves to LC8 (SC-3, BR4.5).
 resource "aws_sqs_queue" "session_starts" {
   name                       = "sre-lab-session-starts"
   visibility_timeout_seconds = 30

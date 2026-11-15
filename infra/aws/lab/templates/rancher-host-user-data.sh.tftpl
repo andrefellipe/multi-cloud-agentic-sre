@@ -4,9 +4,13 @@
 # it once, as root. It:
 #   1. downloads K3s, the K3s install script and the Rancher chart at pinned
 #      versions, and stops unless each matches its pinned SHA-256 (REQ-112.1);
-#   2. installs K3s, whose bundled Helm controller installs Rancher from the
+#   2. when the Kubernetes read server's image is in ECR (LC19, ADR-0007): adds
+#      the ECR credential provider for K3s's kubelet, verified the same way, and
+#      the read server's manifest. If that download fails, Rancher still
+#      installs, without the read server;
+#   3. installs K3s, whose bundled Helm controller installs Rancher from the
 #      verified chart, so no Helm client is downloaded;
-#   3. waits for the admin password that Rancher generates at first start, and
+#   4. waits for the admin password that Rancher generates at first start, and
 #      writes it to Secrets Manager (REQ-021.1). The password is never printed
 #      and never written to a file.
 # Output goes to the journal: journalctl -t rancher-bootstrap, through Session
@@ -23,19 +27,35 @@ readonly AWS_REGION='${region}'
 readonly BOOTSTRAP_DIR=/usr/local/lib/rancher-bootstrap
 readonly MANIFESTS=/var/lib/rancher/k3s/server/manifests
 readonly CHARTS=/var/lib/rancher/k3s/server/static/charts
+readonly RANCHER_MCP_ENABLED='${rancher_mcp_enabled}'
+readonly ECR_PROVIDER_VERSION='${ecr_credential_provider_version}'
+# K3s gives the kubelet these credential provider paths when they exist.
+readonly CREDENTIAL_PROVIDER_DIR=/var/lib/rancher/credentialprovider
 
-# download URL DESTINATION SHA256: fetch over HTTPS, keep the file only if its
-# SHA-256 matches, and stop the boot script otherwise.
-download() {
+# fetch_verified URL DESTINATION SHA256: fetch over HTTPS and keep the file only
+# if its SHA-256 matches; otherwise remove it and return non-zero.
+fetch_verified() {
   local url="$1" destination="$2" expected="$3"
-  curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
-    --retry 5 --retry-delay 5 --retry-all-errors --output "$destination.part" "$url"
+  if ! curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
+    --retry 5 --retry-delay 5 --retry-all-errors --output "$destination.part" "$url"; then
+    rm -f "$destination.part"
+    echo "Could not download $url." >&2
+    return 1
+  fi
   if ! printf '%s  %s\n' "$expected" "$destination.part" | sha256sum --check --status; then
     rm -f "$destination.part"
-    echo "SHA-256 mismatch for $url; stopping." >&2
-    exit 1
+    echo "SHA-256 mismatch for $url." >&2
+    return 1
   fi
   mv "$destination.part" "$destination"
+}
+
+# download URL DESTINATION SHA256: the same, and stop the boot script on failure.
+download() {
+  if ! fetch_verified "$@"; then
+    echo "Stopping: $1 is required." >&2
+    exit 1
+  fi
 }
 
 # wait_until SECONDS DESCRIPTION COMMAND...: run COMMAND every 10 s until it succeeds.
@@ -68,6 +88,33 @@ download "https://releases.rancher.com/server-charts/stable/rancher-$RANCHER_CHA
   "$CHARTS/rancher-$RANCHER_CHART_VERSION.tgz" '${rancher_chart_sha256}'
 chmod 0644 "$CHARTS/rancher-$RANCHER_CHART_VERSION.tgz"
 printf '%s' '${put_secret_value_b64}' | base64 --decode > "$BOOTSTRAP_DIR/put_secret_value.py"
+
+# The Kubernetes read server (LC19, ADR-0007), when its image is in ECR. K3s's
+# kubelet pulls it with ECR credentials from the instance role, through the
+# credential provider, which has to be in place before K3s starts.
+if [ "$RANCHER_MCP_ENABLED" = true ]; then
+  install -d -m 0755 "$CREDENTIAL_PROVIDER_DIR" "$CREDENTIAL_PROVIDER_DIR/bin"
+  if fetch_verified \
+    "https://artifacts.k8s.io/binaries/cloud-provider-aws/$ECR_PROVIDER_VERSION/linux/amd64/ecr-credential-provider-linux-amd64" \
+    "$CREDENTIAL_PROVIDER_DIR/bin/ecr-credential-provider" '${ecr_credential_provider_sha256}'; then
+    chmod 0755 "$CREDENTIAL_PROVIDER_DIR/bin/ecr-credential-provider"
+    cat > "$CREDENTIAL_PROVIDER_DIR/config.yaml" <<'EOF'
+apiVersion: kubelet.config.k8s.io/v1
+kind: CredentialProviderConfig
+providers:
+  - name: ecr-credential-provider
+    matchImages:
+      - "*.dkr.ecr.*.amazonaws.com"
+    defaultCacheDuration: "6h"
+    apiVersion: credentialprovider.kubelet.k8s.io/v1
+EOF
+    chmod 0644 "$CREDENTIAL_PROVIDER_DIR/config.yaml"
+    printf '%s' '${rancher_mcp_manifest_b64}' | base64 --decode > "$MANIFESTS/rancher-mcp.yaml"
+    echo "The read server (LC19) starts with K3s."
+  else
+    echo "Continuing without the read server (LC19): its credential provider could not be fetched." >&2
+  fi
+fi
 
 # Rancher, installed by K3s's Helm controller from the verified chart. TLS ends
 # at the two load balancers, which hold the ACM certificate and re-encrypt to

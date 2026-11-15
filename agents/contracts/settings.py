@@ -7,15 +7,15 @@ start-up with an error naming the variable.
 
 The entity's two deployment names live with the component that needs them: the
 lab topic with the intake (``LAB_TOPIC_ARN``), and the model ID with the session
-(u1's last pull request). The settings that only the session or Terraform use
-(the demo namespace, the step cap, the start attempts and the notice period)
-arrive with the code that reads them.
+(``SKELETON_MODEL_ID``, :mod:`agents.session.settings`). The demo namespace, the
+step cap and the start attempts arrived with the session and its starter, which
+read them. The notice period is the dead-letter alarm's period, set in Terraform.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Final
+from typing import Annotated, Final
 
 from pydantic import Field, ValidationError
 
@@ -23,6 +23,11 @@ from agents.contracts.common import ContractModel, NonEmptyStr
 
 ENV_PREFIX: Final = "SRE_"
 _LIST_FIELDS: Final = frozenset({"session_severities", "severity_order"})
+
+KubernetesName = Annotated[
+    str, Field(min_length=1, max_length=63, pattern=r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$")
+]
+"""A Kubernetes namespace name: a DNS label, at most 63 characters."""
 
 
 class SettingsError(ValueError):
@@ -49,8 +54,11 @@ class SkeletonSettings(ContractModel):
     idempotency_ttl_days: int = Field(default=14, ge=1)
     stale_session_minutes: int = Field(default=15, ge=5)
     ledger_write_attempts: int = Field(default=3, ge=1)
+    session_start_attempts: int = Field(default=3, ge=1, le=3)
     session_start_deadline_seconds: int = Field(default=120, ge=1)
     notifier_attempts: int = Field(default=3, ge=1)
+    demo_namespace: KubernetesName = "otel-demo"
+    skeleton_step_cap: int = Field(default=3, ge=1)
 
     @classmethod
     def from_environ(cls, environ: Mapping[str, str]) -> SkeletonSettings:

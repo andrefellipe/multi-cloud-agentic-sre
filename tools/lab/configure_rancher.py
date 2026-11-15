@@ -18,12 +18,16 @@ its 30-day expiry. In order, it:
 5. creates the ``sre-agent`` local user, with login access and nothing else;
 6. registers the EKS cluster as an imported cluster labelled ``cloud=aws``, binds
    ``sre-agent`` to it with ``agent-readonly``, prints the one ``kubectl apply``
-   command you run against EKS, and waits until the cluster is active;
+   command you run against EKS, and waits until the cluster is active. It then
+   writes the cluster's Rancher ID to the SSM parameter
+   ``/sre-lab/rancher-cluster-id``, where the agent runtime reads it at each
+   session, since every rebuild registers the cluster under a new ID;
 7. points Fleet at ``platform/`` on ``main`` of the public repository, over HTTPS
    with no credentials, for clusters labelled ``cloud=aws`` (REQ-022);
 8. issues the ``sre-agent`` API token with a 30-day expiry, writes it to the
-   Secrets Manager secret ``sre-lab/rancher-agent-token``, and deletes the tokens
-   earlier runs issued (REQ-050.1, REQ-103.1).
+   Secrets Manager secret ``sre-lab/rancher-agent-token`` as the JSON
+   ``{"token": ...}``, the key the Gateway's credential provider reads (ADR-0002),
+   and deletes the tokens earlier runs issued (REQ-050.1, REQ-103.1).
 
 It never prints a password, the Cognito client secret or a Rancher token, and it
 makes no write to the EKS cluster: you apply the registration manifest yourself.
@@ -40,6 +44,7 @@ run it again), 2 on a usage error.
 from __future__ import annotations
 
 import argparse
+import json
 import secrets
 import sys
 import time
@@ -75,6 +80,9 @@ LOGIN_ONLY_GLOBAL_ROLE = "user-base"
 FLEET_WORKSPACE = "fleet-default"
 GLOBAL_ROLE_BINDINGS = "/v1/management.cattle.io.globalrolebindings"
 AGENT_CREDENTIAL_DESCRIPTION = "sre-agent read token, issued by tools/lab/configure_rancher.py"
+# The Gateway's API key credential provider reads the token from this key of the
+# secret's JSON value (infra/aws/lab, apiKeySecretConfig.jsonKey; ADR-0002).
+TOKEN_JSON_KEY = "token"  # noqa: S105 - the name of a JSON key, not a secret
 MILLISECONDS_PER_DAY = 86_400_000
 
 
@@ -92,6 +100,8 @@ class Settings:
 
     region: str = "us-east-1"
     domain_parameter: str = "/sre-lab/domain-name"
+    # Created by infra/aws/lab holding "unset"; read by the agent runtime (LC6).
+    cluster_id_parameter: str = "/sre-lab/rancher-cluster-id"
     # Names of Secrets Manager secrets (the values never appear in this file).
     admin_credential_name: str = "sre-lab/rancher-admin-password"
     agent_credential_name: str = "sre-lab/rancher-agent-token"
@@ -305,6 +315,20 @@ def write_secret(client: SecretsManagerClient, secret_id: str, value: str) -> No
         raise ConfigureError(
             f"the secret {secret_id} does not exist; apply infra/aws/lab first"
         ) from error
+
+
+def write_cluster_id(ssm: SSMClient, name: str, cluster_id: str, console: Console) -> None:
+    """Record the cluster's Rancher ID in the parameter Terraform created, for the agent runtime."""
+    try:
+        current = ssm.get_parameter(Name=name)["Parameter"].get("Value", "")
+    except ssm.exceptions.ParameterNotFound as error:
+        raise ConfigureError(
+            f"the SSM parameter {name} does not exist; apply infra/aws/lab first"
+        ) from error
+    if current == cluster_id:
+        return
+    ssm.put_parameter(Name=name, Value=cluster_id, Type="String", Overwrite=True)
+    console.say(f"Cluster ID: {cluster_id} is in {name}.")
 
 
 def _find_user_pool(cognito: CognitoIdentityProviderClient, name: str) -> str:
@@ -739,7 +763,8 @@ def rotate_agent_token(
         )
         token = console.secret(_text(created, "token"))
         new_name = token.split(":", 1)[0]
-        write_secret(aws.secrets, settings.agent_credential_name, token)
+        secret_json = json.dumps({TOKEN_JSON_KEY: token})
+        write_secret(aws.secrets, settings.agent_credential_name, secret_json)
         # Rancher sets expiresAt on a token's first use, so read the stored token
         # back with itself: that shows its expiry and proves it signs in.
         with RancherAPI(rancher_url, token, console, transport) as stored:
@@ -785,6 +810,7 @@ def configure(
         cluster_id = ensure_cluster(api, settings.cluster_name, console)
         ensure_cluster_binding(api, cluster_id, user_id, role_template_id, console)
         ensure_cluster_active(api, cluster_id, settings, clock, console)
+        write_cluster_id(aws.ssm, settings.cluster_id_parameter, cluster_id, console)
         ensure_gitrepo(api, settings, console)
         rotate_agent_token(rancher_url, agent_password, aws, settings, console, transport)
         end_session(api, admin_session, console)

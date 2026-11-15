@@ -33,3 +33,18 @@ output "rancher_agent_token_secret" {
   description = "The secret configure_rancher.py writes the sre-agent token to."
   value       = aws_secretsmanager_secret.rancher_agent_token.name
 }
+
+output "rancher_cluster_id_parameter" {
+  description = "The SSM parameter configure_rancher.py writes the cluster's Rancher ID to; the agent runtime reads it."
+  value       = aws_ssm_parameter.rancher_cluster_id.name
+}
+
+output "rancher_mcp_image_digest" {
+  description = "The digest of the read server's image the Rancher host runs (LC19), or null when ECR has no image for the pinned tag."
+  value       = local.rancher_mcp_image_digest
+}
+
+output "gateway_target_id" {
+  description = "The Gateway's k8s-read target, or null until the permanent layer has the Gateway."
+  value       = try(aws_bedrockagentcore_gateway_target.k8s_read[0].target_id, null)
+}

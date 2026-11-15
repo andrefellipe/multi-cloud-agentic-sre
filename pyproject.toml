@@ -17,17 +17,29 @@ dependencies = [
 
 [dependency-groups]
 dev = [
-    "boto3-stubs[cloudwatch,cognito-idp,dynamodb,lambda,secretsmanager,sns,sqs,ssm,sts]>=1.44.1",
+    "boto3-stubs[bedrock-agentcore,bedrock-agentcore-control,cloudwatch,cognito-idp,dynamodb,lambda,logs,s3,secretsmanager,sns,sqs,ssm,sts]>=1.44.1",
     "moto[cloudwatch,cognitoidp,dynamodb,secretsmanager,sns,sqs,ssm,sts]>=5.2.5",
     "mypy>=2.4.1",
+    "opentelemetry-sdk==1.45.1",
     "pytest>=9.2.0",
     "pytest-cov>=7.1.0",
     "ruff>=0.17.4",
+]
+runtime = [
+    "aws-opentelemetry-distro==0.22.0",
+    "bedrock-agentcore==1.26.0",
+    "mcp==1.30.0",
+    "opentelemetry-api==1.45.1",
+    "strands-agents==1.65.0",
 ]
 
 [tool.uv]
 # Not built as a wheel: Lambda and runtime packages are assembled by tools/build/.
 package = false
+# `uv sync` installs the agent runtime's group too, so its code is linted, typed and
+# tested with the rest. tools/build/package.py leaves both groups out of the
+# functions' package, and puts only `runtime` in the agent runtime's.
+default-groups = ["dev", "runtime"]
 
 [tool.ruff]
 target-version = "py312"

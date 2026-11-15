@@ -71,7 +71,9 @@ def test_req_022_second_run_creates_nothing_and_only_rotates_the_token(
         "registration_tokens": len(rancher.registration_tokens),
         "gitrepos": len(rancher.gitrepos),
     }
-    first_token = lab_aws.secret_value(AGENT_CREDENTIAL)
+    first_token = lab_aws.agent_token()
+    cluster_id = next(iter(rancher.clusters))
+    assert lab_aws.cluster_id() == cluster_id
 
     assert run(configure_rancher, lab_aws, rancher, clock) == 0
 
@@ -96,7 +98,8 @@ def test_req_022_second_run_creates_nothing_and_only_rotates_the_token(
     agent_tokens = rancher.api_tokens_of("sre-agent")
     assert len(agent_tokens) == 1
     newest = f"{agent_tokens[0]['name']}:{agent_tokens[0]['key']}"
-    assert lab_aws.secret_value(AGENT_CREDENTIAL) == newest != first_token
+    assert lab_aws.agent_token() == newest != first_token
+    assert lab_aws.cluster_id() == cluster_id
 
 
 def test_req_103_agent_token_is_stored_with_30_day_expiry_and_never_printed(
@@ -108,8 +111,10 @@ def test_req_103_agent_token_is_stored_with_30_day_expiry_and_never_printed(
 ) -> None:
     """REQ-103.1, REQ-050.1: the sre-agent token lands in its Secrets Manager secret.
 
-    It expires in 30 days, the sessions the script opened are deleted, and no
-    password, client secret, token or token key appears in anything it prints.
+    It is stored as {"token": ...}, the JSON key the Gateway's credential provider
+    reads (ADR-0002). It expires in 30 days, the sessions the script opened are
+    deleted, and no password, client secret, token or token key appears in
+    anything it prints.
     """
     assert run(configure_rancher, lab_aws, rancher, clock) == 0
     out, err = capsys.readouterr()
@@ -117,8 +122,7 @@ def test_req_103_agent_token_is_stored_with_30_day_expiry_and_never_printed(
     agent_tokens = rancher.api_tokens_of("sre-agent")
     assert len(agent_tokens) == 1
     assert agent_tokens[0]["ttl"] == 30 * 86_400_000
-    stored = lab_aws.secret_value(AGENT_CREDENTIAL)
-    assert stored == f"{agent_tokens[0]['name']}:{agent_tokens[0]['key']}"
+    assert lab_aws.agent_token() == f"{agent_tokens[0]['name']}:{agent_tokens[0]['key']}"
     assert not [token for token in rancher.tokens.values() if token["kind"] == "session"]
     for value in secrets_in_play(lab_aws, rancher):
         assert value not in out
@@ -462,5 +466,28 @@ def test_req_050_cluster_that_never_turns_active_gets_no_agent_token(
     out, err = capsys.readouterr()
     assert out.count("kubectl apply -f https://rancher.example.com/v3/import/") == 1
     assert "did not turn Ready" in err
+    assert rancher.api_tokens_of("sre-agent") == []
+    assert lab_aws.secret_value(AGENT_CREDENTIAL) is None
+    assert lab_aws.cluster_id() == "unset"
+
+
+def test_req_034_missing_cluster_id_parameter_stops_before_the_agent_token(
+    configure_rancher: ModuleType,
+    lab_aws: Any,
+    rancher: Any,
+    clock: tuple[Any, Any],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """REQ-034: the agent runtime finds the cluster through /sre-lab/rancher-cluster-id.
+
+    infra/aws/lab creates that parameter. Without it, the script stops after the
+    cluster turns Ready, names the parameter, and issues no agent token.
+    """
+    lab_aws.session.client("ssm").delete_parameter(Name="/sre-lab/rancher-cluster-id")
+
+    assert run(configure_rancher, lab_aws, rancher, clock) == 1
+
+    err = capsys.readouterr().err
+    assert "/sre-lab/rancher-cluster-id does not exist; apply infra/aws/lab first" in err
     assert rancher.api_tokens_of("sre-agent") == []
     assert lab_aws.secret_value(AGENT_CREDENTIAL) is None

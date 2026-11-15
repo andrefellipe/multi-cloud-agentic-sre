@@ -1,8 +1,11 @@
 # The Rancher host (LC17): one t3.large with Ubuntu 24.04, running K3s and Rancher
 # at pinned versions, installed at first boot by templates/rancher-host-user-data.sh.tftpl.
 # No SSH and no key pair: administration goes through Session Manager. It answers
-# on 443 only to the two load balancers (network.tf). Rancher generates its own
-# admin password, which the host writes to Secrets Manager; Terraform never sees it.
+# on 443 only to the two load balancers (network.tf), and on the read server's
+# node port only to the MCP load balancer (rancher_mcp.tf). Rancher generates its
+# own admin password, which the host writes to Secrets Manager; Terraform never
+# sees it. K3s on the host also runs the Kubernetes read server (LC19, ADR-0007),
+# when its image is in ECR at first boot.
 
 data "aws_iam_policy_document" "rancher_host_trust" {
   statement {
@@ -17,7 +20,7 @@ data "aws_iam_policy_document" "rancher_host_trust" {
 
 resource "aws_iam_role" "rancher_host" {
   name               = "sre-lab-rancher-host"
-  description        = "Rancher host: Session Manager, and writing the generated admin password."
+  description        = "Rancher host: Session Manager, writing the generated admin password, pulling the read server image."
   assume_role_policy = data.aws_iam_policy_document.rancher_host_trust.json
 }
 
@@ -41,6 +44,28 @@ resource "aws_iam_role_policy" "rancher_host" {
   policy = data.aws_iam_policy_document.rancher_host.json
 }
 
+# LC19: K3s's kubelet pulls the read server's image from the permanent layer's
+# repository, and from no other. ECR's sign-in token has no resource to scope.
+data "aws_iam_policy_document" "rancher_host_pull" {
+  statement {
+    sid       = "EcrSignIn"
+    actions   = ["ecr:GetAuthorizationToken"]
+    resources = ["*"]
+  }
+
+  statement {
+    sid       = "PullTheReadServerImage"
+    actions   = ["ecr:BatchGetImage", "ecr:GetDownloadUrlForLayer"]
+    resources = ["arn:${local.partition}:ecr:${local.region}:${local.account_id}:repository/${coalesce(local.rancher_mcp_repository_name, "sre-lab/rancher-ai-mcp")}"]
+  }
+}
+
+resource "aws_iam_role_policy" "rancher_host_pull" {
+  name   = "pull-read-server-image"
+  role   = aws_iam_role.rancher_host.id
+  policy = data.aws_iam_policy_document.rancher_host_pull.json
+}
+
 resource "aws_iam_instance_profile" "rancher_host" {
   name = "sre-lab-rancher-host"
   role = aws_iam_role.rancher_host.name
@@ -59,6 +84,16 @@ locals {
     rancher_chart_sha256  = var.rancher_chart_sha256
     # The host has no AWS CLI; this standard-library script writes the password.
     put_secret_value_b64 = filebase64("${path.module}/../../../tools/lab/rancher_host/put_secret_value.py")
+    # LC19, only when its image is in ECR (rancher_mcp.tf).
+    rancher_mcp_enabled             = local.rancher_mcp_image == null ? "false" : "true"
+    rancher_mcp_manifest_b64        = local.rancher_mcp_image == null ? "" : base64encode(local.rancher_mcp_manifest)
+    ecr_credential_provider_version = var.ecr_credential_provider_version
+    ecr_credential_provider_sha256  = var.ecr_credential_provider_sha256
+  })
+
+  rancher_mcp_manifest = local.rancher_mcp_image == null ? "" : templatefile("${path.module}/templates/rancher-mcp.yaml.tftpl", {
+    image     = local.rancher_mcp_image
+    node_port = local.rancher_mcp_node_port
   })
 }
 
@@ -103,6 +138,7 @@ resource "aws_instance" "rancher" {
 
   depends_on = [
     aws_iam_role_policy.rancher_host,
+    aws_iam_role_policy.rancher_host_pull,
     aws_secretsmanager_secret_policy.rancher_admin_password,
   ]
 }

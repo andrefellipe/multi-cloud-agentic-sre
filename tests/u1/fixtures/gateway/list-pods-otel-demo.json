@@ -1,0 +1,45 @@
+{
+  "llm": [
+    {
+      "apiVersion": "v1",
+      "kind": "Pod",
+      "metadata": {
+        "name": "payment-7c9d5f6b8-x2k4q",
+        "namespace": "otel-demo",
+        "labels": {"app.kubernetes.io/name": "payment"},
+        "uid": "00000000-0000-4000-8000-000000000001"
+      },
+      "spec": {"containers": [{"name": "payment", "image": "ghcr.io/open-telemetry/demo:3.1.0-payment"}]},
+      "status": {"phase": "Running"}
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Pod",
+      "metadata": {
+        "name": "checkout-5b6c7d8e9-r7t2m",
+        "namespace": "otel-demo",
+        "labels": {"app.kubernetes.io/name": "checkout"},
+        "uid": "00000000-0000-4000-8000-000000000002"
+      },
+      "spec": {"containers": [{"name": "checkout", "image": "ghcr.io/open-telemetry/demo:3.1.0-checkout"}]},
+      "status": {"phase": "Running"}
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Pod",
+      "metadata": {
+        "name": "flagd-6d7e8f9a0-p3q8w",
+        "namespace": "otel-demo",
+        "labels": {"app.kubernetes.io/name": "flagd"},
+        "uid": "00000000-0000-4000-8000-000000000003"
+      },
+      "spec": {"containers": [{"name": "flagd", "image": "ghcr.io/open-feature/flagd:v0.16.0"}]},
+      "status": {"phase": "Running"}
+    }
+  ],
+  "uiContext": [
+    {"namespace": "otel-demo", "kind": "Pod", "cluster": "c-lab01", "name": "payment-7c9d5f6b8-x2k4q", "type": "pod"},
+    {"namespace": "otel-demo", "kind": "Pod", "cluster": "c-lab01", "name": "checkout-5b6c7d8e9-r7t2m", "type": "pod"},
+    {"namespace": "otel-demo", "kind": "Pod", "cluster": "c-lab01", "name": "flagd-6d7e8f9a0-p3q8w", "type": "pod"}
+  ]
+}

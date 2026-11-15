@@ -32,7 +32,10 @@ locals {
   region     = data.aws_region.current.region
 
   # Built from the SSM value, never from the zone's name, so it stays sensitive.
-  domain_name  = data.aws_ssm_parameter.domain_name.value
-  rancher_fqdn = "rancher.${local.domain_name}"
-  rancher_url  = "https://${local.rancher_fqdn}"
+  domain_name      = data.aws_ssm_parameter.domain_name.value
+  rancher_fqdn     = "rancher.${local.domain_name}"
+  rancher_url      = "https://${local.rancher_fqdn}"
+  rancher_mcp_fqdn = "rancher-mcp.${local.domain_name}"
+
+  agentcore_arn_prefix = "arn:${local.partition}:bedrock-agentcore:${local.region}:${local.account_id}"
 }

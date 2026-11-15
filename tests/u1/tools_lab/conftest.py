@@ -27,6 +27,7 @@ DOMAIN = "example.com"
 RANCHER_HOST = f"rancher.{DOMAIN}"
 ADMIN_CREDENTIAL = "sre-lab/rancher-admin-password"
 AGENT_CREDENTIAL = "sre-lab/rancher-agent-token"
+CLUSTER_ID_PARAMETER = "/sre-lab/rancher-cluster-id"
 
 JSON = dict[str, Any]
 
@@ -99,6 +100,20 @@ class LabAws:
         except client.exceptions.ResourceNotFoundException:
             return None
 
+    def agent_token(self) -> str | None:
+        """The sre-agent token, from the JSON the Gateway's credential provider reads."""
+        stored = self.secret_value(AGENT_CREDENTIAL)
+        if stored is None:
+            return None
+        value = json.loads(stored)
+        assert list(value) == ["token"], "the secret holds one key, token"
+        return str(value["token"])
+
+    def cluster_id(self) -> str:
+        """What the cluster ID parameter, created by infra/aws/lab, holds now."""
+        parameter = self.session.client("ssm").get_parameter(Name=CLUSTER_ID_PARAMETER)
+        return parameter["Parameter"]["Value"]
+
     def set_mfa(self, configuration: str) -> None:
         self.session.client("cognito-idp").set_user_pool_mfa_config(
             UserPoolId=self.user_pool_id,
@@ -109,7 +124,7 @@ class LabAws:
 
 @pytest.fixture
 def lab_aws(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[LabAws]:
-    """A fake account holding the SSM parameter, both secrets and the Cognito pool."""
+    """A fake account holding the SSM parameters, both secrets and the Cognito pool."""
     for name in ("AWS_PROFILE", "AWS_DEFAULT_PROFILE"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("AWS_CONFIG_FILE", str(tmp_path / "no-config"))
@@ -120,9 +135,9 @@ def lab_aws(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[LabAws]
     monkeypatch.setenv("AWS_DEFAULT_REGION", REGION)
     with mock_aws():
         session = boto3.Session(region_name=REGION)
-        session.client("ssm").put_parameter(
-            Name="/sre-lab/domain-name", Value=DOMAIN, Type="String"
-        )
+        ssm = session.client("ssm")
+        ssm.put_parameter(Name="/sre-lab/domain-name", Value=DOMAIN, Type="String")
+        ssm.put_parameter(Name=CLUSTER_ID_PARAMETER, Value="unset", Type="String")
         admin_password = secrets.token_urlsafe(40)
         sm = session.client("secretsmanager")
         sm.create_secret(Name=ADMIN_CREDENTIAL, SecretString=admin_password)
