@@ -5,7 +5,9 @@
 - Queue sends (SQS): 2 s, with 2 retries.
 - Secret reads (Secrets Manager) and metric reads (CloudWatch): 2 s, with 2 retries.
 
-botocore counts the first try among ``max_attempts``.
+Each limit is botocore's ``total_max_attempts``, which counts the first try.
+botocore's ``max_attempts`` counts retries only: ``max_attempts: 1`` would mean
+two attempts in all.
 """
 
 from __future__ import annotations
@@ -17,13 +19,13 @@ from botocore.config import Config
 QUEUE_SEND_ATTEMPTS: Final = 3
 
 LEDGER_CLIENT_CONFIG: Final = Config(
-    connect_timeout=2, read_timeout=2, retries={"max_attempts": 1, "mode": "standard"}
+    connect_timeout=2, read_timeout=2, retries={"total_max_attempts": 1, "mode": "standard"}
 )
 QUEUE_CLIENT_CONFIG: Final = Config(
     connect_timeout=2,
     read_timeout=2,
-    retries={"max_attempts": QUEUE_SEND_ATTEMPTS, "mode": "standard"},
+    retries={"total_max_attempts": QUEUE_SEND_ATTEMPTS, "mode": "standard"},
 )
 READ_CLIENT_CONFIG: Final = Config(
-    connect_timeout=2, read_timeout=2, retries={"max_attempts": 3, "mode": "standard"}
+    connect_timeout=2, read_timeout=2, retries={"total_max_attempts": 3, "mode": "standard"}
 )
