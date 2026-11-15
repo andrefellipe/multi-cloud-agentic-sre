@@ -1,6 +1,5 @@
-# The alarms of monitoring-design.md for the intake, the ledger and the
-# notifier (OD-4, REQ-140.4, REQ-120.6). The session's two alarms, start
-# failures and slow session, arrive with the session starter and the runtime.
+# The alarms of monitoring-design.md for the intake, the ledger, the notifier,
+# the session starter and the agent runtime (OD-4, REQ-140.4, REQ-120.6).
 #
 # Only "dead letters waiting" acts: it publishes to the operations alarm topic,
 # which runs the notifier (REQ-140.2). The others are "CloudWatch only" in
@@ -59,6 +58,22 @@ locals {
       threshold   = 60
       description = "An alert took more than 60 seconds to reach its incident record (REQ-120.1)."
     }
+    "start-failures" = {
+      metric      = "SessionStartFailures"
+      component   = "starter"
+      statistic   = "Sum"
+      comparison  = "GreaterThanOrEqualToThreshold"
+      threshold   = 1
+      description = "The agent runtime refused or did not answer a session start; the queue retries it, then dead-letters it (REQ-034, BR4.5)."
+    }
+    "slow-session" = {
+      metric      = "AlertToSessionSeconds"
+      component   = "session"
+      statistic   = "Maximum"
+      comparison  = "GreaterThanThreshold"
+      threshold   = 120
+      description = "An alert took more than 120 seconds to start its session (REQ-120.2)."
+    }
   }
 }
 
@@ -83,6 +98,7 @@ resource "aws_cloudwatch_metric_alarm" "throttles" {
   for_each = {
     intake   = aws_lambda_function.intake.function_name
     notifier = aws_lambda_function.notifier.function_name
+    starter  = aws_lambda_function.starter.function_name
   }
 
   alarm_name          = "sre-lab-${each.key}-throttles"

@@ -1,17 +1,18 @@
-"""Fixtures for the tests of tools/build/package.py (plan Step 30).
+"""Fixtures for the tests of tools/build/package.py (plan Steps 30 and 36).
 
 The tests build from a small repository in a temporary folder, with an installer
 that writes the kinds of file a real ``uv pip install --target`` leaves: package
-code, a compiled module, wheel metadata and installation records, a ``bin/``
-script with its interpreter path, a bytecode cache and uv's ``.lock`` file. No
+code, a compiled module, wheel metadata and installation records, ``bin/``
+scripts with their interpreter paths, a bytecode cache and uv's ``.lock`` file.
+For the agent runtime's package it also leaves ``opentelemetry-instrument``. No
 test reaches the network; CI's ``make package`` step runs the real installer.
 """
 
 import importlib.util
 import sys
-from collections.abc import Callable
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 
 import pytest
 
@@ -29,6 +30,37 @@ INSTALLED = {
     "pkg_a/__pycache__/__init__.cpython-313.pyc": b"\x00\x01",
     ".lock": b"",
 }
+RUNTIME_INSTALLED = {
+    "bin/opentelemetry-instrument": (
+        b"#!/Users/someone/project/.venv/bin/python3\n"
+        b"import sys\n"
+        b"from opentelemetry.instrumentation.auto_instrumentation import run\n"
+        b"sys.exit(run())\n"
+    ),
+    "opentelemetry/__init__.py": b"",
+}
+
+
+class FakeInstaller:
+    """Writes what installing a package's dependencies leaves, and keeps what it was asked."""
+
+    def __init__(self) -> None:
+        self.kinds: list[Any] = []
+        self.extra: dict[str, bytes] = {}
+        self.left_out: set[str] = set()
+
+    def __call__(self, root: Path, target: Path, kind: Any) -> None:
+        self.kinds.append(kind)
+        files = dict(INSTALLED)
+        if kind.groups:
+            files.update(RUNTIME_INSTALLED)
+        files.update(self.extra)
+        for name, content in files.items():
+            if name in self.left_out:
+                continue
+            path = target / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content)
 
 
 @pytest.fixture(scope="session")
@@ -44,26 +76,19 @@ def package_script() -> ModuleType:
     return module
 
 
-def fake_install(root: Path, target: Path) -> None:
-    """Write what an installation of one dependency leaves in ``target``."""
-    for name, content in INSTALLED.items():
-        path = target / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(content)
-
-
 @pytest.fixture
-def fake_installer() -> Callable[[Path, Path], None]:
-    return fake_install
+def fake_installer() -> FakeInstaller:
+    return FakeInstaller()
 
 
 @pytest.fixture
 def small_repo(tmp_path: Path) -> Path:
-    """A repository with the files the package is built from."""
+    """A repository with the files the packages are built from."""
     root = tmp_path / "repo"
     files = {
         "agents/__init__.py": '"""Agents."""\n',
         "agents/intake/handler.py": "def handler(event, context):\n    return {}\n",
+        "agents/session/main.py": "from agents.session.app import serve\n\nserve()\n",
         "agents/README.md": "Not shipped: only Python files are.\n",
         "pyproject.toml": '[project]\nname = "x"\n',
         "uv.lock": "version = 1\n",

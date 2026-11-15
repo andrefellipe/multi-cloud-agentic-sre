@@ -1,0 +1,151 @@
+# The Kubernetes read server (LC19, ADR-0002, ADR-0007): rancher-ai-mcp in K3s on
+# the Rancher host, beside Rancher, in the namespace its own TLS code expects.
+# Terraform renders this file from infra/aws/lab/templates/rancher-mcp.yaml.tftpl,
+# the Rancher host's user data writes it to K3s's manifests folder, and K3s
+# applies it. The access mirrors the upstream rancher-ai-agent chart: two Rancher
+# settings, read cluster-wide, and the server's two certificate secrets.
+#
+# - It registers only its read tools (--read-only), and it reaches Kubernetes
+#   only through Rancher, with the token each call carries in R_token. It holds
+#   no token of its own.
+# - It serves TLS with a certificate it issues itself (dynamiclistener); the MCP
+#   load balancer re-encrypts to it and does not check that certificate.
+# - It runs as the image's non-root user, with a read-only root filesystem and
+#   no capabilities. The image comes from ECR by digest (SD-9).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: cattle-ai-agent-system
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: mcp-cert-rotator-sa
+  namespace: cattle-ai-agent-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: mcp-rancher-settings-role
+rules:
+  - apiGroups: ["management.cattle.io"]
+    resources: ["settings"]
+    resourceNames: ["internal-server-url", "internal-cacerts"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: mcp-rancher-settings-binding
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: mcp-rancher-settings-role
+subjects:
+  - kind: ServiceAccount
+    name: mcp-cert-rotator-sa
+    namespace: cattle-ai-agent-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: cert-rotator-role
+  namespace: cattle-ai-agent-system
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: ["cattle-mcp-tls", "cattle-mcp-ca"]
+    verbs: ["get", "update", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["create", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: bind-mcp-cert-rotator
+  namespace: cattle-ai-agent-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: cert-rotator-role
+subjects:
+  - kind: ServiceAccount
+    name: mcp-cert-rotator-sa
+    namespace: cattle-ai-agent-system
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: rancher-mcp-server
+  namespace: cattle-ai-agent-system
+  labels:
+    app: rancher-mcp-server
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: rancher-mcp-server
+  template:
+    metadata:
+      labels:
+        app: rancher-mcp-server
+    spec:
+      serviceAccountName: mcp-cert-rotator-sa
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: mcp
+          image: ${image}
+          command: ["/usr/local/bin/mcp"]
+          args: ["serve", "--read-only", "--port=9092"]
+          ports:
+            - name: https
+              containerPort: 9092
+          readinessProbe:
+            tcpSocket:
+              port: https
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: https
+            initialDelaySeconds: 30
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
+---
+# The MCP load balancer reaches the server on this port of the Rancher host; the
+# host's security group admits that port from the load balancer alone.
+apiVersion: v1
+kind: Service
+metadata:
+  name: rancher-mcp-server
+  namespace: cattle-ai-agent-system
+spec:
+  type: NodePort
+  selector:
+    app: rancher-mcp-server
+  ports:
+    - name: https
+      port: 443
+      targetPort: https
+      nodePort: ${node_port}

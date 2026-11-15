@@ -44,3 +44,24 @@ REQ-140.1
 REQ-140.2
 REQ-141
 REQ-141.1
+
+# PR 4 (feat/REQ-034-session-rancher-read): tests/u1/starter/, session/,
+# tools_skeleton/, tools_build/ (the runtime package), tools_lab/ (the cluster ID
+# and the token's JSON) and test_aws_clients.py. The Terraform of the session path
+# in infra/aws/permanent and infra/aws/lab (the roles of SD-1, REQ-110.2's log
+# retention, REQ-111.1's inbound auth) is checked by its terraform test files too.
+REQ-034
+REQ-050
+REQ-054.1
+REQ-102
+REQ-104
+REQ-104.1
+REQ-106
+REQ-110
+REQ-110.1
+REQ-110.2
+REQ-111.1
+REQ-120.1
+REQ-120.2
+REQ-120.4
+REQ-132.1

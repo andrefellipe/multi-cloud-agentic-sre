@@ -1,6 +1,6 @@
 # Phase 1 runbook: the walking skeleton
 
-This runbook covers unit u1 of Phase 1: the lab on AWS, a hardened Rancher, and later the alert path and the agent's first read. This version covers the first three feature PRs: `feat/REQ-020-lab-vpc-eks-rancher` (the lab and Rancher), `feat/REQ-023-demo-telemetry-alerts` (the demo, its telemetry and its alert rule, in "PR 2" below) and `feat/REQ-030-intake-ledger` (the alert intake, the incident ledger and the dead-letter notice, in "PR 3" below). The skeleton demo, its verification and the burst test are added with the last u1 PR.
+This runbook covers unit u1 of Phase 1: the lab on AWS, a hardened Rancher, the alert path and the agent's first read. It covers all four feature PRs: `feat/REQ-020-lab-vpc-eks-rancher` (the lab and Rancher), `feat/REQ-023-demo-telemetry-alerts` (the demo, its telemetry and its alert rule, in "PR 2" below), `feat/REQ-030-intake-ledger` (the alert intake, the incident ledger and the dead-letter notice, in "PR 3" below) and `feat/REQ-034-session-rancher-read` (the agent session and its read through Rancher, with the skeleton demo, its verification and the burst test, in "PR 4" below).
 
 Every step marked **(you)** creates, changes or deletes something. Run it yourself, in your admin terminal with the admin profile (`AWS_PROFILE=sre-lab`), on an up-to-date `main`. Never start Claude Code in that terminal (REQ-014). Claude and CI use read-only roles and apply nothing.
 
@@ -16,6 +16,7 @@ You need these once.
 | Four plain String SSM parameters in `us-east-1` | See below | Your personal values reach Terraform from the account, never from Git |
 | Terraform 1.17.x, the AWS CLI, the Session Manager plugin, kubectl, uv, the GitHub CLI | `brew install hashicorp/tap/terraform awscli kubectl uv gh`, then `brew install --cask session-manager-plugin` | Each root requires Terraform `~> 1.17.1`, as CI uses 1.17.1. Step 4 opens a shell on the Rancher host through Session Manager. Step 2 stores CI's role with `gh`, signed in with `gh auth login` |
 | The coding agent refused the Cognito client secret, before you apply `permanent` | IAM Identity Center, Permission sets, `SreLabReadOnly`, inline policy: add `cognito-idp:DescribeUserPoolClient` to its deny statement, then update the provisioned account | `ReadOnlyAccess` allows `cognito-idp:Describe*`, and `DescribeUserPoolClient` returns the Rancher app client's secret (REQ-013.1) |
+| Docker Desktop, with buildx, from PR 4 | Installed for Phase 0 (`brew install --cask docker-desktop`) | Step 15 builds the read server's image, which SUSE publishes to no public registry |
 
 The four parameters **(you)**. Keep the values in your shell only; do not save them in a file.
 
@@ -394,7 +395,7 @@ uv sync --locked
 make package
 ```
 
-It prints every file's SHA-256, then three lines. The last one, `package: manifest sha256 ...`, must equal the same line in the `python-quality` run of the merged commit: on GitHub, Actions, python-quality, the run for that commit on `main`, step "Build the packages and print their hashes".
+It prints every file's SHA-256, then three lines. The last one, `package: functions manifest sha256 ...`, must equal the same line in the `python-quality` run of the merged commit: on GitHub, Actions, python-quality, the run for that commit on `main`, step "Build the packages and print their hashes". From PR 4 it builds a second package, for the agent runtime (step 13).
 
 ### 12. permanent, with PR 3 (you)
 
@@ -436,6 +437,174 @@ The duplicate, attach, below-threshold and dead-letter cases (AC2.6.2 to AC2.6.5
 3. The dashboard's pipeline row shows the alert received, the incident created, and the alert-to-record time under its 60 s line.
 4. Put the flag back from Git, then do the dead-letter check below. Both counts `0` also confirm that the alert manager's real message has the shape the intake reads (assumption A-01): a message it could not read would be there, with reason `invalid_payload`.
 
+## PR 4: the agent session and its read through Rancher
+
+`feat/REQ-034-session-rancher-read` adds:
+
+- **In `permanent`**, so a lab teardown keeps them:
+  - the session starter `sre-lab-session-starter`. It reads the session-start queue, 5 starts at a time, and starts one agent session per incident;
+  - the agent runtime `sre_lab_session` on AgentCore Runtime, run as code from its own S3 bucket, with its role and its log group. Each session lists the pods of `otel-demo` once through the Gateway, records what it read on the incident, and escalates the incident;
+  - the Gateway `sre-lab-tools`, with IAM sign-in, its role, and its call log kept 30 days;
+  - the ECR repository `sre-lab/rancher-ai-mcp`, for the read server's image, and the certificate for `rancher-mcp.<your domain>`;
+  - two alarms, start failures and slow session, and the starter's throttling alarm.
+- **In `lab`** (ADR-0007): the read server, `rancher-ai-mcp`, in K3s on the Rancher host; its own internal load balancer; the Gateway's target `k8s-read` and the credential provider that reads the agent's token; and the SSM parameter `/sre-lab/rancher-cluster-id`.
+- **`tools/lab/configure_rancher.py`** now writes the agent's token as `{"token": ...}`, the form the credential provider reads, and the cluster's Rancher ID to `/sre-lab/rancher-cluster-id`.
+- **`tools/skeleton/verify.py`**: the skeleton's verification (step 17).
+
+Until AWS Support lifts the account's Bedrock block ("Error 002"), every model call fails, so each session ends `session_error` at its first step, and steps 5 and 6 of the verification fail. Everything else can be checked meanwhile: the record, the session start, the access reviews and the Gateway's refusal.
+
+### 13. Build both packages (you)
+
+```bash
+uv sync --locked
+make package
+```
+
+It builds two packages from the same sources, each named after their hash: `functions-<hash>.zip` for the three functions, and `runtime-<hash>.zip` for the agent runtime, with its dependencies for AgentCore's arm64 Python 3.13. After each, it prints a line to compare with the same line in CI's `python-quality` run of the merged commit, as in step 11: `package: functions manifest sha256 ...`, then `package: runtime manifest sha256 ...`.
+
+### 14. permanent, with PR 4 (you)
+
+1. Plan:
+
+   ```bash
+   terraform -chdir=infra/aws/permanent plan -out=permanent.tfplan
+   ```
+
+   Read the plan before you apply it. It adds 29 resources, changes 2 and destroys none: the intake and the notifier change in place, because the code they share changed. Check that:
+   - `aws_s3_object.runtime_package` uploads `build/lambda/runtime-<hash>.zip`, with the hash of step 13, and the three functions use `functions-<hash>.zip`;
+   - `aws_bedrockagentcore_agent_runtime.session` has the entry point `opentelemetry-instrument`, `main.py`, network mode `PUBLIC`, and `SKELETON_MODEL_ID` `us.anthropic.claude-haiku-4-5-20251001-v1:0`;
+   - `aws_bedrockagentcore_gateway.tools` has `authorizer_type = "AWS_IAM"` and no `exception_level`;
+   - the starter shows `reserved_concurrent_executions = 5`, and its queue mapping `maximum_concurrency = 5`;
+   - no write action has a `*` resource without a condition (REQ-102.1). Two have one, each held by a condition: the runtime's trace writes, which X-Ray grants on `*` only, to `us-east-1`; and its `cloudwatch:PutMetricData`, to the namespaces `SreLab/Skeleton` and `bedrock-agentcore`.
+2. Apply it, and wait for `Apply complete!`:
+
+   ```bash
+   terraform -chdir=infra/aws/permanent apply permanent.tfplan
+   ```
+
+   If it stops with `no such file or directory` for `build/lambda/runtime-...zip`, the packages of this commit are not built: do step 13, then plan again. If the agent runtime fails because its role cannot be assumed, IAM had not caught up yet: plan and apply again.
+
+   If it stops at `aws_cloudwatch_log_group.runtime` with `ResourceAlreadyExistsException`, AgentCore created the runtime's log group itself, before Terraform could. Bring it under Terraform, which then sets its 14-day retention, and run step 14 again from its plan:
+
+   ```bash
+   terraform -chdir=infra/aws/permanent import aws_cloudwatch_log_group.runtime "$(aws logs describe-log-groups --log-group-name-prefix /aws/bedrock-agentcore/runtimes/sre_lab_session- --query 'logGroups[0].logGroupName' --output text)"
+   ```
+3. Only after `Apply complete!`, delete the plan file:
+
+   ```bash
+   rm infra/aws/permanent/permanent.tfplan
+   ```
+
+### 15. The read server's image, once (you)
+
+`rancher-ai-mcp` publishes no public image (ADR-0002), so you build v1.2.0-alpha.5 from its pinned commit, for the Rancher host's x86, and push it to the repository from step 14. Its tags are immutable, so this is needed once.
+
+1. Sign Docker in to the repository. Its address carries your account ID, so it goes into a variable, not onto the screen. The second command prints `Login Succeeded`:
+
+   ```bash
+   REPO_URL=$(aws ecr describe-repositories --repository-names sre-lab/rancher-ai-mcp --query 'repositories[0].repositoryUri' --output text)
+   aws ecr get-login-password | docker login --username AWS --password-stdin "${REPO_URL%%/*}"
+   ```
+
+2. Build and push, straight from the commit on GitHub, as the Phase 0 spike did. Building for x86 on a Mac takes a few minutes:
+
+   ```bash
+   docker buildx build --platform linux/amd64 --provenance=false --build-arg VERSION=v1.2.0-alpha.5 --build-arg COMMIT=46f49c7e4e296e003b01c05ab97fb918c733cb49 -f package/Dockerfile -t "$REPO_URL:v1.2.0-alpha.5" --push 'https://github.com/rancher/rancher-ai-mcp.git#46f49c7e4e296e003b01c05ab97fb918c733cb49'
+   ```
+
+3. Check that ECR holds it, and read its scan. The first command prints the image's digest; the second, once the scan is done, the count of findings by severity:
+
+   ```bash
+   aws ecr describe-images --repository-name sre-lab/rancher-ai-mcp --image-ids imageTag=v1.2.0-alpha.5 --query 'imageDetails[0].imageDigest' --output text
+   aws ecr describe-image-scan-findings --repository-name sre-lab/rancher-ai-mcp --image-id imageTag=v1.2.0-alpha.5 --query 'imageScanFindings.findingSeverityCounts'
+   ```
+
+   Tell Claude about any `CRITICAL` finding before you go on.
+4. Sign Docker out:
+
+   ```bash
+   docker logout "${REPO_URL%%/*}"
+   ```
+
+### 16. Rebuild the lab (you)
+
+Follow steps 3 to 6. In step 3, read the plan for four more things:
+
+- no warning `read_server_image_is_in_ecr`. It means ECR holds no image for the pinned tag, and the Rancher host would come up without the read server: stop, and do step 15 first. Adding the image after the apply replaces the Rancher host;
+- no warning `permanent_layer_has_the_gateway`. It means `permanent` was not applied with PR 4: do step 14 first;
+- `aws_lb.rancher_mcp` is internal, with `drop_invalid_header_fields = false`, and both `aws_lb.rancher` load balancers keep `true`;
+- `aws_bedrockagentcore_api_key_credential_provider.rancher_agent[0]` reads `sre-lab/rancher-agent-token` (`api_key_secret_source = "EXTERNAL"`, `json_key = "token"`), and `aws_bedrockagentcore_gateway_target.k8s_read[0]` sends the token in `R_token`.
+
+In step 4, the boot log says `The read server (LC19) starts with K3s.` In step 5, the script also prints `Cluster ID: ... is in /sre-lab/rancher-cluster-id.`; the ID is an identifier, not a secret.
+
+Then check the read server. In a Session Manager shell on the host (step 4), the first command shows one pod, `Running` and `1/1` ready; the second prints Rancher's in-cluster address, which the server reads, starting with `https://`:
+
+```bash
+sudo k3s kubectl -n cattle-ai-agent-system get pods
+sudo k3s kubectl get settings.management.cattle.io internal-server-url -o jsonpath='{.value}{"\n"}'
+```
+
+Type `exit`. Back in your terminal, the MCP load balancer finds the server healthy. This prints `healthy`:
+
+```bash
+aws elbv2 describe-target-health --target-group-arn "$(aws elbv2 describe-target-groups --names sre-lab-rancher-mcp --query 'TargetGroups[0].TargetGroupArn' --output text)" --query 'TargetHealthDescriptions[].TargetHealth.State' --output text
+```
+
+The Gateway target's `READY` status proves nothing by itself (ADR-0002); step 17 calls through it.
+
+### 17. The skeleton checkpoint: demo and verification (you)
+
+This is the demo the skeleton must pass (functional-spec.md, "Skeleton acceptance scenario"), and the checkpoint where you sign it off.
+
+1. Note the time, in UTC:
+
+   ```bash
+   SINCE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+   ```
+
+2. Turn on the fault: `paymentFailure` at `100%` ("Setting a demo flag out of band").
+3. Run the verification from the repository root. It waits up to 20 minutes for the `payment` incident to end, then up to 5 more for each piece of evidence that arrives late: metrics, spans and the Gateway's log:
+
+   ```bash
+   uv run python -m tools.skeleton.verify --since "$SINCE"
+   ```
+
+4. Put the flag back from Git ("Setting a demo flag out of band"), then do the dead-letter check below.
+
+It prints a line per step, then `Result: PASS` or `Result: FAIL`, and exits with 0 or 1. Paste its output into the pull request as evidence: it names the incident and counts things, and never prints the token, your domain or your account ID.
+
+| Step | Checks | Proves |
+|---|---|---|
+| 3 | `record_created` is 60 s or less after `alert_fired` | AC2.6.1 |
+| 4 | `session_started` is 120 s or less after `alert_fired`, and the `AlertToSessionSeconds` metric agrees | AC3.1.1 |
+| 5 | one allowed `k8s_read` call; its ReadCheck succeeded with 1 or more pods; one `execute_tool k8s_read` span carries the incident ID | AC3.1.2 |
+| 6 | the incident is `escalated` with `skeleton_read_done`, and `SessionsEnded` counted a `read_ok` end | the session's end write |
+| 7 | with the agent's token, 16 access reviews answer no; the Gateway lists only `k8s-read___listKubernetesResources`, refuses `k8s-read___patchKubernetesResource` as `not_in_catalogue`, and logs the refusal | AC3.1.3, BR7.1 to BR7.4 |
+
+Step 7 needs your admin profile: it reads the agent's token, which the coding agent's role may not (BR7.4). It changes nothing (BR7.3): an access review only asks Kubernetes a question, and the Gateway refuses the unlisted tool before any server sees the call, which carries no arguments. To check one incident, add `--incident-id <ID>`.
+
+### The burst test
+
+The design's burst is 200 alerts across 15 services in one minute, in three shapes: single alerts, groups of 20, and late joiners (scalability-design.md, SC-1).
+
+- **Recorded, on every pull request.** `tests/u1/intake/test_intake.py` sends that burst, with 4 malformed alerts, through the intake against moto, and checks that every alert is recorded once or dead-lettered, with one open incident per service and one session start each. CI runs it; to run it yourself:
+
+  ```bash
+  uv run pytest tests/u1/intake -k burst -q
+  ```
+
+- **Against the real lab, not in u1.** It needs a tool that publishes the burst to the lab topic, which no u1 PR adds, and while Bedrock is blocked the sessions it starts would end at their first model call. You chose to leave the live burst to performance validation (2026-11-14).
+
+### Checks at the end of PR 4
+
+| Check | How | Passes when |
+|---|---|---|
+| AC3.1.1, AC3.1.2, AC3.1.3 | Step 17 | `Result: PASS, 5 of 5 steps passed.` |
+| REQ-111.1: unsigned calls are refused | `curl -s -o /dev/null -w '%{http_code}\n' -X POST "$(terraform -chdir=infra/aws/permanent output -raw gateway_url)"` | `401` or `403` |
+| REQ-013.1: the coding agent cannot read the token | `AWS_PROFILE=sre-lab-ro aws secretsmanager get-secret-value --secret-id sre-lab/rancher-agent-token` | `AccessDeniedException` |
+| REQ-110.2: the Gateway's call log | `aws logs describe-log-groups --log-group-name-prefix /aws/vendedlogs/bedrock-agentcore/gateway/sre-lab-tools --query 'logGroups[].retentionInDays'` | `30` |
+| No session start left waiting | `aws sqs get-queue-attributes --queue-url "$(terraform -chdir=infra/aws/permanent output -raw session_start_queue_url)" --attribute-names ApproximateNumberOfMessages --query Attributes`, then the dead-letter check below | both counts `0` |
+
 ## After each demo: the dead-letter check
 
 Alerts that cannot be recorded wait in the dead-letter queue (LC8), which PR 3 adds. A notice reaches Slack only when the queue goes from empty to holding items, and only once (observability-design.md, OD-4), so after each demo run, check it yourself. The queue's URL carries your account ID, so it goes into a variable, not onto the screen:
@@ -461,9 +630,9 @@ Until u3 adds the teardown command and the nightly job, destroy the lab layer yo
 terraform -chdir=infra/aws/lab destroy
 ```
 
-- The permanent layer, the state bucket and your SSM parameters stay. So do, from PR 2, the Prometheus workspace and its history, the alert rule, the lab topic, the demo's logs and the dashboard; and, from PR 3, the incident table, the two queues, the intake, the notifier and their alarms, which cost nothing while idle.
+- The permanent layer, the state bucket and your SSM parameters stay. So do, from PR 2, the Prometheus workspace and its history, the alert rule, the lab topic, the demo's logs and the dashboard; from PR 3, the incident table, the two queues, the intake, the notifier and their alarms, which cost nothing while idle; and, from PR 4, the starter, the agent runtime, the Gateway and its log, and the read server's image.
 - The two Rancher secrets are deleted at once, with no recovery window, so the next rebuild can create them again.
-- The Collector's role and its Pod Identity association go with the lab, and come back with the next rebuild.
+- The Collector's role and its Pod Identity association go with the lab, and come back with the next rebuild. So do, from PR 4, the read server and its load balancer, the Gateway's target, its credential provider and `/sre-lab/rancher-cluster-id`. The destroy waits while AgentCore removes the target's private endpoint, which can take several minutes. A session started while the lab is down ends `session_error`, since it finds no cluster ID.
 - Check that nothing billable is left:
 
   ```bash
@@ -486,6 +655,8 @@ To rebuild, repeat steps 3 to 6. Each rebuild takes the newest Ubuntu 24.04 imag
 | A flag set out of band | Put the Git value back ("Setting a demo flag out of band") |
 | The dashboard or its data sources | A revert pull request; after it merges, repeat step 10 |
 | The intake, the notifier or their alarms (PR 3) | A revert pull request; after it merges, repeat steps 11 and 12. A revert that removes the incident table stops at its deletion protection, on purpose (REQ-140.3) |
+| The session path (PR 4): the starter, the runtime, the Gateway, the read server | A revert pull request; after it merges, repeat steps 13 and 14, then rebuild the lab. The token's form and the credential provider change together, so revert `configure_rancher.py` with them, and run it again after the rebuild |
+| Stop new sessions at once, before a revert merges | Turn the starter's queue mapping off: `aws lambda update-event-source-mapping --uuid "$(aws lambda list-event-source-mappings --function-name sre-lab-session-starter --query 'EventSourceMappings[0].UUID' --output text)" --no-enabled`. Starts then wait in the queue for a day. The same command with `--enabled` turns it back on, and so does the next apply of `permanent` |
 
 ## When something fails
 
@@ -499,6 +670,14 @@ To rebuild, repeat steps 3 to 6. Each rebuild takes the newest Ubuntu 24.04 imag
 - **The Collector logs 403 for `logs` or `xray`.** Compare its role, `sre-lab-otel-collector`, with `infra/aws/lab/collector.tf`, and check that CloudWatch Transaction Search is on (PR 1, `permanent`).
 - **No alert reaches the lab topic.** Look at the workspace's own log group, `/aws/vendedlogs/prometheus/sre-lab`: it records rule errors and failed publishes, a template error included.
 - **The alert fired but no incident appears.** Read the intake's log group, `/aws/lambda/sre-lab-intake`: each alert logs `alert applied` with its outcome, or `work dead-lettered` with its reason, and never the alert's content. Then do the dead-letter check.
+- **The incident stays `open`: no session started.** Read the starter's log group, `/aws/lambda/sre-lab-session-starter`, and its alarm, `sre-lab-start-failures`. A start the runtime refused is received twice more, then moves to the dead-letter queue, and the starter logs `session_start_failed` on the last attempt. Replay it once the cause is fixed.
+- **The session ends `session_error` at once.** Read the runtime's log group, `/aws/bedrock-agentcore/runtimes/<runtime ID>-DEFAULT` (`terraform -chdir=infra/aws/permanent output -raw runtime_log_group_name`). Every model call fails while the account's Bedrock block lasts ("Error 002"). `/sre-lab/rancher-cluster-id` still `unset` means `configure_rancher.py` has not run since the rebuild.
+- **The session ends `read_failed`.** The read itself failed; the incident's ReadCheck holds its kind. `unreachable` with an internal error from the Gateway: the target's private endpoint, the MCP load balancer's health, or the Gateway role's access to the token (ADR-0002: the role needs its own workload identity as well). `denied`: Rancher refused the token, so run `configure_rancher.py` again. The Gateway's call log, `/aws/vendedlogs/bedrock-agentcore/gateway/sre-lab-tools`, shows each call and its error.
+- **The lab apply fails creating `aws_bedrockagentcore_gateway_target.k8s_read`** with a validation error on its tool schema. AWS documents only that the static schema must follow the MCP specification; this one is shaped as a `tools/list` result, `{"tools": [...]}` (ADR-0007). Tell Claude the error: the other shape is a list of the tools alone.
+- **The read server's pod stays in `ImagePullBackOff`.** K3s's kubelet pulls from ECR through the credential provider in `/var/lib/rancher/credentialprovider`, with the host role's `pull-read-server-image` policy. The boot log (step 4) says whether the provider was fetched; `sudo k3s kubectl -n cattle-ai-agent-system describe pod` shows the pull error.
+- **The MCP target group is unhealthy.** The read server's pod is not ready, or its node port, 30992, is closed to the load balancer: compare the security groups with `infra/aws/lab/rancher_mcp.tf`.
+- **Step 4 or 6 of the verification fails for a missing metric** while the incident looks right. The runtime writes its metrics with PutMetricData, which its role allows only in the namespaces `SreLab/Skeleton` and `bedrock-agentcore`; its log says `metric not written` with the error.
+- **Step 5 finds no span.** Spans arrive a minute or two after the session, through Transaction Search (PR 1), and the verification waits 5 minutes for them. AgentCore puts a new runtime's spans in the runtime's own log group, stream `spans`; older runtimes use `aws/spans`. The verification reads both. None at all means the runtime's OpenTelemetry instrumentation did not start, or X-Ray may not write to the runtime's log group: the runtime's log shows why.
 
 ## Versions pinned in PR 1
 
@@ -525,3 +704,18 @@ Every image is pinned by the digest of its multi-arch index, which holds linux/a
 | OpenTelemetry Collector chart | 0.178.3 | The chart repository's index, newest on 2026-11-12 |
 | OpenTelemetry Collector | contrib 0.163.2 | Docker Hub `otel/opentelemetry-collector-contrib` |
 | Terraform Grafana provider | 4.54.0, in `dashboards` | Terraform Registry, newest release on 2026-11-12 |
+
+## Versions pinned in PR 4
+
+The agent runtime's Python packages are pinned exactly in `pyproject.toml`, in its `runtime` group, and locked with their hashes in `uv.lock`.
+
+| Component | Version | Source |
+|---|---|---|
+| `rancher-ai-mcp`, the read server | v1.2.0-alpha.5, commit `46f49c7e4e296e003b01c05ab97fb918c733cb49`; the image by the digest of your build (step 15) | ADR-0002 |
+| ECR credential provider, for K3s's kubelet | v1.31.7, SHA-256 `7644623e4ec9ad443ab352a8a5800a5180ee28741288be805286ba72bb8e7164` | artifacts.k8s.io; v1.31.8, v1.32.8, v1.33.4, v1.34.3, v1.35.0 and v1.36.1 are not published there (checked 2026-11-14) |
+| Agent runtime | AgentCore Runtime, `PYTHON_3_13` on arm64, code from S3 | Terraform AWS provider 6.73.0 |
+| Model | Claude Haiku 4.5, `us.anthropic.claude-haiku-4-5-20251001-v1:0` | `skeleton_model_id` in `infra/aws/permanent/variables.tf` (BR5.9) |
+| Strands Agents | 1.65.0 | `pyproject.toml`, `runtime` group |
+| Bedrock AgentCore SDK | 1.26.0 | `pyproject.toml`, `runtime` group |
+| MCP Python SDK | 1.30.0 | `pyproject.toml`, `runtime` group |
+| AWS Distro for OpenTelemetry (Python) | 0.22.0, with `opentelemetry-api` 1.45.1 | `pyproject.toml`, `runtime` group |

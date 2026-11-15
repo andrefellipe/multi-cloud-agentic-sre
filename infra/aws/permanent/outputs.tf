@@ -107,3 +107,75 @@ output "functions_package" {
   description = "The package `make package` must have built under build/lambda/ before an apply: named after the hash of its sources."
   value       = basename(local.functions_package)
 }
+
+output "runtime_package" {
+  description = "The agent runtime's package, built by `make package` beside the functions' one."
+  value       = basename(local.runtime_package)
+}
+
+output "starter_function_name" {
+  description = "The session starter (LC5)."
+  value       = aws_lambda_function.starter.function_name
+}
+
+output "agent_runtime_id" {
+  description = "The agent runtime (LC6); its logs are in /aws/bedrock-agentcore/runtimes/<ID>-DEFAULT."
+  value       = aws_bedrockagentcore_agent_runtime.session.agent_runtime_id
+}
+
+output "agent_runtime_arn" {
+  description = "The agent runtime the starter invokes; its ARN carries the account ID."
+  value       = aws_bedrockagentcore_agent_runtime.session.agent_runtime_arn
+  sensitive   = true
+}
+
+output "runtime_log_group_name" {
+  description = "The agent runtime's log group, for tools/skeleton/verify.py."
+  value       = aws_cloudwatch_log_group.runtime.name
+}
+
+output "gateway_id" {
+  description = "The Gateway (LC7). infra/aws/lab adds its k8s-read target to it."
+  value       = aws_bedrockagentcore_gateway.tools.gateway_id
+}
+
+output "gateway_url" {
+  description = "The Gateway's MCP address, which the agent runtime and tools/skeleton/verify.py call, signed with SigV4."
+  value       = aws_bedrockagentcore_gateway.tools.gateway_url
+}
+
+output "gateway_log_group_name" {
+  description = "The Gateway's call and denial log, kept 30 days (REQ-110.2)."
+  value       = aws_cloudwatch_log_group.gateway.name
+}
+
+output "gateway_target_name" {
+  description = "The name infra/aws/lab gives the Gateway's one target; the runtime calls its tool as <target>___listKubernetesResources."
+  value       = local.gateway_target_name
+}
+
+output "gateway_tool_name" {
+  description = "The one tool in the Gateway's catalogue, as the Gateway names it (C9)."
+  value       = local.gateway_tool_name
+}
+
+output "rancher_agent_credential_provider_name" {
+  description = "The API key credential provider infra/aws/lab creates for the Rancher token; the Gateway's role may read it alone."
+  value       = local.rancher_agent_provider_name
+}
+
+output "rancher_cluster_id_parameter" {
+  description = "The SSM parameter infra/aws/lab creates and configure_rancher.py fills with the cluster's Rancher ID; the runtime reads it."
+  value       = local.rancher_cluster_id_parameter
+}
+
+output "rancher_mcp_certificate_arn" {
+  description = "The validated ACM certificate for rancher-mcp.<domain>, used by the lab's MCP load balancer."
+  value       = aws_acm_certificate_validation.rancher_mcp.certificate_arn
+  sensitive   = true
+}
+
+output "rancher_mcp_repository_name" {
+  description = "The ECR repository of the read server's image; push v1.2.0-alpha.5 there before you apply infra/aws/lab."
+  value       = aws_ecr_repository.rancher_mcp.name
+}

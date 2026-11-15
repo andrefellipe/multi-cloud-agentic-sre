@@ -88,6 +88,29 @@ variable "rancher_chart_sha256" {
   }
 }
 
+variable "rancher_mcp_image_tag" {
+  description = "Tag of the Kubernetes read server's image in the permanent layer's ECR repository: rancher-ai-mcp v1.2.0-alpha.5, built from commit 46f49c7e4e296e003b01c05ab97fb918c733cb49 (ADR-0002). The Rancher host runs the digest ECR holds for this tag."
+  type        = string
+  default     = "v1.2.0-alpha.5"
+}
+
+variable "ecr_credential_provider_version" {
+  description = "Kubernetes' ECR credential provider for the kubelet (cloud-provider-aws), with which K3s on the Rancher host pulls the read server's image. v1.31.7 is on artifacts.k8s.io with its SHA-256; v1.31.8, v1.32.8, v1.33.4, v1.34.3, v1.35.0 and v1.36.1 are not (checked 2026-11-14). The kubelet's credential provider API v1 has been stable since Kubernetes 1.26."
+  type        = string
+  default     = "v1.31.7"
+}
+
+variable "ecr_credential_provider_sha256" {
+  description = "SHA-256 of ecr-credential-provider-linux-amd64 at ecr_credential_provider_version, as artifacts.k8s.io publishes it beside the binary."
+  type        = string
+  default     = "7644623e4ec9ad443ab352a8a5800a5180ee28741288be805286ba72bb8e7164"
+
+  validation {
+    condition     = can(regex("^[0-9a-f]{64}$", var.ecr_credential_provider_sha256))
+    error_message = "Give a SHA-256 as 64 lowercase hex digits."
+  }
+}
+
 variable "coding_agent_permission_set_name" {
   description = "IAM Identity Center permission set the coding agent signs in with. Its role is refused the values of the two Rancher secrets (REQ-013.1)."
   type        = string

@@ -42,3 +42,14 @@ variable "grafana_version" {
   type        = string
   default     = "13.2"
 }
+
+variable "skeleton_model_id" {
+  description = "The skeleton session's model (BR5.9, REQ-106): Claude Haiku 4.5 through its us. cross-Region inference profile. The agent runtime's role may invoke this profile, and the model it routes to, and no other model (SD-1)."
+  type        = string
+  default     = "us.anthropic.claude-haiku-4-5-20251001-v1:0"
+
+  validation {
+    condition     = can(regex("^us\\.anthropic\\.[a-z0-9-]+-v[0-9]+:[0-9]+$", var.skeleton_model_id))
+    error_message = "Give the us. inference profile ID of an Anthropic model, such as us.anthropic.claude-haiku-4-5-20251001-v1:0."
+  }
+}

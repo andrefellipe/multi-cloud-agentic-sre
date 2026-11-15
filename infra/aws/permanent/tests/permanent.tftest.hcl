@@ -81,6 +81,74 @@ mock_provider "aws" {
       invoke_arn    = "arn:aws:apigateway:us-east-1:lambda:path/2015-03-31/functions/arn:aws:lambda:us-east-1:123456789012:function:mock/invocations"
     }
   }
+
+  mock_resource "aws_cloudwatch_log_delivery_destination" {
+    defaults = {
+      arn = "arn:aws:logs:us-east-1:123456789012:delivery-destination:sre-lab-tools-call-log"
+    }
+  }
+
+  mock_resource "aws_cloudwatch_log_delivery_source" {
+    defaults = {
+      arn = "arn:aws:logs:us-east-1:123456789012:delivery-source:sre-lab-tools-application-logs"
+    }
+  }
+
+  mock_resource "aws_ecr_repository" {
+    defaults = {
+      arn            = "arn:aws:ecr:us-east-1:123456789012:repository/sre-lab/rancher-ai-mcp"
+      repository_url = "123456789012.dkr.ecr.us-east-1.amazonaws.com/sre-lab/rancher-ai-mcp"
+    }
+  }
+}
+
+# The session path's resources (u1 PR 4), with the IDs AgentCore and S3 would give them.
+override_resource {
+  target = aws_bedrockagentcore_agent_runtime.session
+  values = {
+    agent_runtime_id  = "sre_lab_session-AbCdE12345"
+    agent_runtime_arn = "arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/sre_lab_session-AbCdE12345"
+  }
+}
+
+override_resource {
+  target = aws_bedrockagentcore_gateway.tools
+  values = {
+    gateway_id  = "sre-lab-tools-abcdefghij"
+    gateway_arn = "arn:aws:bedrock-agentcore:us-east-1:123456789012:gateway/sre-lab-tools-abcdefghij"
+    gateway_url = "https://sre-lab-tools-abcdefghij.gateway.bedrock-agentcore.us-east-1.amazonaws.com/mcp"
+  }
+}
+
+override_resource {
+  target = aws_s3_bucket.agent_code
+  values = {
+    id     = "sre-lab-agent-code-20261114000000000000000001"
+    bucket = "sre-lab-agent-code-20261114000000000000000001"
+    arn    = "arn:aws:s3:::sre-lab-agent-code-20261114000000000000000001"
+  }
+}
+
+override_resource {
+  target = aws_lambda_function.starter
+  values = {
+    arn = "arn:aws:lambda:us-east-1:123456789012:function:sre-lab-session-starter"
+  }
+}
+
+override_resource {
+  target = aws_acm_certificate.rancher_mcp
+  values = {
+    arn = "arn:aws:acm:us-east-1:123456789012:certificate/11111111-1111-1111-1111-111111111111"
+    domain_validation_options = [
+      {
+        domain_name           = "rancher-mcp.example.com"
+        resource_record_name  = "_0123456789abcdee.rancher-mcp.example.com."
+        resource_record_type  = "CNAME"
+        resource_record_value = "_fedcba9876543211.acm-validations.aws."
+      },
+    ]
+  }
 }
 
 # The incident pipeline's resources, each with its own ARN, so that the
@@ -619,10 +687,12 @@ run "incident_pipeline_matches_the_design" {
       {
         for alarm in aws_cloudwatch_metric_alarm.pipeline : alarm.metric_name => alarm.dimensions["component"]
         } == {
-        IntakeErrors         = "intake"
-        LedgerWriteFailures  = "ledger"
-        NoticeFailures       = "notifier"
-        AlertToRecordSeconds = "intake"
+        IntakeErrors          = "intake"
+        LedgerWriteFailures   = "ledger"
+        NoticeFailures        = "notifier"
+        AlertToRecordSeconds  = "intake"
+        SessionStartFailures  = "starter"
+        AlertToSessionSeconds = "session"
       }
       && aws_cloudwatch_metric_alarm.pipeline["slow-record"].threshold == 60
       && aws_cloudwatch_metric_alarm.pipeline["slow-record"].comparison_operator == "GreaterThanThreshold"
@@ -630,7 +700,7 @@ run "incident_pipeline_matches_the_design" {
         for alarm in concat(values(aws_cloudwatch_metric_alarm.pipeline), values(aws_cloudwatch_metric_alarm.throttles)) :
         length(coalesce(alarm.alarm_actions, toset([]))) == 0 && alarm.period == 300 && alarm.treat_missing_data == "notBreaching"
       ])
-      && toset([for alarm in aws_cloudwatch_metric_alarm.throttles : alarm.dimensions["FunctionName"]]) == toset(["sre-lab-intake", "sre-lab-notifier"])
+      && toset([for alarm in aws_cloudwatch_metric_alarm.throttles : alarm.dimensions["FunctionName"]]) == toset(["sre-lab-intake", "sre-lab-notifier", "sre-lab-session-starter"])
     )
     error_message = "The pipeline and throttle alarms must follow OD-4: no action in Phase 1, 5-minute periods."
   }
@@ -645,4 +715,281 @@ run "incident_pipeline_matches_the_design" {
     )
     error_message = "The functions' log groups must keep 14 days."
   }
+}
+
+# The session path: the starter, the agent runtime and the Gateway (u1 PR 4).
+run "session_path_matches_the_design" {
+  command = apply
+
+  # PD-3, SC-1, SC-3: the functions' package, 256 MB, 25 s, 5 at once; one start
+  # per invocation, refusals reported per item, never more pollers than the cap.
+  assert {
+    condition = (
+      aws_lambda_function.starter.handler == "agents.starter.handler.handler"
+      && aws_lambda_function.starter.runtime == "python3.13"
+      && aws_lambda_function.starter.architectures == tolist(["arm64"])
+      && aws_lambda_function.starter.memory_size == 256
+      && aws_lambda_function.starter.timeout == 25
+      && aws_lambda_function.starter.timeout < aws_sqs_queue.session_starts.visibility_timeout_seconds
+      && aws_lambda_function.starter.reserved_concurrent_executions == 5
+      && aws_lambda_function.starter.filename == aws_lambda_function.intake.filename
+      && aws_lambda_function.starter.source_code_hash == aws_lambda_function.intake.source_code_hash
+      && aws_lambda_event_source_mapping.starter.event_source_arn == "arn:aws:sqs:us-east-1:123456789012:sre-lab-session-starts"
+      && aws_lambda_event_source_mapping.starter.function_name == "arn:aws:lambda:us-east-1:123456789012:function:sre-lab-session-starter"
+      && aws_lambda_event_source_mapping.starter.batch_size == 1
+      && aws_lambda_event_source_mapping.starter.function_response_types == toset(["ReportBatchItemFailures"])
+      && aws_lambda_event_source_mapping.starter.scaling_config[0].maximum_concurrency == aws_lambda_function.starter.reserved_concurrent_executions
+    )
+    error_message = "The starter must follow PD-3, SC-1 and SC-3."
+  }
+
+  assert {
+    condition = aws_lambda_function.starter.environment[0].variables == tomap({
+      INCIDENT_TABLE_NAME = "sre-lab-incidents"
+      AGENT_RUNTIME_ARN   = "arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/sre_lab_session-AbCdE12345"
+    })
+    error_message = "The starter must be wired to the incident table and the agent runtime."
+  }
+
+  # SD-1: the starter polls the queue, reads the table, and starts sessions on the runtime's DEFAULT endpoint.
+  assert {
+    condition = (
+      { for s in data.aws_iam_policy_document.starter.statement : s.sid => s.actions } == {
+        SessionStartQueue = toset(["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:ChangeMessageVisibility", "sqs:GetQueueAttributes"])
+        IncidentTable     = toset(["dynamodb:GetItem"])
+        AgentRuntime      = toset(["bedrock-agentcore:InvokeAgentRuntime"])
+        OwnLogs           = toset(["logs:CreateLogStream", "logs:PutLogEvents"])
+      }
+      && one([for s in data.aws_iam_policy_document.starter.statement : s.resources if s.sid == "SessionStartQueue"]) == toset(["arn:aws:sqs:us-east-1:123456789012:sre-lab-session-starts"])
+      && one([for s in data.aws_iam_policy_document.starter.statement : s.resources if s.sid == "IncidentTable"]) == toset(["arn:aws:dynamodb:us-east-1:123456789012:table/sre-lab-incidents"])
+      && one([for s in data.aws_iam_policy_document.starter.statement : s.resources if s.sid == "AgentRuntime"]) == toset([
+        "arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/sre_lab_session-AbCdE12345",
+        "arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/sre_lab_session-AbCdE12345/runtime-endpoint/DEFAULT",
+      ])
+    )
+    error_message = "The starter's role must follow SD-1."
+  }
+
+  # LC6, PD-2, PD-5: the runtime's own package from S3, started under OpenTelemetry,
+  # in public network mode, with sessions that end soon after their work.
+  assert {
+    condition = (
+      aws_bedrockagentcore_agent_runtime.session.agent_runtime_name == "sre_lab_session"
+      && aws_bedrockagentcore_agent_runtime.session.agent_runtime_artifact[0].code_configuration[0].entry_point == tolist(["opentelemetry-instrument", "main.py"])
+      && aws_bedrockagentcore_agent_runtime.session.agent_runtime_artifact[0].code_configuration[0].runtime == "PYTHON_3_13"
+      && aws_bedrockagentcore_agent_runtime.session.agent_runtime_artifact[0].code_configuration[0].code[0].s3[0].bucket == "sre-lab-agent-code-20261114000000000000000001"
+      && aws_bedrockagentcore_agent_runtime.session.agent_runtime_artifact[0].code_configuration[0].code[0].s3[0].prefix == "runtime/runtime-${aws_lambda_function.intake.source_code_hash}.zip"
+      && aws_bedrockagentcore_agent_runtime.session.network_configuration[0].network_mode == "PUBLIC"
+      && aws_bedrockagentcore_agent_runtime.session.lifecycle_configuration[0].idle_runtime_session_timeout == 120
+      && aws_bedrockagentcore_agent_runtime.session.lifecycle_configuration[0].max_lifetime == 900
+      && endswith(aws_s3_object.runtime_package.source, "/build/lambda/runtime-${aws_lambda_function.intake.source_code_hash}.zip")
+      && output.runtime_package == "runtime-${aws_lambda_function.intake.source_code_hash}.zip"
+    )
+    error_message = "The runtime must run its package from S3 under OpenTelemetry, with the lifecycle of PD-5."
+  }
+
+  # BR5.9, SD-3: the model from configuration, the Gateway's address and its one tool.
+  assert {
+    condition = aws_bedrockagentcore_agent_runtime.session.environment_variables == tomap({
+      AWS_REGION                   = "us-east-1"
+      INCIDENT_TABLE_NAME          = "sre-lab-incidents"
+      GATEWAY_URL                  = "https://sre-lab-tools-abcdefghij.gateway.bedrock-agentcore.us-east-1.amazonaws.com/mcp"
+      GATEWAY_TOOL_NAME            = "k8s-read___listKubernetesResources"
+      RANCHER_CLUSTER_ID_PARAMETER = "/sre-lab/rancher-cluster-id"
+      SKELETON_MODEL_ID            = "us.anthropic.claude-haiku-4-5-20251001-v1:0"
+    })
+    error_message = "The runtime must be wired to the table, the Gateway's one tool, the cluster ID and the configured model."
+  }
+
+  # SD-1: the one model through its profile, the Gateway, the table, the cluster ID, the code, its own token.
+  assert {
+    condition = (
+      { for s in data.aws_iam_policy_document.runtime.statement : s.sid => s.actions } == {
+        SkeletonModelProfile           = toset(["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"])
+        SkeletonModelThroughTheProfile = toset(["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream"])
+        Gateway                        = toset(["bedrock-agentcore:InvokeGateway"])
+        IncidentTable                  = toset(["dynamodb:GetItem", "dynamodb:UpdateItem"])
+        ClusterIdParameter             = toset(["ssm:GetParameter"])
+        CodePackage                    = toset(["s3:GetObject"])
+        OwnWorkloadAccessToken         = toset(["bedrock-agentcore:GetWorkloadAccessToken", "bedrock-agentcore:GetWorkloadAccessTokenForJWT"])
+        TraceSpansInThisRegion         = toset(["xray:PutTraceSegments", "xray:PutTelemetryRecords", "xray:GetSamplingRules", "xray:GetSamplingTargets"])
+        OwnMetrics                     = toset(["cloudwatch:PutMetricData"])
+        OwnLogGroups                   = toset(["logs:CreateLogGroup", "logs:DescribeLogStreams", "logs:PutResourcePolicy"])
+        OwnLogStreams                  = toset(["logs:CreateLogStream", "logs:PutLogEvents"])
+        DescribeLogGroups              = toset(["logs:DescribeLogGroups"])
+      }
+      && { for s in data.aws_iam_policy_document.runtime.statement : s.sid => s.resources if !contains(s.resources, "*") } == {
+        SkeletonModelProfile           = toset(["arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.anthropic.claude-haiku-4-5-20251001-v1:0"])
+        SkeletonModelThroughTheProfile = toset(["arn:aws:bedrock:us-*::foundation-model/anthropic.claude-haiku-4-5-20251001-v1:0"])
+        Gateway                        = toset(["arn:aws:bedrock-agentcore:us-east-1:123456789012:gateway/sre-lab-tools-abcdefghij"])
+        IncidentTable                  = toset(["arn:aws:dynamodb:us-east-1:123456789012:table/sre-lab-incidents"])
+        ClusterIdParameter             = toset(["arn:aws:ssm:us-east-1:123456789012:parameter/sre-lab/rancher-cluster-id"])
+        CodePackage                    = toset(["arn:aws:s3:::sre-lab-agent-code-20261114000000000000000001/runtime/*"])
+        OwnWorkloadAccessToken = toset([
+          "arn:aws:bedrock-agentcore:us-east-1:123456789012:workload-identity-directory/default",
+          "arn:aws:bedrock-agentcore:us-east-1:123456789012:workload-identity-directory/default/workload-identity/sre_lab_session-*",
+        ])
+        OwnLogGroups      = toset(["arn:aws:logs:us-east-1:123456789012:log-group:/aws/bedrock-agentcore/runtimes/sre_lab_session-*"])
+        OwnLogStreams     = toset(["arn:aws:logs:us-east-1:123456789012:log-group:/aws/bedrock-agentcore/runtimes/sre_lab_session-*:log-stream:*"])
+        DescribeLogGroups = toset(["arn:aws:logs:us-east-1:123456789012:log-group:*"])
+      }
+      && one([
+        for s in data.aws_iam_policy_document.runtime.statement : one(s.condition).values
+        if s.sid == "SkeletonModelThroughTheProfile"
+      ]) == tolist(["arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.anthropic.claude-haiku-4-5-20251001-v1:0"])
+    )
+    error_message = "The runtime's role must follow SD-1: one model through its profile, and each resource by name."
+  }
+
+  # SD-1, REQ-102.1: a "*" resource only for the runtime's own traces and metrics, held by a condition.
+  assert {
+    condition = (
+      alltrue([
+        for s in data.aws_iam_policy_document.runtime.statement :
+        !contains(s.resources, "*") || length(s.condition) == 1
+      ])
+      && one([for s in data.aws_iam_policy_document.runtime.statement : one(s.condition).values if s.sid == "OwnMetrics"]) == tolist(["SreLab/Skeleton", "bedrock-agentcore"])
+      && one([for s in data.aws_iam_policy_document.runtime.statement : one(s.condition).values if s.sid == "TraceSpansInThisRegion"]) == tolist(["us-east-1"])
+      && alltrue(flatten([
+        for document in [data.aws_iam_policy_document.starter, data.aws_iam_policy_document.gateway] :
+        [for s in document.statement : !contains(s.resources, "*")]
+      ]))
+    )
+    error_message = "No write action may have a * resource without a condition (REQ-102.1)."
+  }
+
+  # Only AgentCore of this account may assume the runtime's role.
+  assert {
+    condition = (
+      one(data.aws_iam_policy_document.runtime_trust.statement[0].principals).identifiers == toset(["bedrock-agentcore.amazonaws.com"])
+      && {
+        for condition in data.aws_iam_policy_document.runtime_trust.statement[0].condition :
+        condition.variable => toset(condition.values)
+        } == {
+        "aws:SourceAccount" = toset(["123456789012"])
+        "aws:SourceArn"     = toset(["arn:aws:bedrock-agentcore:us-east-1:123456789012:*"])
+      }
+    )
+    error_message = "The runtime's role must trust AgentCore of this account only."
+  }
+
+  # OD-2: the runtime's logs, 14 days, in the group AgentCore names after its ID.
+  assert {
+    condition = (
+      aws_cloudwatch_log_group.runtime.name == "/aws/bedrock-agentcore/runtimes/sre_lab_session-AbCdE12345-DEFAULT"
+      && aws_cloudwatch_log_group.runtime.retention_in_days == 14
+      && output.runtime_log_group_name == "/aws/bedrock-agentcore/runtimes/sre_lab_session-AbCdE12345-DEFAULT"
+    )
+    error_message = "The runtime's logs must be kept 14 days, in its own log group."
+  }
+
+  # The runtime's code: private, encrypted, TLS only.
+  assert {
+    condition = (
+      aws_s3_bucket_public_access_block.agent_code.block_public_acls
+      && aws_s3_bucket_public_access_block.agent_code.block_public_policy
+      && aws_s3_bucket_public_access_block.agent_code.ignore_public_acls
+      && aws_s3_bucket_public_access_block.agent_code.restrict_public_buckets
+      && one(aws_s3_bucket_server_side_encryption_configuration.agent_code.rule).apply_server_side_encryption_by_default[0].sse_algorithm == "AES256"
+      && aws_s3_bucket_ownership_controls.agent_code.rule[0].object_ownership == "BucketOwnerEnforced"
+      && one(data.aws_iam_policy_document.agent_code.statement).effect == "Deny"
+      && one(one(data.aws_iam_policy_document.agent_code.statement).condition).variable == "aws:SecureTransport"
+    )
+    error_message = "The code bucket must be private, encrypted and TLS only."
+  }
+
+  # SD-3, REQ-111.1: inbound signed with AWS identities, MCP, detailed errors off.
+  assert {
+    condition = (
+      aws_bedrockagentcore_gateway.tools.name == "sre-lab-tools"
+      && aws_bedrockagentcore_gateway.tools.authorizer_type == "AWS_IAM"
+      && aws_bedrockagentcore_gateway.tools.protocol_type == "MCP"
+      && aws_bedrockagentcore_gateway.tools.exception_level == null
+      && length(aws_bedrockagentcore_gateway.tools.authorizer_configuration) == 0
+      && output.gateway_tool_name == "k8s-read___listKubernetesResources"
+      && output.gateway_target_name == "k8s-read"
+    )
+    error_message = "The Gateway must take calls signed with AWS identities, and keep detailed errors off."
+  }
+
+  # ADR-0002 decision 5: the gateway reads the one Rancher token, as its own workload identity.
+  assert {
+    condition = (
+      { for s in data.aws_iam_policy_document.gateway.statement : s.sid => s.actions } == {
+        OwnWorkloadAccessToken   = toset(["bedrock-agentcore:GetWorkloadAccessToken"])
+        RancherTokenFromTheVault = toset(["bedrock-agentcore:GetResourceApiKey"])
+        RancherTokenSecret       = toset(["secretsmanager:GetSecretValue"])
+      }
+      && one([for s in data.aws_iam_policy_document.gateway.statement : s.resources if s.sid == "RancherTokenFromTheVault"]) == toset([
+        "arn:aws:bedrock-agentcore:us-east-1:123456789012:workload-identity-directory/default",
+        "arn:aws:bedrock-agentcore:us-east-1:123456789012:workload-identity-directory/default/workload-identity/sre-lab-tools-*",
+        "arn:aws:bedrock-agentcore:us-east-1:123456789012:token-vault/default",
+        "arn:aws:bedrock-agentcore:us-east-1:123456789012:token-vault/default/apikeycredentialprovider/sre-lab-rancher-agent",
+      ])
+      && one([for s in data.aws_iam_policy_document.gateway.statement : s.resources if s.sid == "RancherTokenSecret"]) == toset([
+        "arn:aws:secretsmanager:us-east-1:123456789012:secret:sre-lab/rancher-agent-token-??????",
+      ])
+      && one([
+        for condition in data.aws_iam_policy_document.gateway_trust.statement[0].condition :
+        condition.values if condition.variable == "aws:SourceArn"
+      ]) == tolist(["arn:aws:bedrock-agentcore:us-east-1:123456789012:gateway/sre-lab-tools-*"])
+      && output.rancher_agent_credential_provider_name == "sre-lab-rancher-agent"
+    )
+    error_message = "The Gateway's role may read the sre-agent token, and nothing else (ADR-0002, SD-1)."
+  }
+
+  # REQ-110.2: the Gateway's calls and refusals, kept 30 days.
+  assert {
+    condition = (
+      aws_cloudwatch_log_group.gateway.name == "/aws/vendedlogs/bedrock-agentcore/gateway/sre-lab-tools"
+      && aws_cloudwatch_log_group.gateway.retention_in_days == 30
+      && aws_cloudwatch_log_delivery_source.gateway.log_type == "APPLICATION_LOGS"
+      && aws_cloudwatch_log_delivery_source.gateway.resource_arn == "arn:aws:bedrock-agentcore:us-east-1:123456789012:gateway/sre-lab-tools-abcdefghij"
+      && aws_cloudwatch_log_delivery_destination.gateway.delivery_destination_configuration[0].destination_resource_arn == aws_cloudwatch_log_group.gateway.arn
+      && aws_cloudwatch_log_delivery.gateway.delivery_source_name == aws_cloudwatch_log_delivery_source.gateway.name
+      && aws_cloudwatch_log_delivery.gateway.delivery_destination_arn == "arn:aws:logs:us-east-1:123456789012:delivery-destination:sre-lab-tools-call-log"
+    )
+    error_message = "The Gateway's application logs must reach its 30-day log group."
+  }
+
+  # LC19: the read server's image repository, and its certificate for rancher-mcp.<domain>.
+  assert {
+    condition = (
+      aws_ecr_repository.rancher_mcp.name == "sre-lab/rancher-ai-mcp"
+      && aws_ecr_repository.rancher_mcp.image_tag_mutability == "IMMUTABLE"
+      && aws_ecr_repository.rancher_mcp.image_scanning_configuration[0].scan_on_push
+      && nonsensitive(aws_acm_certificate.rancher_mcp.domain_name) == "rancher-mcp.example.com"
+      && aws_acm_certificate.rancher_mcp.validation_method == "DNS"
+      && aws_route53_record.rancher_mcp_validation.name == "_0123456789abcdee.rancher-mcp.example.com."
+      && aws_route53_record.rancher_mcp_validation.zone_id == "Z0000000EXAMPLE"
+      && output.rancher_mcp_repository_name == "sre-lab/rancher-ai-mcp"
+    )
+    error_message = "The read server's image must be immutable and scanned, and its name must have a public certificate."
+  }
+
+  # OD-4: start failures and slow sessions, CloudWatch only; the starter's throttles too.
+  assert {
+    condition = (
+      aws_cloudwatch_metric_alarm.pipeline["start-failures"].statistic == "Sum"
+      && aws_cloudwatch_metric_alarm.pipeline["start-failures"].threshold == 1
+      && aws_cloudwatch_metric_alarm.pipeline["start-failures"].comparison_operator == "GreaterThanOrEqualToThreshold"
+      && aws_cloudwatch_metric_alarm.pipeline["slow-session"].statistic == "Maximum"
+      && aws_cloudwatch_metric_alarm.pipeline["slow-session"].threshold == 120
+      && aws_cloudwatch_metric_alarm.pipeline["slow-session"].comparison_operator == "GreaterThanThreshold"
+      && aws_cloudwatch_metric_alarm.throttles["starter"].dimensions == tomap({ FunctionName = "sre-lab-session-starter" })
+    )
+    error_message = "The session alarms must follow monitoring-design.md."
+  }
+}
+
+# BR5.9, REQ-106: the runtime calls Claude through a us. inference profile, and
+# its role allows that profile only. A bare model ID is refused.
+run "the_runtime_refuses_a_model_without_its_us_profile" {
+  command = plan
+
+  variables {
+    skeleton_model_id = "anthropic.claude-haiku-4-5-20251001-v1:0"
+  }
+
+  expect_failures = [var.skeleton_model_id]
 }
