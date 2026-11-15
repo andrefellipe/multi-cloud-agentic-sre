@@ -14,6 +14,7 @@ import pytest
 AGENT_CREDENTIAL = "sre-lab/rancher-agent-token"
 ADMIN_CREDENTIAL = "sre-lab/rancher-admin-password"
 READ_VERBS = {"get", "list", "watch"}
+LOOKUP_ROLE = "agent-cluster-lookup"
 AGENT_RESOURCES = {
     "pods",
     "pods/log",
@@ -27,6 +28,7 @@ AGENT_RESOURCES = {
 CREATING_PATHS = {
     "/v3/users",
     "/v3/roletemplates",
+    "/v3/globalroles",
     "/v3/globalrolebindings",
     "/v1/management.cattle.io.globalrolebindings",
     "/v3/clusters",
@@ -65,6 +67,7 @@ def test_req_022_second_run_creates_nothing_and_only_rotates_the_token(
     counts = {
         "users": len(rancher.users),
         "roletemplates": len(rancher.roletemplates),
+        "globalroles": len(rancher.globalroles),
         "globalrolebindings": len(rancher.globalrolebindings),
         "clusters": len(rancher.clusters),
         "crtbs": len(rancher.crtbs),
@@ -80,7 +83,8 @@ def test_req_022_second_run_creates_nothing_and_only_rotates_the_token(
     assert counts == {
         "users": 3,
         "roletemplates": 1,
-        "globalrolebindings": 2,
+        "globalroles": 1,
+        "globalrolebindings": 3,
         "clusters": 1,
         "crtbs": 1,
         "registration_tokens": 1,
@@ -88,12 +92,14 @@ def test_req_022_second_run_creates_nothing_and_only_rotates_the_token(
     }
     assert counts["users"] == len(rancher.users)
     assert counts["roletemplates"] == len(rancher.roletemplates)
+    assert counts["globalroles"] == len(rancher.globalroles)
     assert counts["globalrolebindings"] == len(rancher.globalrolebindings)
     assert counts["crtbs"] == len(rancher.crtbs)
     assert counts["gitrepos"] == len(rancher.gitrepos)
     second_writes = [call for call in rancher.calls[first:] if call[0] != "GET"]
     assert not [call for call in second_writes if call[0] == "POST" and call[1] in CREATING_PATHS]
     assert not [call for call in second_writes if call[0] == "PUT" and "roletemplates" in call[1]]
+    assert not [call for call in second_writes if call[0] == "PUT" and "globalroles" in call[1]]
     assert not [call for call in second_writes if call[0] == "PUT" and "gitrepos" in call[1]]
     agent_tokens = rancher.api_tokens_of("sre-agent")
     assert len(agent_tokens) == 1
@@ -139,7 +145,8 @@ def test_req_050_agent_role_reads_only_and_never_touches_secrets(
 
     A role, a global role and a cluster binding that grant more (left by hand,
     for example) are corrected: the role gets the read rules back, and the
-    agent keeps only login access and the read-only cluster binding.
+    agent keeps only login access, its cluster lookup (ADR-0008) and the
+    read-only cluster binding.
     """
     rancher.roletemplates["rt-old"] = {
         "id": "rt-old",
@@ -187,9 +194,69 @@ def test_req_050_agent_role_reads_only_and_never_touches_secrets(
         for g in rancher.globalrolebindings.values()
         if g.get("userId") == "u-agent"
     ]
-    assert agent_roles == ["user-base"]
+    lookup_ids = [r["id"] for r in rancher.globalroles.values() if r["name"] == LOOKUP_ROLE]
+    assert sorted(agent_roles) == sorted(["user-base", *lookup_ids])
+    assert len(lookup_ids) == 1
     agent_bindings = [c for c in rancher.crtbs.values() if c["userId"] == "u-agent"]
     assert [(c["clusterId"], c["roleTemplateId"]) for c in agent_bindings] == [("c-lab", "rt-old")]
+
+
+def test_req_050_cluster_lookup_role_gets_two_cluster_records_and_nothing_else(
+    configure_rancher: ModuleType, lab_aws: Any, rancher: Any, clock: tuple[Any, Any]
+) -> None:
+    """REQ-050.1, ADR-0008: the agent's lookup role gets the local and lab cluster records only.
+
+    rancher-ai-mcp looks the lab cluster up in Rancher's own cluster before every
+    read, and Rancher answers only a user who may get the local record. A lookup
+    role widened by hand (list, every cluster, inherited cluster roles, a default
+    for new users) or still naming an earlier rebuild's cluster is corrected to
+    get on the two records, and the agent is bound to it once.
+    """
+    rancher.clusters["c-lab"] = {
+        "id": "c-lab",
+        "name": "sre-lab-eks",
+        "labels": {"cloud": "aws"},
+        "state": "active",
+        "conditions": [{"type": "Ready", "status": "True"}],
+    }
+    rancher.globalroles["gr-old"] = {
+        "id": "gr-old",
+        "name": LOOKUP_ROLE,
+        "rules": [
+            {
+                "apiGroups": ["management.cattle.io"],
+                "resources": ["clusters"],
+                "resourceNames": ["c-earlier", "local"],
+                "verbs": ["get", "list"],
+            },
+            {"apiGroups": ["*"], "resources": ["*"], "verbs": ["get"]},
+        ],
+        "newUserDefault": True,
+        "inheritedClusterRoles": ["cluster-owner"],
+    }
+
+    assert run(configure_rancher, lab_aws, rancher, clock) == 0
+
+    role = rancher.globalroles["gr-old"]
+    assert role["rules"] == [
+        {
+            "apiGroups": ["management.cattle.io"],
+            "resources": ["clusters"],
+            "resourceNames": ["c-lab", "local"],
+            "verbs": ["get"],
+        }
+    ]
+    assert role["newUserDefault"] is False
+    assert role["inheritedClusterRoles"] == []
+    assert role["namespacedRules"] == {}
+    assert len(rancher.globalroles) == 1
+    agent_id = rancher.user_id("sre-agent")
+    lookup_bindings = [
+        g
+        for g in rancher.globalrolebindings.values()
+        if g.get("userId") == agent_id and g["globalRoleId"] == "gr-old"
+    ]
+    assert len(lookup_bindings) == 1
 
 
 def test_req_022_fleet_reads_platform_on_main_for_clusters_labelled_cloud_aws(
