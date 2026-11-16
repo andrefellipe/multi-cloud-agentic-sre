@@ -6,13 +6,17 @@
 #      versions, and stops unless each matches its pinned SHA-256 (REQ-112.1);
 #   2. when the Kubernetes read server's image is in ECR (LC19, ADR-0007): adds
 #      the ECR credential provider for K3s's kubelet, verified the same way, and
-#      the read server's manifest. If that download fails, Rancher still
-#      installs, without the read server;
+#      sets the read server's manifest aside. If that download fails, Rancher
+#      still installs, without the read server;
 #   3. installs K3s, whose bundled Helm controller installs Rancher from the
 #      verified chart, so no Helm client is downloaded;
 #   4. waits for the admin password that Rancher generates at first start, and
 #      writes it to Secrets Manager (REQ-021.1). The password is never printed
-#      and never written to a file.
+#      and never written to a file;
+#   5. waits until Rancher fills its settings internal-server-url and
+#      internal-cacerts, and only then gives K3s the read server's manifest.
+#      The server reads both settings once, at start, and accepts them empty,
+#      after which every read fails until it restarts.
 # Output goes to the journal: journalctl -t rancher-bootstrap, through Session
 # Manager. Never add `set -x`: it would print the password.
 set -euo pipefail
@@ -31,6 +35,7 @@ readonly RANCHER_MCP_ENABLED='${rancher_mcp_enabled}'
 readonly ECR_PROVIDER_VERSION='${ecr_credential_provider_version}'
 # K3s gives the kubelet these credential provider paths when they exist.
 readonly CREDENTIAL_PROVIDER_DIR=/var/lib/rancher/credentialprovider
+rancher_mcp_staged=false
 
 # fetch_verified URL DESTINATION SHA256: fetch over HTTPS and keep the file only
 # if its SHA-256 matches; otherwise remove it and return non-zero.
@@ -109,8 +114,9 @@ providers:
     apiVersion: credentialprovider.kubelet.k8s.io/v1
 EOF
     chmod 0644 "$CREDENTIAL_PROVIDER_DIR/config.yaml"
-    printf '%s' '${rancher_mcp_manifest_b64}' | base64 --decode > "$MANIFESTS/rancher-mcp.yaml"
-    echo "The read server (LC19) starts with K3s."
+    printf '%s' '${rancher_mcp_manifest_b64}' | base64 --decode > "$BOOTSTRAP_DIR/rancher-mcp.yaml"
+    rancher_mcp_staged=true
+    echo "The read server (LC19) waits for Rancher's settings."
   else
     echo "Continuing without the read server (LC19): its credential provider could not be fetched." >&2
   fi
@@ -187,4 +193,26 @@ done
 printf '%s' "$password_b64" | base64 --decode \
   | python3 "$BOOTSTRAP_DIR/put_secret_value.py" --secret-id "$ADMIN_SECRET" --region "$AWS_REGION"
 unset password_b64
-echo "Done: the Rancher admin password is in Secrets Manager as $ADMIN_SECRET."
+echo "The Rancher admin password is in Secrets Manager as $ADMIN_SECRET."
+
+# The read server (LC19) builds its Rancher client once, at start, from the
+# settings internal-server-url and internal-cacerts, and accepts them empty
+# (rancher-ai-mcp v1.2.0-alpha.5, cmd/serve.go). Rancher fills them some
+# minutes after it starts, so K3s gets the manifest only once both hold a value.
+setting_filled() {
+  local value
+  value="$(k3s kubectl get settings.management.cattle.io "$1" --output 'jsonpath={.value}')"
+  [ -n "$value" ]
+}
+
+rancher_settings_filled() {
+  setting_filled internal-server-url && setting_filled internal-cacerts
+}
+
+if [ "$rancher_mcp_staged" = true ]; then
+  echo "Waiting for Rancher to fill internal-server-url and internal-cacerts."
+  wait_until 1800 "Rancher's settings internal-server-url and internal-cacerts" rancher_settings_filled
+  install -m 0600 "$BOOTSTRAP_DIR/rancher-mcp.yaml" "$MANIFESTS/rancher-mcp.yaml"
+  echo "The read server (LC19) starts: Rancher's settings are filled."
+fi
+echo "Done."

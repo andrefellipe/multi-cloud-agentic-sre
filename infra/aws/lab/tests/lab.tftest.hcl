@@ -404,10 +404,23 @@ run "read_server_and_gateway_target_match_the_design" {
         "readonly ECR_PROVIDER_VERSION='v1.31.7'",
         "7644623e4ec9ad443ab352a8a5800a5180ee28741288be805286ba72bb8e7164",
         "kind: CredentialProviderConfig",
-        "printf '%s' '${base64encode(local.rancher_mcp_manifest)}' | base64 --decode > \"$MANIFESTS/rancher-mcp.yaml\"",
+        "printf '%s' '${base64encode(local.rancher_mcp_manifest)}' | base64 --decode > \"$BOOTSTRAP_DIR/rancher-mcp.yaml\"",
       ] : strcontains(nonsensitive(local.rancher_user_data), expected)
     ])
-    error_message = "The user data must install the pinned credential provider and the read server's manifest."
+    error_message = "The user data must install the pinned credential provider and set the read server's manifest aside."
+  }
+
+  # The server reads Rancher's two settings once, at start, and accepts them empty:
+  # K3s gets its manifest once, after K3s and Rancher are up and both settings hold a value.
+  assert {
+    condition = (
+      length(regexall("\\$MANIFESTS/rancher-mcp\\.yaml", nonsensitive(local.rancher_user_data))) == 1
+      && can(regex(
+        "(?s)k3s-install\\.sh\" server\n.*setting_filled internal-server-url && setting_filled internal-cacerts\n.*wait_until 1800 \"[^\"]*\" rancher_settings_filled\n  install -m 0600 \"\\$BOOTSTRAP_DIR/rancher-mcp\\.yaml\" \"\\$MANIFESTS/rancher-mcp\\.yaml\"\n",
+        nonsensitive(local.rancher_user_data),
+      ))
+    )
+    error_message = "The user data must give K3s the read server's manifest only after Rancher fills internal-server-url and internal-cacerts."
   }
 
   # The host may pull from the read server's repository, and from no other.

@@ -196,6 +196,7 @@ class FakeRancher:
     settings: dict[str, str] = field(default_factory=lambda: {"server-url": ""})
     authconfig: JSON = field(default_factory=dict)
     globalrolebindings: dict[str, JSON] = field(default_factory=dict)
+    globalroles: dict[str, JSON] = field(default_factory=dict)
     roletemplates: dict[str, JSON] = field(default_factory=dict)
     clusters: dict[str, JSON] = field(default_factory=dict)
     crtbs: dict[str, JSON] = field(default_factory=dict)
@@ -322,6 +323,7 @@ class FakeRancher:
             return self._v3_globalrolebindings(method, parts, params, body)
         collections = {
             "roletemplates": (self.roletemplates, "rt"),
+            "globalroles": (self.globalroles, "gr"),
             "clusterroletemplatebindings": (self.crtbs, "crtb"),
         }
         store, prefix = collections[parts[1]]
