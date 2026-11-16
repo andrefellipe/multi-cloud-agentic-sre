@@ -1,6 +1,6 @@
 # ADR-0008: The agent may get its cluster records in Rancher's own cluster
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-11-15
 - Requirements: REQ-050 (REQ-050.1)
 
@@ -43,3 +43,5 @@ Checked live on 2026-11-15, with the script run from this change's branch:
 ## AI involvement
 
 Claude traced the empty error through the read server's and Rancher's source at the pinned versions, proposed this role, and wrote the change to `configure_rancher.py`, its tests and the live probe. You chose to test it on the running lab from its branch, before the pull request (2026-11-15).
+
+You accepted it as written on 2026-11-16.
