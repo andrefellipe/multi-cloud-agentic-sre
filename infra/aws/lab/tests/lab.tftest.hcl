@@ -200,6 +200,17 @@ run "lab_matches_the_design" {
     error_message = "Lab secrets are deleted at teardown so the next rebuild can create them again."
   }
 
+  # The token's placeholder is write-only, so its value never reaches the plan or
+  # the state, and it is written once, at creation (REQ-103.1).
+  assert {
+    condition = (
+      aws_secretsmanager_secret_version.rancher_agent_token_placeholder.secret_string == null
+      && aws_secretsmanager_secret_version.rancher_agent_token_placeholder.secret_binary == null
+      && aws_secretsmanager_secret_version.rancher_agent_token_placeholder.secret_string_wo_version == 1
+    )
+    error_message = "The token secret's placeholder must be write-only and written once."
+  }
+
   # REQ-013.1: the coding agent's read-only role and the CI role are refused the values.
   assert {
     condition = toset(one(data.aws_iam_policy_document.refuse_secret_reads.statement[0].condition).values) == toset([

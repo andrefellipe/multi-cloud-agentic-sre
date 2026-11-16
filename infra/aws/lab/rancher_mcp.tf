@@ -195,7 +195,8 @@ resource "aws_lb_listener" "rancher_mcp" {
 }
 
 # ADR-0002: the provider reads the token from the secret at call time, so the
-# Gateway never holds a copy, and a rotation needs no apply.
+# Gateway never holds a copy, and a rotation needs no apply. It can be created
+# only once the secret has a current value: the placeholder (secrets.tf).
 resource "aws_bedrockagentcore_api_key_credential_provider" "rancher_agent" {
   count = local.gateway_ready ? 1 : 0
 
@@ -206,6 +207,8 @@ resource "aws_bedrockagentcore_api_key_credential_provider" "rancher_agent" {
     secret_id = aws_secretsmanager_secret.rancher_agent_token.arn
     json_key  = "token"
   }
+
+  depends_on = [aws_secretsmanager_secret_version.rancher_agent_token_placeholder]
 }
 
 resource "aws_bedrockagentcore_gateway_target" "k8s_read" {
