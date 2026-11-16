@@ -15,10 +15,15 @@ its 30-day expiry. In order, it:
 4. creates the ``agent-readonly`` cluster role: get, list and watch on pods, pod
    logs, events, namespaces, deployments, replica sets, services and nodes,
    nothing on Secrets and no write verb (REQ-050.1);
-5. creates the ``sre-agent`` local user, with login access and nothing else;
+5. creates the ``sre-agent`` local user, with login access;
 6. registers the EKS cluster as an imported cluster labelled ``cloud=aws``, binds
-   ``sre-agent`` to it with ``agent-readonly``, prints the one ``kubectl apply``
-   command you run against EKS, and waits until the cluster is active. It then
+   ``sre-agent`` to it with ``agent-readonly``, and gives ``sre-agent`` the global
+   role ``agent-cluster-lookup``: get on two cluster records in Rancher's own
+   cluster, ``local`` and this one, and nothing else there. rancher-ai-mcp looks
+   the cluster up by its ID in Rancher's own cluster before every read, and
+   Rancher answers that lookup only for a user who may get the ``local`` record
+   (ADR-0008). It prints the one ``kubectl apply`` command you run against EKS,
+   and waits until the cluster is active. It then
    writes the cluster's Rancher ID to the SSM parameter
    ``/sre-lab/rancher-cluster-id``, where the agent runtime reads it at each
    session, since every rebuild registers the cluster under a new ID;
@@ -77,6 +82,8 @@ AGENT_READ_RULES: tuple[JSON, ...] = (
     {"apiGroups": ["events.k8s.io"], "resources": ["events"], "verbs": list(READ_VERBS)},
 )
 LOGIN_ONLY_GLOBAL_ROLE = "user-base"
+# Rancher's own cluster, where the cluster records live (management.cattle.io).
+LOCAL_CLUSTER = "local"
 FLEET_WORKSPACE = "fleet-default"
 GLOBAL_ROLE_BINDINGS = "/v1/management.cattle.io.globalrolebindings"
 AGENT_CREDENTIAL_DESCRIPTION = "sre-agent read token, issued by tools/lab/configure_rancher.py"
@@ -111,6 +118,7 @@ class Settings:
     cluster_name: str = "sre-lab-eks"
     agent_username: str = "sre-agent"
     role_template_name: str = "agent-readonly"
+    lookup_role_name: str = "agent-cluster-lookup"
     gitrepo_name: str = "sre-lab-platform"
     repo_url: str = "https://github.com/andrefellipe/multi-cloud-agentic-sre"
     branch: str = "main"
@@ -520,7 +528,10 @@ def ensure_operator_is_admin(api: RancherAPI, principal_id: str, console: Consol
     console.say("Sign-in: the operator identity is a Rancher admin.")
 
 
-def _rule_set(rules: object) -> set[tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]]:
+RuleKey = tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], tuple[str, ...]]
+
+
+def _rule_set(rules: object) -> set[RuleKey]:
     """Return rules in a comparable form, ignoring order and empty fields."""
     if not isinstance(rules, list):
         return set()
@@ -528,6 +539,7 @@ def _rule_set(rules: object) -> set[tuple[tuple[str, ...], tuple[str, ...], tupl
         (
             tuple(sorted(rule.get("apiGroups") or [])),
             tuple(sorted(rule.get("resources") or [])),
+            tuple(sorted(rule.get("resourceNames") or [])),
             tuple(sorted(rule.get("verbs") or [])),
         )
         for rule in rules
@@ -589,22 +601,77 @@ def ensure_agent_user(api: RancherAPI, username: str, password: str, console: Co
     return user_id
 
 
+def cluster_lookup_rules(cluster_id: str) -> list[JSON]:
+    """The rules of the agent's cluster lookup global role (ADR-0008, REQ-050.1).
+
+    Get on two cluster records, ``local`` and the lab cluster, and nothing else.
+    Rancher lets a request for a cluster record through to its own cluster only
+    when the user may get the ``local`` record; Kubernetes then checks get on
+    the requested record itself.
+    """
+    return [
+        {
+            "apiGroups": ["management.cattle.io"],
+            "resources": ["clusters"],
+            "resourceNames": sorted({LOCAL_CLUSTER, cluster_id}),
+            "verbs": ["get"],
+        }
+    ]
+
+
+def ensure_lookup_role(api: RancherAPI, name: str, cluster_id: str, console: Console) -> str:
+    """Create or correct the agent's cluster lookup global role, and return its ID."""
+    rules = cluster_lookup_rules(cluster_id)
+    body: JSON = {
+        "type": "globalRole",
+        "name": name,
+        "description": "Lets the SRE agent get its cluster records, which rancher-ai-mcp "
+        "looks up before every read (ADR-0008).",
+        "rules": rules,
+        "newUserDefault": False,
+    }
+    found = _items(api.get("/v3/globalroles", {"name": name}))
+    if not found:
+        console.say(f"Global role {name}: created.")
+        return _text(api.post("/v3/globalroles", body), "id")
+    role = found[0]
+    role_id = _text(role, "id")
+    drifted = (
+        _rule_set(role.get("rules")) != _rule_set(rules)
+        or bool(role.get("newUserDefault"))
+        or bool(role.get("inheritedClusterRoles"))
+        or bool(role.get("namespacedRules"))
+    )
+    if drifted:
+        api.put(
+            f"/v3/globalroles/{role_id}",
+            {**body, "inheritedClusterRoles": [], "namespacedRules": {}},
+        )
+        names = ", ".join(rules[0]["resourceNames"])
+        console.say(f"Global role {name}: corrected to get on the cluster records {names}.")
+    return role_id
+
+
 def ensure_login_access_only(api: RancherAPI, user_id: str, console: Console) -> None:
-    """Leave the user exactly one global role: login access."""
+    """Leave the user exactly one global role: login access (Spike A's agent)."""
+    ensure_global_roles(api, user_id, (LOGIN_ONLY_GLOBAL_ROLE,), console)
+
+
+def ensure_global_roles(
+    api: RancherAPI, user_id: str, wanted: Sequence[str], console: Console
+) -> None:
+    """Leave the user exactly the ``wanted`` global roles, removing any other."""
     bindings = _items(api.get("/v3/globalrolebindings", {"userId": user_id}))
     for binding in bindings:
-        if binding.get("globalRoleId") != LOGIN_ONLY_GLOBAL_ROLE:
+        if binding.get("globalRoleId") not in wanted:
             api.delete(f"/v3/globalrolebindings/{_text(binding, 'id')}")
             console.say(f"User: removed the global role {binding.get('globalRoleId')}.")
-    if not any(b.get("globalRoleId") == LOGIN_ONLY_GLOBAL_ROLE for b in bindings):
-        api.post(
-            "/v3/globalrolebindings",
-            {
-                "type": "globalRoleBinding",
-                "globalRoleId": LOGIN_ONLY_GLOBAL_ROLE,
-                "userId": user_id,
-            },
-        )
+    for role_id in wanted:
+        if not any(b.get("globalRoleId") == role_id for b in bindings):
+            api.post(
+                "/v3/globalrolebindings",
+                {"type": "globalRoleBinding", "globalRoleId": role_id, "userId": user_id},
+            )
 
 
 def ensure_cluster(api: RancherAPI, name: str, console: Console) -> str:
@@ -806,8 +873,10 @@ def configure(
         ensure_operator_is_admin(api, cognito.principal_id, console)
         role_template_id = ensure_role_template(api, settings.role_template_name, console)
         user_id = ensure_agent_user(api, settings.agent_username, agent_password, console)
-        ensure_login_access_only(api, user_id, console)
         cluster_id = ensure_cluster(api, settings.cluster_name, console)
+        lookup_role_id = ensure_lookup_role(api, settings.lookup_role_name, cluster_id, console)
+        # Login access, and the cluster lookup rancher-ai-mcp needs (ADR-0008).
+        ensure_global_roles(api, user_id, (LOGIN_ONLY_GLOBAL_ROLE, lookup_role_id), console)
         ensure_cluster_binding(api, cluster_id, user_id, role_template_id, console)
         ensure_cluster_active(api, cluster_id, settings, clock, console)
         write_cluster_id(aws.ssm, settings.cluster_id_parameter, cluster_id, console)
