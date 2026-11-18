@@ -580,9 +580,11 @@ It prints a line per step, then `Result: PASS` or `Result: FAIL`, and exits with
 | 4 | `session_started` is 120 s or less after `alert_fired`, and the `AlertToSessionSeconds` metric agrees | AC3.1.1 |
 | 5 | one allowed `k8s_read` call; its ReadCheck succeeded with 1 or more pods; one `execute_tool k8s_read` span carries the incident ID | AC3.1.2 |
 | 6 | the incident is `escalated` with `skeleton_read_done`, and `SessionsEnded` counted a `read_ok` end | the session's end write |
-| 7 | with the agent's token, 16 access reviews answer no; the Gateway lists only `k8s-read___listKubernetesResources`, refuses `k8s-read___patchKubernetesResource` as `not_in_catalogue`, and logs the refusal | AC3.1.3, BR7.1 to BR7.4 |
+| 7 | with the agent's token, 36 access reviews answer as expected: 16 no in the lab cluster; in Rancher's own cluster, 18 no and 2 yes (`get` on the `local` record and on the lab cluster's record); the Gateway lists only `k8s-read___listKubernetesResources`, refuses `k8s-read___patchKubernetesResource` as `not_in_catalogue`, and logs the refusal | AC3.1.3, BR7.1 to BR7.4, REQ-050.1 (ADR-0008) |
 
 Step 7 needs your admin profile: it reads the agent's token, which the coding agent's role may not (BR7.4). It changes nothing (BR7.3): an access review only asks Kubernetes a question, and the Gateway refuses the unlisted tool before any server sees the call, which carries no arguments. To check one incident, add `--incident-id <ID>`.
+
+The reviews in Rancher's own cluster go through `/k8s/clusters/local` and prove that `agent-cluster-lookup` (ADR-0008) stays as narrow as `configure_rancher.py` writes it. The 2 that must answer yes are the lookups the read server makes before every read. The 18 that must answer no: list or watch the cluster records; get a record that is neither of the two (`c-other`); create a record, update or patch `local`, delete the lab cluster's; get or list Secrets, cluster-wide and in `cattle-system`; list the pods in `cattle-system`; list users, tokens, global roles and global role bindings; create a global role binding, update a global role. The full list and the reasons are in the docstring of `rancher_cluster_reviews` in `tools/skeleton/verify.py`. If Rancher refuses them with HTTP 403, the agent has lost `get` on the `local` record, which is Rancher's gate to its own cluster: run `configure_rancher.py` again.
 
 ### The burst test
 

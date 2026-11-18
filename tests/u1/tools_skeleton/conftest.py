@@ -134,7 +134,8 @@ class FakeSources:
     metrics: dict[str, list[list[float]]] = field(
         default_factory=lambda: {"AlertToSessionSeconds": [[41.0]], "SessionsEnded": [[1.0]]}
     )
-    answers: list[bool] | verify.VerifyError = field(default_factory=lambda: [False] * 16)
+    answers: dict[str, bool] | list[bool] | verify.VerifyError = field(default_factory=dict)
+    """By review label, the answers that differ from the expected ones; or every answer."""
     tools: tuple[str, ...] | GatewayError = (verify.GATEWAY_TOOL,)
     unlisted: ToolReply | GatewayError = field(
         default_factory=lambda: GatewayError(
@@ -166,7 +167,10 @@ class FakeSources:
         self.asked.append(("answer_access_reviews", tuple(reviews)))
         if isinstance(self.answers, verify.VerifyError):
             raise self.answers
-        return list(self.answers)
+        if isinstance(self.answers, list):
+            return list(self.answers)
+        overrides = self.answers
+        return [overrides.get(review.label(), review.expect_allowed) for review in reviews]
 
     def gateway_tools(self) -> tuple[str, ...]:
         self.asked.append(("gateway_tools",))

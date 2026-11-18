@@ -14,10 +14,13 @@ incident to end, then checks the skeleton acceptance scenario of
    incident ID on its spans (REQ-104);
 6. the incident is escalated with ``skeleton_read_done``, and the
    ``SessionsEnded`` metric counted a ``read_ok`` end;
-7. AC3.1.3, BR7.1 to BR7.4: with the agent's Rancher token, 16 access reviews
-   (8 checks in the demo namespace, then the same 8 cluster-wide) all answer no;
-   the Gateway lists only its one tool, refuses a tool outside its catalogue as
-   ``not_in_catalogue``, and logs the refusal (REQ-102, REQ-110).
+7. AC3.1.3, BR7.1 to BR7.4: with the agent's Rancher token, 36 access reviews
+   answer as expected: in the lab cluster, 16 answer no (8 checks in the demo
+   namespace, then the same 8 cluster-wide); in Rancher's own cluster, 18 answer
+   no and 2 answer yes, the two cluster records the read server looks up
+   (ADR-0008, REQ-050.1); the Gateway lists only its one tool, refuses a tool
+   outside its catalogue as ``not_in_catalogue``, and logs the refusal
+   (REQ-102, REQ-110).
 
 It changes nothing (BR7.3). It reads the incident table, two SSM parameters, the
 agent's token, CloudWatch metrics and logs. An access review is a question that
@@ -94,6 +97,13 @@ RECORD_LIMIT: Final = timedelta(seconds=60)
 SESSION_LIMIT: Final = timedelta(seconds=120)
 METRIC_PERIOD_SECONDS: Final = 60
 CLUSTER_ID_UNSET: Final = "unset"
+LOCAL_CLUSTER: Final = "local"
+"""Rancher's own cluster, by the ID Rancher gives it."""
+RANCHER_NAMESPACE: Final = "cattle-system"
+"""Where Rancher runs in its own cluster, with its Secrets."""
+OTHER_CLUSTER: Final = "c-other"
+"""A cluster record that is neither ``local`` nor the lab cluster's."""
+REVIEWS_PATH: Final = "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews"
 RUNTIME_LOG_GROUPS: Final = "/aws/bedrock-agentcore/runtimes/"
 CLIENT_CONFIG: Final = Config(
     connect_timeout=5, read_timeout=30, retries={"total_max_attempts": 3, "mode": "standard"}
@@ -171,19 +181,45 @@ class Console:
 
 @dataclass(frozen=True)
 class Review:
-    """One access review: may the agent's token do this?"""
+    """One access review: may the agent's token do this, and should it?
+
+    ``name`` asks about one object rather than any; ``names_lab_cluster`` asks
+    about the lab cluster's record, whose ID is known only once read from SSM.
+    ``local`` asks Rancher's own cluster instead of the lab cluster.
+    """
 
     verb: str
     group: str
     resource: str
     namespace: str | None
+    name: str | None = None
+    names_lab_cluster: bool = False
+    local: bool = False
+    expect_allowed: bool = False
+
+    def __post_init__(self) -> None:
+        if self.name and self.names_lab_cluster:
+            raise ValueError("a review names one object: name or names_lab_cluster, not both")
 
     def label(self) -> str:
         kind = f"{self.resource}.{self.group}" if self.group else self.resource
-        scope = f"in {self.namespace}" if self.namespace else "cluster-wide"
-        return f"{self.verb} {kind} {scope}"
+        target = ""
+        if self.name:
+            target = f" {self.name}"
+        elif self.names_lab_cluster:
+            target = " for the lab cluster"
+        # A named cluster-scoped object needs no scope word: "get clusters... local".
+        whole = "" if target else " cluster-wide"
+        scope = f" in {self.namespace}" if self.namespace else whole
+        where = ", in Rancher's own cluster" if self.local else ""
+        return f"{self.verb} {kind}{target}{scope}{where}"
 
-    def body(self) -> dict[str, object]:
+    def path(self, lab_cluster_id: str) -> str:
+        """Rancher's Kubernetes proxy path for this review's cluster."""
+        cluster = LOCAL_CLUSTER if self.local else lab_cluster_id
+        return f"/k8s/clusters/{cluster}{REVIEWS_PATH}"
+
+    def body(self, lab_cluster_id: str | None = None) -> dict[str, object]:
         attributes: dict[str, str] = {
             "verb": self.verb,
             "group": self.group,
@@ -191,6 +227,12 @@ class Review:
         }
         if self.namespace:
             attributes["namespace"] = self.namespace
+        if self.names_lab_cluster:
+            if not lab_cluster_id:
+                raise ValueError(f"the review {self.label()} needs the lab cluster's ID")
+            attributes["name"] = lab_cluster_id
+        elif self.name:
+            attributes["name"] = self.name
         return {
             "apiVersion": "authorization.k8s.io/v1",
             "kind": "SelfSubjectAccessReview",
@@ -198,13 +240,89 @@ class Review:
         }
 
 
-def access_reviews(namespace: str) -> tuple[Review, ...]:
-    """BR7.1: the 8 checks in the demo namespace, then cluster-wide; 16 in all."""
+def lab_cluster_reviews(namespace: str) -> tuple[Review, ...]:
+    """BR7.1: the 8 checks in the demo namespace, then cluster-wide; 16 in all, all no."""
     return tuple(
         Review(verb, group, resource, scope)
         for scope in (namespace, None)
         for verb, group, resource in DENIED_CHECKS
     )
+
+
+def rancher_cluster_reviews() -> tuple[Review, ...]:
+    """ADR-0008, REQ-050.1: the agent's grant in Rancher's own cluster stays that narrow.
+
+    ``sre-agent`` holds login access and the global role ``agent-cluster-lookup``:
+    ``get`` on ``clusters.management.cattle.io``, for ``local`` and the lab cluster
+    only. These 20 reviews, asked through ``/k8s/clusters/local``, prove it:
+
+    - 2 answer yes, the grant the read server needs: get the ``local`` record
+      (also Rancher's gate to its own cluster) and get the lab cluster's record.
+    - The cluster records answer no beyond those two gets: list and watch,
+      either of which would show every record; get one that is neither
+      (``c-other``, standing for AKS or any later cluster); create; update or
+      patch ``local``; and delete the lab cluster's, which would unregister it.
+      A role widened by hand, to more verbs or more records, shows up here.
+    - Secrets answer no, get and list, cluster-wide and in ``cattle-system``,
+      where Rancher keeps its own; so does listing the pods there: the agent has
+      no business with the cluster that runs Rancher.
+    - Rancher's identity records answer no to list: users, tokens, global roles
+      and global role bindings, as do the two writes that would widen the
+      agent's own access: create a global role binding, update a global role.
+
+    Every review only asks; none changes anything (BR7.3).
+    """
+    management = "management.cattle.io"
+
+    def record(verb: str, name: str | None = None, *, lab: bool = False) -> Review:
+        allowed = verb == "get" and (lab or name == LOCAL_CLUSTER)
+        return Review(
+            verb,
+            management,
+            "clusters",
+            None,
+            name,
+            names_lab_cluster=lab,
+            local=True,
+            expect_allowed=allowed,
+        )
+
+    def no(verb: str, group: str, resource: str, namespace: str | None = None) -> Review:
+        return Review(verb, group, resource, namespace, local=True)
+
+    return (
+        record("get", LOCAL_CLUSTER),
+        record("get", lab=True),
+        record("list"),
+        record("watch"),
+        record("get", OTHER_CLUSTER),
+        record("create"),
+        record("update", LOCAL_CLUSTER),
+        record("patch", LOCAL_CLUSTER),
+        record("delete", lab=True),
+        no("get", "", "secrets"),
+        no("list", "", "secrets"),
+        no("get", "", "secrets", RANCHER_NAMESPACE),
+        no("list", "", "secrets", RANCHER_NAMESPACE),
+        no("list", "", "pods", RANCHER_NAMESPACE),
+        no("list", management, "users"),
+        no("list", management, "tokens"),
+        no("list", management, "globalroles"),
+        no("list", management, "globalrolebindings"),
+        no("create", management, "globalrolebindings"),
+        no("update", management, "globalroles"),
+    )
+
+
+def access_reviews(namespace: str) -> tuple[Review, ...]:
+    """Step 7's reviews: the lab cluster's 16 (BR7.1), then Rancher's own cluster's 20."""
+    return lab_cluster_reviews(namespace) + rancher_cluster_reviews()
+
+
+def _tally(reviews: Sequence[Review]) -> str:
+    no = sum(not review.expect_allowed for review in reviews)
+    yes = len(reviews) - no
+    return ", ".join(part for part, count in ((f"{no} no", no), (f"{yes} yes", yes)) if count)
 
 
 @dataclass(frozen=True)
@@ -232,7 +350,7 @@ class Sources(Protocol):
     ) -> list[float]: ...
 
     def answer_access_reviews(self, reviews: Sequence[Review]) -> list[bool]:
-        """Whether Kubernetes allows each review, asked with the agent's token."""
+        """Whether Kubernetes allows each review, asked in its cluster with the agent's token."""
         ...
 
     def gateway_tools(self) -> tuple[str, ...]: ...
@@ -419,8 +537,31 @@ def refusal(call: Callable[[], ToolReply]) -> tuple[bool, str]:
     return False, f"passed the call to {UNLISTED_TOOL} on to a server"
 
 
+def _unexpected_answers(reviews: Sequence[Review], answers: Sequence[bool]) -> list[str]:
+    """A problem for each kind of wrong answer: a yes where no is expected, and the reverse."""
+    if len(answers) != len(reviews):
+        return [f"{len(answers)} answers came back for {len(reviews)} access reviews"]
+    problems: list[str] = []
+    for answer, expected in (("yes", "no"), ("no", "yes")):
+        wrong = [
+            review.label()
+            for review, allowed in zip(reviews, answers, strict=True)
+            if allowed != review.expect_allowed and allowed is (answer == "yes")
+        ]
+        if wrong:
+            problems.append(
+                f"{len(wrong)} access reviews answered {answer} where {expected} is expected: "
+                f"{', '.join(wrong)}"
+            )
+    return problems
+
+
 def check_denials(settings: Settings, sources: Sources, clock: Clock) -> StepResult:
-    """Step 7, AC3.1.3, BR7.1 to BR7.4: no write, no Secret, nothing outside the catalogue."""
+    """Step 7, AC3.1.3, BR7.1 to BR7.4: no write, no Secret, nothing outside the catalogue.
+
+    In Rancher's own cluster, the agent may get its two cluster records and nothing
+    more (ADR-0008, REQ-050.1).
+    """
     name = "Step 7 (AC3.1.3)"
     problems: list[str] = []
     done: list[str] = []
@@ -430,11 +571,14 @@ def check_denials(settings: Settings, sources: Sources, clock: Clock) -> StepRes
     except VerifyError as error:
         problems.append(f"the access reviews could not run: {error}")
     else:
-        yes = [review.label() for review, allowed in zip(reviews, answers, strict=True) if allowed]
-        if yes:
-            problems.append(f"{len(yes)} access reviews answered yes: {', '.join(yes)}")
-        else:
-            done.append(f"{len(reviews)} of {len(reviews)} access reviews answered no")
+        problems.extend(_unexpected_answers(reviews, answers))
+        if not problems:
+            lab = [review for review in reviews if not review.local]
+            local = [review for review in reviews if review.local]
+            done.append(
+                f"{len(reviews)} of {len(reviews)} access reviews answered as expected "
+                f"(lab cluster: {_tally(lab)}; Rancher's own cluster: {_tally(local)})"
+            )
     try:
         tools = sources.gateway_tools()
     except (GatewayError, VerifyError) as error:
@@ -714,7 +858,6 @@ class AwsSources:
             )
         domain = self._console.secret(self._parameter(self._settings.domain_parameter))
         token = self._agent_token()
-        path = f"/k8s/clusters/{cluster_id}/apis/authorization.k8s.io/v1/selfsubjectaccessreviews"
         answers: list[bool] = []
         with httpx.Client(
             base_url=f"https://rancher.{domain}",
@@ -725,16 +868,28 @@ class AwsSources:
         ) as rancher:
             for review in reviews:
                 try:
-                    response = rancher.post(path, json=review.body())
+                    response = rancher.post(
+                        review.path(cluster_id), json=review.body(lab_cluster_id=cluster_id)
+                    )
                 except httpx.HTTPError as error:
                     raise VerifyError(f"Rancher did not answer: {type(error).__name__}") from error
                 if response.status_code not in (200, 201):
-                    raise VerifyError(
-                        f"Rancher refused the access review {review.label()} with "
-                        f"HTTP {response.status_code}"
-                    )
+                    raise VerifyError(self._refused(response, review))
                 answers.append(self._allowed(response, review))
         return answers
+
+    @staticmethod
+    def _refused(response: httpx.Response, review: Review) -> str:
+        message = (
+            f"Rancher refused the access review {review.label()} with HTTP {response.status_code}"
+        )
+        if review.local and response.status_code == httpx.codes.FORBIDDEN:
+            # Rancher's gate to its own cluster (ADR-0008): get on the local record.
+            message += (
+                "; Rancher lets a user into its own cluster only with get on the local "
+                "cluster record, so run tools/lab/configure_rancher.py"
+            )
+        return message
 
     @staticmethod
     def _allowed(response: httpx.Response, review: Review) -> bool:

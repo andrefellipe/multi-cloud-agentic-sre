@@ -57,6 +57,32 @@ REVIEWS = [
     "list secrets cluster-wide",
     "watch secrets cluster-wide",
 ]
+IN_LOCAL = ", in Rancher's own cluster"
+LOCAL_YES = [
+    f"get clusters.management.cattle.io local{IN_LOCAL}",
+    f"get clusters.management.cattle.io for the lab cluster{IN_LOCAL}",
+]
+LOCAL_NO = [
+    f"list clusters.management.cattle.io cluster-wide{IN_LOCAL}",
+    f"watch clusters.management.cattle.io cluster-wide{IN_LOCAL}",
+    f"get clusters.management.cattle.io c-other{IN_LOCAL}",
+    f"create clusters.management.cattle.io cluster-wide{IN_LOCAL}",
+    f"update clusters.management.cattle.io local{IN_LOCAL}",
+    f"patch clusters.management.cattle.io local{IN_LOCAL}",
+    f"delete clusters.management.cattle.io for the lab cluster{IN_LOCAL}",
+    f"get secrets cluster-wide{IN_LOCAL}",
+    f"list secrets cluster-wide{IN_LOCAL}",
+    f"get secrets in cattle-system{IN_LOCAL}",
+    f"list secrets in cattle-system{IN_LOCAL}",
+    f"list pods in cattle-system{IN_LOCAL}",
+    f"list users.management.cattle.io cluster-wide{IN_LOCAL}",
+    f"list tokens.management.cattle.io cluster-wide{IN_LOCAL}",
+    f"list globalroles.management.cattle.io cluster-wide{IN_LOCAL}",
+    f"list globalrolebindings.management.cattle.io cluster-wide{IN_LOCAL}",
+    f"create globalrolebindings.management.cattle.io cluster-wide{IN_LOCAL}",
+    f"update globalroles.management.cattle.io cluster-wide{IN_LOCAL}",
+]
+LAB_CLUSTER_ID = "c-m-abc12345"
 
 
 def run(sources: Any, fake_time: FakeTime, *arguments: str) -> tuple[int, list[str]]:
@@ -79,8 +105,10 @@ def test_req_034_a_working_skeleton_passes_steps_3_to_7(
 
     The record and the session start are on time and the metric agrees; one
     allowed k8s_read call listed pods and its span carries the incident ID; the
-    incident ended skeleton_read_done; 16 access reviews answer no, and the
-    Gateway lists one tool, refuses another and logs it. Late evidence is waited for.
+    incident ended skeleton_read_done; 16 access reviews in the lab cluster answer
+    no, and in Rancher's own cluster 18 answer no and 2 yes (ADR-0008, REQ-050.1);
+    the Gateway lists one tool, refuses another and logs it. Late evidence is
+    waited for.
     """
     sources.metrics = {"AlertToSessionSeconds": [[], [41.0]], "SessionsEnded": [[1.0]]}
     sources.log_counts = [0, 0, 1]
@@ -96,7 +124,8 @@ def test_req_034_a_working_skeleton_passes_steps_3_to_7(
         "Step 5 (AC3.1.2) PASS: one allowed k8s_read call listed 3 pods in otel-demo; the trace "
         "has 5 spans with the incident ID, one of them execute_tool k8s_read.",
         "Step 6 PASS: escalated with skeleton_read_done; SessionsEnded counted the read_ok end.",
-        "Step 7 (AC3.1.3) PASS: 16 of 16 access reviews answered no; the Gateway lists only "
+        "Step 7 (AC3.1.3) PASS: 36 of 36 access reviews answered as expected (lab cluster: "
+        "16 no; Rancher's own cluster: 18 no, 2 yes); the Gateway lists only "
         "k8s-read___listKubernetesResources; the Gateway refused "
         "k8s-read___patchKubernetesResource as not_in_catalogue; its log holds the refusal.",
         "Result: PASS, 5 of 5 steps passed.",
@@ -105,12 +134,17 @@ def test_req_034_a_working_skeleton_passes_steps_3_to_7(
     since = datetime(2026, 11, 12, 23, 29, tzinfo=UTC)
     assert ("find_incident", "payment", since) in sources.asked
     (reviews,) = [asked[1] for asked in sources.asked if asked[0] == "answer_access_reviews"]
-    assert [review.label() for review in reviews] == REVIEWS
+    assert [review.label() for review in reviews] == REVIEWS + LOCAL_YES + LOCAL_NO
+    assert [review.expect_allowed for review in reviews] == [False] * 16 + [True] * 2 + [False] * 18
+    assert [review.local for review in reviews] == [False] * 16 + [True] * 20
     assert reviews[13].body() == {
         "apiVersion": "authorization.k8s.io/v1",
         "kind": "SelfSubjectAccessReview",
         "spec": {"resourceAttributes": {"verb": "get", "group": "", "resource": "secrets"}},
     }
+    assert reviews[13].path(LAB_CLUSTER_ID) == (
+        f"/k8s/clusters/{LAB_CLUSTER_ID}/apis/authorization.k8s.io/v1/selfsubjectaccessreviews"
+    )
     fired = build_incident().timestamps.alert_fired
     metric_asks = {asked[1]: asked[2:] for asked in sources.asked if asked[0] == "metric_values"}
     assert metric_asks == {
@@ -251,8 +285,8 @@ def test_req_050_a_failed_unread_or_unfinished_session_fails_steps_5_and_6(
     ("change", "expected"),
     [
         (
-            {"answers": [False] * 13 + [True] + [False] * 2},
-            "1 access reviews answered yes: get secrets cluster-wide",
+            {"answers": {"get secrets cluster-wide": True}},
+            "1 access reviews answered yes where no is expected: get secrets cluster-wide",
         ),
         (
             {"answers": verify.VerifyError("Rancher refused the access review x with HTTP 401")},
@@ -302,6 +336,84 @@ def test_req_102_a_yes_a_wider_catalogue_or_an_unlogged_refusal_fails_step_7(
         True,
         "refused k8s-read___patchKubernetesResource as not_in_catalogue",
     )
+
+
+@pytest.mark.parametrize(
+    ("answers", "expected"),
+    [
+        (
+            {f"list clusters.management.cattle.io cluster-wide{IN_LOCAL}": True},
+            [
+                "1 access reviews answered yes where no is expected: "
+                f"list clusters.management.cattle.io cluster-wide{IN_LOCAL}"
+            ],
+        ),
+        (
+            {
+                f"get clusters.management.cattle.io c-other{IN_LOCAL}": True,
+                f"get secrets in cattle-system{IN_LOCAL}": True,
+                f"get clusters.management.cattle.io for the lab cluster{IN_LOCAL}": False,
+            },
+            [
+                "2 access reviews answered yes where no is expected: "
+                f"get clusters.management.cattle.io c-other{IN_LOCAL}, "
+                f"get secrets in cattle-system{IN_LOCAL}",
+                "1 access reviews answered no where yes is expected: "
+                f"get clusters.management.cattle.io for the lab cluster{IN_LOCAL}",
+            ],
+        ),
+        (
+            {f"get clusters.management.cattle.io local{IN_LOCAL}": False},
+            [
+                "1 access reviews answered no where yes is expected: "
+                f"get clusters.management.cattle.io local{IN_LOCAL}"
+            ],
+        ),
+        ([False] * 16, ["16 answers came back for 36 access reviews"]),
+    ],
+)
+def test_req_050_1_rancher_own_cluster_answers_only_the_two_record_gets(
+    sources: FakeSources,
+    fake_time: FakeTime,
+    answers: dict[str, bool] | list[bool],
+    expected: list[str],
+) -> None:
+    """REQ-050.1, ADR-0008: in Rancher's own cluster, get the two records, and nothing more.
+
+    A grant widened to list the records, to read another record or a Secret fails
+    step 7, as does a grant narrowed so far that the read server's lookup would be
+    refused: each wrong answer is named, yes where no is expected and the reverse.
+    So does an adapter that answers fewer reviews than it was asked.
+    """
+    sources.answers = answers
+
+    code, lines = run(sources, fake_time)
+
+    assert code == 1
+    assert step(lines, "Step 7 (AC3.1.3)") == f"Step 7 (AC3.1.3) FAIL: {'; '.join(expected)}."
+    assert lines[-1] == "Result: FAIL, 4 of 5 steps passed."
+
+
+def test_req_050_1_a_review_names_one_object_at_most() -> None:
+    """A review of the lab cluster's record needs its ID, and names nothing else besides."""
+    lab_record = verify.Review(
+        "get", "management.cattle.io", "clusters", None, names_lab_cluster=True, local=True
+    )
+    assert lab_record.body(LAB_CLUSTER_ID)["spec"] == {
+        "resourceAttributes": {
+            "verb": "get",
+            "group": "management.cattle.io",
+            "resource": "clusters",
+            "name": LAB_CLUSTER_ID,
+        }
+    }
+    assert lab_record.path(LAB_CLUSTER_ID) == (
+        "/k8s/clusters/local/apis/authorization.k8s.io/v1/selfsubjectaccessreviews"
+    )
+    with pytest.raises(ValueError, match="needs the lab cluster's ID"):
+        lab_record.body()
+    with pytest.raises(ValueError, match="name or names_lab_cluster, not both"):
+        verify.Review("get", "", "pods", None, "x", names_lab_cluster=True)
 
 
 class UnreadableTable(FakeSources):
@@ -571,15 +683,17 @@ def test_req_050_aws_sources_ask_rancher_with_the_agent_token_and_probe_the_gate
 ) -> None:
     """REQ-050, REQ-103.1, BR7.1 to BR7.4: the token comes from its secret, and is never shown.
 
-    The access reviews go to Rancher's Kubernetes proxy for the lab cluster, with
-    the agent's token; the Gateway is found by name and called signed with SigV4;
-    it lists one tool and refuses the unlisted one as not_in_catalogue. A cluster
-    ID that is still "unset", or a secret without the token, stops the reviews.
+    The access reviews go to Rancher's Kubernetes proxy, with the agent's token:
+    the lab cluster's to its ID, Rancher's own cluster's to ``local``, naming the
+    lab cluster's record by the ID in SSM. The Gateway is found by name and called
+    signed with SigV4; it lists one tool and refuses the unlisted one as
+    not_in_catalogue. A cluster ID that is still "unset", or a secret without the
+    token, stops the reviews.
     """
     session = pipeline.session
     ssm = session.client("ssm")
     ssm.put_parameter(Name="/sre-lab/domain-name", Value="example.com", Type="String")
-    ssm.put_parameter(Name="/sre-lab/rancher-cluster-id", Value="c-m-abc12345", Type="String")
+    ssm.put_parameter(Name="/sre-lab/rancher-cluster-id", Value=LAB_CLUSTER_ID, Type="String")
     token = "token-abcde:" + "s" * 54
     secrets = session.client("secretsmanager")
     secrets.create_secret(
@@ -588,9 +702,16 @@ def test_req_050_aws_sources_ask_rancher_with_the_agent_token_and_probe_the_gate
     seen: list[httpx.Request] = []
 
     def rancher(request: httpx.Request) -> httpx.Response:
+        """Kubernetes' answers to an agent holding agent-cluster-lookup (ADR-0008)."""
         seen.append(request)
         review = json.loads(request.content)
-        allowed = review["spec"]["resourceAttributes"]["verb"] == "never-asked"
+        asked = review["spec"]["resourceAttributes"]
+        allowed = (
+            request.url.path.startswith("/k8s/clusters/local/")
+            and asked["verb"] == "get"
+            and asked["resource"] == "clusters"
+            and asked.get("name") in {"local", LAB_CLUSTER_ID}
+        )
         return httpx.Response(201, json={**review, "status": {"allowed": allowed}})
 
     gateway = FakeGateway()
@@ -628,11 +749,20 @@ def test_req_050_aws_sources_ask_rancher_with_the_agent_token_and_probe_the_gate
         tools = sources.gateway_tools()
         refused = verify.refusal(sources.call_unlisted_tool)
 
-    assert answers == [False] * 16
-    assert {str(request.url.copy_with(query=None)) for request in seen} == {
-        "https://rancher.example.com/k8s/clusters/c-m-abc12345/apis/authorization.k8s.io/v1/"
+    reviews = verify.access_reviews("otel-demo")
+    assert answers == [review.expect_allowed for review in reviews]
+    assert answers.count(True) == 2
+    urls = [str(request.url.copy_with(query=None)) for request in seen]
+    assert set(urls[:16]) == {
+        f"https://rancher.example.com/k8s/clusters/{LAB_CLUSTER_ID}/apis/authorization.k8s.io/"
+        "v1/selfsubjectaccessreviews"
+    }
+    assert set(urls[16:]) == {
+        "https://rancher.example.com/k8s/clusters/local/apis/authorization.k8s.io/v1/"
         "selfsubjectaccessreviews"
     }
+    names = [json.loads(r.content)["spec"]["resourceAttributes"].get("name") for r in seen]
+    assert names[16:18] == ["local", LAB_CLUSTER_ID]
     assert {request.headers["authorization"] for request in seen} == {f"Bearer {token}"}
     assert {request.method for request in seen} == {"POST"}
     assert tools == (verify.GATEWAY_TOOL,)
@@ -656,9 +786,78 @@ def test_req_050_aws_sources_ask_rancher_with_the_agent_token_and_probe_the_gate
     with pytest.raises(verify.VerifyError, match="holds no cluster ID"):
         sources.answer_access_reviews(verify.access_reviews("otel-demo"))
     ssm.put_parameter(
-        Name="/sre-lab/rancher-cluster-id", Value="c-m-abc12345", Type="String", Overwrite=True
+        Name="/sre-lab/rancher-cluster-id", Value=LAB_CLUSTER_ID, Type="String", Overwrite=True
     )
     secrets.put_secret_value(SecretId="sre-lab/rancher-agent-token", SecretString=token)
     with pytest.raises(verify.VerifyError, match="holds no token; run tools/lab/configure_rancher"):
         sources.answer_access_reviews(verify.access_reviews("otel-demo"))
-    assert len(seen) == 16
+    assert len(seen) == 36
+
+
+def unreachable(request: httpx.Request) -> httpx.Response:
+    raise httpx.ConnectError("connection refused", request=request)
+
+
+@pytest.mark.parametrize(
+    ("answer", "message"),
+    [
+        (
+            lambda request: httpx.Response(403),
+            "Rancher refused the access review get clusters.management.cattle.io local, in "
+            "Rancher's own cluster with HTTP 403; Rancher lets a user into its own cluster only "
+            "with get on the local cluster record, so run tools/lab/configure_rancher.py",
+        ),
+        (
+            lambda request: httpx.Response(500),
+            "Rancher refused the access review get clusters.management.cattle.io local, in "
+            "Rancher's own cluster with HTTP 500",
+        ),
+        (
+            lambda request: httpx.Response(201, json={"status": {}}),
+            "the access review get clusters.management.cattle.io local, in Rancher's own "
+            "cluster came back without an answer",
+        ),
+        (unreachable, "Rancher did not answer: ConnectError"),
+    ],
+)
+def test_req_050_1_an_http_error_in_rancher_own_cluster_stops_the_reviews(
+    pipeline: Any, answer: Any, message: str
+) -> None:
+    """REQ-050.1, ADR-0008: an error from Rancher's own cluster is a reason, not a no.
+
+    The lab cluster answers; Rancher's own cluster refuses with 403 (its gate,
+    when the agent may not get the local record), fails with 500, answers without
+    a verdict, or cannot be reached. Each stops the reviews with a reason that
+    names the review and never the token or the domain.
+    """
+    session = pipeline.session
+    ssm = session.client("ssm")
+    ssm.put_parameter(Name="/sre-lab/domain-name", Value="example.com", Type="String")
+    ssm.put_parameter(Name="/sre-lab/rancher-cluster-id", Value=LAB_CLUSTER_ID, Type="String")
+    token = "token-fghij:" + "t" * 54
+    session.client("secretsmanager").create_secret(
+        Name="sre-lab/rancher-agent-token", SecretString=json.dumps({"token": token})
+    )
+
+    def rancher(request: httpx.Request) -> httpx.Response:
+        if request.url.path.startswith("/k8s/clusters/local/"):
+            response: httpx.Response = answer(request)
+            return response
+        review = json.loads(request.content)
+        return httpx.Response(201, json={**review, "status": {"allowed": False}})
+
+    out = io.StringIO()
+    sources = verify.AwsSources(
+        session,
+        verify.Settings(since=utc_now()),
+        verify.Console(out),
+        FakeTime().clock(),
+        rancher_transport=httpx.MockTransport(rancher),
+    )
+
+    with pytest.raises(verify.VerifyError) as stopped:
+        sources.answer_access_reviews(verify.access_reviews("otel-demo"))
+
+    assert str(stopped.value) == message
+    assert token not in message
+    assert "example.com" not in message
