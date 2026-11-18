@@ -25,7 +25,7 @@ from agents.investigator.gateway import GatewayError, ToolReply
 from agents.investigator.skeleton import SYSTEM_PROMPT, instruction
 from tests.u1.session.scripted import CLUSTER_ID, GATEWAY_TOOL, NAMESPACE, call_k8s_read, say
 
-POD_NAMES = ("checkout-5b6c7d8e9-r7t2m", "flagd-6d7e8f9a0-p3q8w", "payment-7c9d5f6b8-x2k4q")
+POD_NAMES = ("checkout-6c86c56bd4-z2bvb", "flagd-6c9f848b4f-dh7vc", "payment-58dfcfcd67-gd9cq")
 
 
 def start(under: Any, incident: Any) -> dict[str, str]:

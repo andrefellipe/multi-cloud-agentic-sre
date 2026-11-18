@@ -255,9 +255,9 @@ def test_req_050_k8s_read_reads_every_shape_of_the_servers_answer(fake_clock: An
         with pytest.raises(UnreadableListingError):
             pod_names(unreadable)
     assert pod_names(listing()) == [
-        "payment-7c9d5f6b8-x2k4q",
-        "checkout-5b6c7d8e9-r7t2m",
-        "flagd-6d7e8f9a0-p3q8w",
+        "checkout-6c86c56bd4-z2bvb",
+        "flagd-6c9f848b4f-dh7vc",
+        "payment-58dfcfcd67-gd9cq",
     ]
     words: Callable[[str], ReadErrorKind] = error_kind_of
     assert words('pods is forbidden: User "u-1" cannot list resource') is ReadErrorKind.DENIED
