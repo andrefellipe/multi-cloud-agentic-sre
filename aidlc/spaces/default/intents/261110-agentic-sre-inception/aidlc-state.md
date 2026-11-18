@@ -63,11 +63,6 @@
 
 
 
-- **Active Unit**: u1-walking-skeleton
-
-- **Unit Stage**: code-generation
-
-- **Unit State**: paused
 
 
 
@@ -75,9 +70,11 @@
 
 
 
-- **Unit Pause Reason**: PR 3 is open as #15 and waits for the person to merge it, build the package and apply permanent
 
-- **Unit Next Action**: After PR #15 merges and the PR 3 check (AC2.6.1, no dead letters) passes on a rebuilt lab, build PR 4 (plan Step 32) on a new branch from main; Step 32 needs ADR-0002 from the Phase 0 spike first
+
+
+
+- **Construction Verification Command**: make lint && make typecheck && make coverage && uv run python tools/ci/check_req_citations.py --requirements tests/u1/req-ids.txt tests/u1 && bash tools/ci/test-check-pins.sh && terraform -chdir=infra/aws/bootstrap test && terraform -chdir=infra/aws/permanent test && terraform -chdir=infra/aws/lab test && terraform -chdir=infra/aws/dashboards test
 
 ## Phase Progress
 <!-- Status values: Pending, Active, Verified, Skipped -->
@@ -139,7 +136,7 @@
 - **Current Stage**: functional-design
 - **Next Stage**: nfr-requirements
 - **Status**: Running
-- **Last Updated**: 2026-11-13T12:28:47Z
+- **Last Updated**: 2026-11-15T02:12:15Z
 
 ## Session Resume Point
 - **Last Completed Stage**: delivery-planning
