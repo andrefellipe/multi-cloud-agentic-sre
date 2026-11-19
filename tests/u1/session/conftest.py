@@ -36,7 +36,7 @@ FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 
 @pytest.fixture
 def pod_listing() -> ToolReply:
-    """rancher-ai-mcp's recorded answer for the pods of otel-demo: three pods."""
+    """rancher-ai-mcp's answer for the pods of otel-demo, recorded from the lab: three pods."""
     text = (FIXTURES / "gateway" / "list-pods-otel-demo.json").read_text(encoding="utf-8")
     return ToolReply(is_error=False, text=text)
 
