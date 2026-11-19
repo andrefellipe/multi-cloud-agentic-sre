@@ -28,15 +28,19 @@ Run these from the repository root. Each one is scoped to u1.
 
 The first command is runnable from plan Step 2 onwards, before any other test exists. It starts with a single smoke test.
 
+`make lint` and `make typecheck` run the same checks over the whole repository, as CI does, including the Phase 0 spike scripts under `tools/spikes/` and their tests under `tests/spikes/`, which are outside u1.
+
 ## Coverage
 
 - **The project floor** is 80% line coverage on all Python code (team practice, REQ-150.1). Build and Test checks it on the full suite of the assembled project, not on this unit's run.
 - **u1's own coverage report** comes from a command of its own, so that a threshold exit stops nothing after it:
 
-  `uv run pytest tests/u1 --cov=agents --cov=tools --cov-report=term-missing --cov-fail-under=80`
+  `uv run pytest tests/u1 --cov=agents --cov=tools/ci --cov=tools/lab --cov=tools/build --cov=tools/skeleton --cov-report=term-missing --cov-fail-under=80`
+
+  It measures u1's own code only. The Phase 0 spike scripts under `tools/spikes/` are outside u1 and `tests/u1` does not run them, so `make coverage` measures them, with their own tests.
 
   If this command fails only on the threshold while every test passes, that is recorded with this unit's results; it is not a failed test.
-- **Volume.** About 5 to 8 tests per component, about 70 in total.
+- **Volume.** The plan asked for about 5 to 8 tests per component, about 70 in total. u1 has 142, across its 10 components, the AWS clients and the smoke test.
 
 ## Mocking and stubbing
 

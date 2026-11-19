@@ -259,34 +259,34 @@ Story US2.6. Requirements: REQ-030 to REQ-033, REQ-035, REQ-121, REQ-140, REQ-14
 
 Story US3.1. Requirements: REQ-034, REQ-050, REQ-102, REQ-104, REQ-106, REQ-121. Starts after ADR-0002.
 
-- [ ] **Step 32. Business logic: `agents/starter/`.**
+- [x] **Step 32. Business logic: `agents/starter/`.**
   - Reads the session-start queue.
   - Checks the incident first (BR4.4).
   - Starts the runtime.
   - Lets the queue retry, and the redrive dead-letter.
-- [ ] **Step 33. Write and run the starter's tests.** 6 tests: start, duplicate ignored, terminal incident dropped, runtime refusal retried, redrive shape, replay.
-- [ ] **Step 34. Business logic: `agents/session/` and `agents/investigator/`.**
+- [x] **Step 33. Write and run the starter's tests.** 6 tests: start, duplicate ignored, terminal incident dropped, runtime refusal retried, redrive shape, replay.
+- [x] **Step 34. Business logic: `agents/session/` and `agents/investigator/`.**
   - The entry point accepts the start and runs the read in the background (PD-2).
   - A Strands agent with the Gateway MCP client and only `k8s_read`, a fixed instruction carrying no incident text, at most 3 steps, and the PD-5 timeouts.
   - The model ID comes from configuration.
   - `incident_id` goes on the spans.
   - The ReadCheck is built from the tool response.
   - The end write goes through the ledger (BR5.1 to BR5.10).
-- [ ] **Step 35. Write and run the session's tests.** With a stub model and a stub tool, no real Bedrock call, 8 tests:
+- [x] **Step 35. Write and run the session's tests.** With a stub model and a stub tool, no real Bedrock call, 8 tests:
   - `read_ok`, `read_failed`, `model_made_no_call`, `step_cap_reached`, `session_error`;
   - a duplicate start;
   - the instruction holds no incident text;
   - the evidence comes from the tool, not the model.
-- [ ] **Step 36. Endpoint and environment.** Terraform:
+- [x] **Step 36. Endpoint and environment.** Terraform:
   - in `permanent`: the agent runtime (as code if the pinned provider supports it, otherwise an arm64 image), its role, the Gateway with its inbound authorizer, and the starter with its queue mapping;
   - in `lab`: the `k8s_read` target, LC19 and the token store, as ADR-0002 records.
-- [ ] **Step 37. `tools/skeleton/verify.py`.** The skeleton verification, run by you. It:
+- [x] **Step 37. `tools/skeleton/verify.py`.** The skeleton verification, run by you. It:
   - polls the incident table and the metrics, read-only;
   - checks acceptance steps 3 to 6;
   - runs the 16 access reviews and the Gateway refusal check with the agent's token (BR7.1 to BR7.4);
   - prints a pass or fail per step.
-- [ ] **Step 38. Write and run the verification script's tests.** 6 tests, against stubbed AWS and Kubernetes responses.
-- [ ] **Step 39. Documentation and traceability.** The runbook's demo, verification and burst-test sections; `code-summary.md`; `traceability.json`; `source-manifest.json`.
+- [x] **Step 38. Write and run the verification script's tests.** 6 tests, against stubbed AWS and Kubernetes responses.
+- [x] **Step 39. Documentation and traceability.** The runbook's demo, verification and burst-test sections; `code-summary.md`; `traceability.json`; `source-manifest.json`.
 - [ ] **Step 40. PR boundary.** I open PR 4 when you say so. You apply, inject the fault and run `verify.py`. That is the skeleton checkpoint, where you sign off.
 
 ## Story and requirement traceability
