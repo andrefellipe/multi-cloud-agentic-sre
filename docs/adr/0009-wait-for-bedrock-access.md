@@ -1,6 +1,6 @@
 # ADR-0009: Wait for AWS to lift the Bedrock block, with no Anthropic API fallback for now
 
-- Status: Accepted
+- Status: Superseded by ADR-0012
 - Date: 2026-11-17
 - Requirements: REQ-034, REQ-104, REQ-106; assumption A3
 
