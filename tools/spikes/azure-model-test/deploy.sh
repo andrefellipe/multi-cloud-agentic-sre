@@ -1,5 +1,6 @@
 #!/bin/bash
 set -euo pipefail
+# shellcheck source=/dev/null
 source ~/sre-lab-foundry-test/env
 MODEL="$1"
 VER="$2"
