@@ -9,6 +9,7 @@ Records that show the method was followed. Commit them, and never edit them by h
 | `telemetry/` | You (Phase 0, spike C onward) | Claude Code telemetry samples, metrics only |
 | `spike-a/` | Claude, from the runs of Phase 0's spike A, which you ran | `rancher-ai-mcp` called directly (A4) and through AgentCore Gateway (A5) |
 | `spike-b/` | Claude, from the run of Phase 0's spike B, which you ran | A pod in AKS assuming an IAM role with its own service-account token, with no AWS keys |
+| `azure-model-test/` | Claude, from the Azure model test, which you ran | Claude on Microsoft Foundry deployed and called with a key, with Entra ID, and through Microsoft Agent Framework (ADR-0013) |
 | `scorecards/` | Evaluation harness (Phase 4 onward) | Agent scores per release |
 | `compliance/` | CI script (Phase 4 onward) | Share of PRs that met every rule |
 
