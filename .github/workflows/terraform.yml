@@ -1,22 +1,45 @@
-# Terraform checks for infra/aws (REQ-150.1, REQ-152.1, REQ-112.1).
+# Terraform checks for infra/azure, and for what is left under infra/aws
+# (REQ-150.1, REQ-152.1, REQ-112.1; cicd-pipeline.md of u1).
 #
-# Runs on every pull request, so both checks always report and can be required.
-# The jobs work only when the pull request changes infra/aws or this workflow,
-# and only on the roots that exist; otherwise they skip their steps and pass.
+# Runs on every pull request, so its two required checks, terraform-fmt-validate
+# and terraform-plan, always report. The jobs work only when the pull request
+# changes infra/, this workflow or the plan check, and only on the roots that
+# exist; otherwise they do nothing and pass.
 #
-# terraform-fmt-validate runs PR code with no cloud access: fmt -check, then
-# validate after an init with no backend, from the committed lock file.
+# terraform-fmt-validate runs PR code with no cloud access and no OIDC token:
+# fmt -check, then validate after an init with no backend, from the committed
+# lock file. It covers every root under infra/azure and infra/aws.
 #
-# terraform-plan is the one job where PR code meets a cloud credential. It runs
-# only for pull requests from this repository, assumes the read-only plan role
-# through GitHub OIDC (no key is stored in GitHub, REQ-152.1), plans only the
-# permanent and lab roots, and posts the plans as a PR comment. bootstrap and
-# dashboards are formatted and validated only.
+# terraform-plan-azure is the one job where PR code meets a cloud identity. It:
+#   - runs only for pull requests from this repository, and only when
+#     infra/azure/permanent or infra/azure/lab exists;
+#   - sits in the GitHub environment `terraform-plan`, so it waits for the
+#     owner's approval of that run and gets no OIDC token before it;
+#   - signs in keylessly as the read-only plan identity (GitHub OIDC and an
+#     Entra federated credential; no client secret exists, REQ-152.1);
+#   - plans with -lock=false and with placeholders for the private values, so
+#     it never writes, not even a state lease, and never applies;
+#   - prints only the change counts and the result of the guard rules
+#     (tools/ci/check_plan.py: no NAT gateway, BR8.1; no role assignment wider
+#     than one resource, REQ-102.1). The plan itself never reaches the log or a
+#     pull request comment.
 #
-# The plan role's ARN comes from the repository secret AWS_PLAN_ROLE_ARN. It is
-# not a credential: it is a secret only so that GitHub masks the account ID the
-# ARN carries, which must not reach the logs. Until it is set, nothing is planned
-# and the job says so.
+# terraform-plan is the required check. It carries the result of the two jobs
+# above: it passes when there was nothing to plan, and fails when the format
+# check or the plan failed, or when the run was not approved.
+#
+# The plan identity's client, tenant and subscription IDs are variables of the
+# `terraform-plan` environment (AZURE_CLIENT_ID, AZURE_TENANT_ID,
+# AZURE_SUBSCRIPTION_ID). They are not credentials. They are masked in the log
+# all the same. Until they are set, nothing is planned and the job says so.
+# Two more variables of that environment are optional:
+#   TFSTATE_STORAGE_ACCOUNT  the state storage account's name, passed to the
+#                            backend and to the lab's read of the permanent
+#                            layer's state, when the roots do not name it;
+#   PLAN_ARTIFACT            `true` keeps the readable plan as a workflow
+#                            artifact for 1 day. Off by default: in a public
+#                            repository any signed-in GitHub user can download
+#                            an artifact, and a plan shows resource IDs.
 name: terraform
 
 on:
@@ -27,8 +50,9 @@ permissions: {}
 
 concurrency:
   group: terraform-${{ github.event.pull_request.number }}
-  # Never cancel a run: a plan stopped midway can leave the state lock held.
-  cancel-in-progress: false
+  # The plan takes no state lock (-lock=false), so a newer push can safely
+  # replace a run, including one still waiting for approval.
+  cancel-in-progress: true
 
 env:
   TF_IN_AUTOMATION: "true"
@@ -44,6 +68,8 @@ jobs:
     defaults:
       run:
         shell: bash
+    outputs:
+      plan_roots: ${{ steps.roots.outputs.plan_roots }}
     steps:
       - name: Check out the merge commit and its base
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -51,25 +77,38 @@ jobs:
           persist-credentials: false
           fetch-depth: 2
 
-      - name: Find the roots to check
+      - name: Find the roots to check and to plan
         id: roots
         run: |
           # HEAD is the pull request merged into its base, and HEAD^1 is that base.
-          if [ -z "$(git diff --name-only HEAD^1 HEAD -- infra/aws .github/workflows/terraform.yml)" ]; then
-            echo "::notice::This pull request does not change infra/aws, so Terraform is not checked."
+          if [ -z "$(git diff --name-only HEAD^1 HEAD -- infra .github/workflows/terraform.yml tools/ci/check_plan.py)" ]; then
+            echo "::notice::This pull request does not change infra/, so Terraform is not checked."
             echo "roots=" >> "$GITHUB_OUTPUT"
+            echo "plan_roots=" >> "$GITHUB_OUTPUT"
             exit 0
           fi
+          # A root is a folder under infra/azure or infra/aws that holds .tf files.
           roots=""
-          for root in bootstrap permanent lab dashboards; do
-            if [ -d "infra/aws/$root" ]; then
-              roots="$roots $root"
+          for dir in infra/azure/* infra/aws/*; do
+            if [ -d "$dir" ] && compgen -G "$dir/*.tf" > /dev/null; then
+              roots="$roots $dir"
             fi
           done
           if [ -z "$roots" ]; then
-            echo "::notice::No Terraform root exists under infra/aws yet."
+            echo "::notice::No Terraform root exists under infra/azure or infra/aws yet."
+          fi
+          # Only the two Azure layers are planned; every other root is formatted and validated only.
+          plan_roots=""
+          for dir in infra/azure/permanent infra/azure/lab; do
+            case " $roots " in
+              *" $dir "*) plan_roots="$plan_roots $dir" ;;
+            esac
+          done
+          if [ -z "$plan_roots" ]; then
+            echo "::notice::Neither infra/azure/permanent nor infra/azure/lab exists yet, so nothing is planned."
           fi
           echo "roots=${roots# }" >> "$GITHUB_OUTPUT"
+          echo "plan_roots=${plan_roots# }" >> "$GITHUB_OUTPUT"
 
       - name: Install Terraform
         if: steps.roots.outputs.roots != ''
@@ -84,8 +123,7 @@ jobs:
           ROOTS: ${{ steps.roots.outputs.roots }}
         run: |
           status=0
-          for root in $ROOTS; do
-            dir="infra/aws/$root"
+          for dir in $ROOTS; do
             echo "::group::$dir"
             if ! terraform -chdir="$dir" fmt -check -recursive -diff; then
               echo "::error::terraform fmt -check failed in $dir"
@@ -104,134 +142,186 @@ jobs:
           done
           exit "$status"
 
-  plan:
-    name: terraform-plan
+  plan-azure:
+    name: terraform-plan-azure
     needs: fmt-validate
-    # Forks never get the role (GitHub gives them no OIDC token or secrets either).
-    if: github.event.pull_request.head.repo.full_name == github.repository
+    # Forks never reach the environment (GitHub gives them no OIDC token either).
+    if: >-
+      needs.fmt-validate.outputs.plan_roots != ''
+      && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    # The federated credential trusts this environment and nothing else. The
+    # owner is its required reviewer, so no step below runs before approval.
+    environment: terraform-plan
     permissions:
       contents: read
-      id-token: write # GitHub OIDC for the read-only plan role (REQ-152.1)
-      pull-requests: write # the plan comment
+      id-token: write # GitHub OIDC for the read-only plan identity (REQ-152.1)
     defaults:
       run:
         shell: bash
-    env:
-      PLAN_ROLE_ARN: ${{ secrets.AWS_PLAN_ROLE_ARN }}
     steps:
-      - name: Check out the merge commit and its base
+      - name: Mask the identity's IDs and see whether it is set up
+        id: identity
+        env:
+          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          TFSTATE_STORAGE_ACCOUNT: ${{ vars.TFSTATE_STORAGE_ACCOUNT }}
+        run: |
+          ready=true
+          for value in "$AZURE_CLIENT_ID" "$AZURE_TENANT_ID" "$AZURE_SUBSCRIPTION_ID"; do
+            if [ -n "$value" ]; then
+              echo "::add-mask::$value"
+            else
+              ready=false
+            fi
+          done
+          if [ -n "$TFSTATE_STORAGE_ACCOUNT" ]; then
+            echo "::add-mask::$TFSTATE_STORAGE_ACCOUNT"
+          fi
+          if [ "$ready" = false ]; then
+            echo "::warning::AZURE_CLIENT_ID, AZURE_TENANT_ID and AZURE_SUBSCRIPTION_ID are not all set on the terraform-plan environment, so nothing is planned. Set them once the plan identity exists."
+          fi
+          echo "ready=$ready" >> "$GITHUB_OUTPUT"
+
+      - name: Check out the merge commit
+        if: steps.identity.outputs.ready == 'true'
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
-          fetch-depth: 2
-
-      - name: Find the roots to plan
-        id: roots
-        run: |
-          if [ -z "$(git diff --name-only HEAD^1 HEAD -- infra/aws .github/workflows/terraform.yml)" ]; then
-            echo "::notice::This pull request does not change infra/aws, so nothing is planned."
-            echo "roots=" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          roots=""
-          for root in permanent lab; do
-            if [ -d "infra/aws/$root" ]; then
-              roots="$roots $root"
-            fi
-          done
-          if [ -z "$roots" ]; then
-            echo "::notice::Neither infra/aws/permanent nor infra/aws/lab exists yet, so nothing is planned."
-          elif [ -z "$PLAN_ROLE_ARN" ]; then
-            echo "::warning::The AWS_PLAN_ROLE_ARN secret is not set, so nothing is planned. Set it once the plan role exists."
-            roots=""
-          fi
-          echo "roots=${roots# }" >> "$GITHUB_OUTPUT"
 
       - name: Install Terraform
-        if: steps.roots.outputs.roots != ''
+        if: steps.identity.outputs.ready == 'true'
         uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
         with:
           terraform_version: "1.17.1"
           terraform_wrapper: false
 
-      - name: Assume the read-only plan role through GitHub OIDC
-        id: aws
-        if: steps.roots.outputs.roots != ''
-        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+      - name: Sign in as the read-only plan identity through GitHub OIDC
+        if: steps.identity.outputs.ready == 'true'
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
-          role-to-assume: ${{ env.PLAN_ROLE_ARN }}
-          role-session-name: terraform-plan-${{ github.run_id }}
-          role-duration-seconds: 1800
-          aws-region: us-east-1
-          mask-aws-account-id: true
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
 
-      - name: terraform plan, per root
+      - name: terraform plan -lock=false, per root, with placeholder values
         id: plan
-        if: steps.roots.outputs.roots != ''
+        if: steps.identity.outputs.ready == 'true'
         env:
-          ROOTS: ${{ steps.roots.outputs.roots }}
+          ROOTS: ${{ needs.fmt-validate.outputs.plan_roots }}
+          # The providers and the state backend sign in the same keyless way.
+          ARM_USE_OIDC: "true"
+          ARM_USE_AZUREAD: "true"
+          ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          TFSTATE_STORAGE_ACCOUNT: ${{ vars.TFSTATE_STORAGE_ACCOUNT }}
+          # Placeholders for the private values (cicd-pipeline.md, "Values that
+          # are private but not secret"). CI never reads the real ones, so this
+          # plan shows changes to these fields against state. That is expected.
+          TF_VAR_allowlist_cidrs: '["192.0.2.0/24"]'
+          TF_VAR_operator_email: ci-placeholder@example.invalid
+          TF_VAR_operator_object_id: 00000000-0000-0000-0000-000000000000
+          TF_VAR_domain_name: example.invalid
+          TF_VAR_claude_org_name: ci-placeholder
+          TF_VAR_claude_country_code: US
+          TF_VAR_hosted_agent_principal_id: 00000000-0000-0000-0000-000000000000
         run: |
+          PLAN_DIR="$RUNNER_TEMP/plans"
+          mkdir -p "$PLAN_DIR"
+          backend=()
+          if [ -n "$TFSTATE_STORAGE_ACCOUNT" ]; then
+            backend+=("-backend-config=storage_account_name=$TFSTATE_STORAGE_ACCOUNT")
+            export TF_VAR_state_storage_account_name="$TFSTATE_STORAGE_ACCOUNT"
+          fi
           failed=false
-          for root in $ROOTS; do
-            dir="infra/aws/$root"
-            out="$RUNNER_TEMP/plan-$root.txt"
-            echo "::group::$dir"
-            # The state lock is the role's only write; -lock-timeout waits for an apply you may be running.
-            if ! { terraform -chdir="$dir" init -input=false -lockfile=readonly -no-color \
-              && terraform -chdir="$dir" plan -input=false -lock-timeout=5m -no-color; } > "$out" 2>&1; then
+          for dir in $ROOTS; do
+            name="${dir##*/}"
+            log="$PLAN_DIR/$name.txt"
+            # The plan and Terraform's messages go to the file, never to this log.
+            if terraform -chdir="$dir" init -input=false -lockfile=readonly -no-color "${backend[@]}" > "$log" 2>&1 \
+              && terraform -chdir="$dir" plan -input=false -lock=false -no-color -out="$PLAN_DIR/$name.tfplan" >> "$log" 2>&1 \
+              && terraform -chdir="$dir" show -json "$PLAN_DIR/$name.tfplan" > "$PLAN_DIR/$name.json" 2>> "$log"; then
+              echo "$dir: planned."
+            else
               failed=true
+              rm -f "$PLAN_DIR/$name.json"
+              echo "::error::terraform init, plan or show failed in $dir. Its error lines follow; plan it from your terminal for the rest."
+              grep -E 'Error:' "$log" || true
             fi
-            cat "$out"
-            echo "::endgroup::"
           done
           echo "failed=$failed" >> "$GITHUB_OUTPUT"
 
-      - name: Post the plans as a pull request comment
-        if: ${{ steps.roots.outputs.roots != '' && !cancelled() }}
-        env:
-          ROOTS: ${{ steps.roots.outputs.roots }}
-          ACCOUNT_ID: ${{ steps.aws.outputs.aws-account-id }}
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      - name: Change counts and guard rules (BR8.1, REQ-102.1)
+        if: ${{ steps.identity.outputs.ready == 'true' && !cancelled() }}
         run: |
-          body="$RUNNER_TEMP/plan-comment.md"
-          {
-            echo "### Terraform plan"
-            echo
-            echo "Planned with the read-only plan role; nothing was applied. [Run log]($RUN_URL)."
-            for root in $ROOTS; do
-              out="$RUNNER_TEMP/plan-$root.txt"
-              if [ ! -f "$out" ]; then
-                continue
-              fi
-              summary="$(grep -m 1 -o -E '(Plan: [0-9].*|No changes\..*|Error: .*)' "$out" || true)"
-              summary="$(printf '%s' "$summary" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g')"
-              echo
-              echo "<details><summary><code>infra/aws/$root</code>: ${summary:-see the run log}</summary>"
-              echo
-              echo '````text'
-              head -c 30000 "$out"
-              if [ "$(wc -c < "$out")" -gt 30000 ]; then
-                echo
-                echo "[cut at 30,000 characters; the whole plan is in the run log]"
-              fi
-              echo '````'
-              echo
-              echo "</details>"
-            done
-          } > "$body"
-          # A plan can name the account ID inside ARNs. The log masks it, and the comment must not show it.
-          if [ -n "$ACCOUNT_ID" ]; then
-            sed -i "s/$ACCOUNT_ID/<account-id>/g" "$body"
+          shopt -s nullglob
+          plans=("$RUNNER_TEMP"/plans/*.json)
+          if [ "${#plans[@]}" -eq 0 ]; then
+            echo "::error::No plan was produced, so there is nothing to check."
+            exit 1
           fi
-          gh pr comment "$PR_NUMBER" --body-file "$body"
+          python3 tools/ci/check_plan.py "${plans[@]}"
+
+      - name: Keep the readable plan for 1 day (only when PLAN_ARTIFACT is true)
+        if: ${{ steps.identity.outputs.ready == 'true' && vars.PLAN_ARTIFACT == 'true' && !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: terraform-plan-${{ github.event.pull_request.number }}-${{ github.run_attempt }}
+          # The readable plan only: the binary plan and its JSON hold sensitive values in clear.
+          path: ${{ runner.temp }}/plans/*.txt
+          retention-days: 1
+          if-no-files-found: error
 
       - name: Fail when a plan failed
         if: steps.plan.outputs.failed == 'true'
         run: |
-          echo "::error::terraform plan failed for at least one root; see the plan step and the PR comment."
+          echo "::error::terraform plan failed for at least one root; see the plan step."
           exit 1
+
+  plan:
+    name: terraform-plan
+    needs: [fmt-validate, plan-azure]
+    # Always reports, so a failed or unapproved job above cannot leave this
+    # required check skipped, which GitHub would count as passed.
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Carry the result of the format check and the plan
+        env:
+          FMT_RESULT: ${{ needs.fmt-validate.result }}
+          PLAN_RESULT: ${{ needs.plan-azure.result }}
+          PLAN_ROOTS: ${{ needs.fmt-validate.outputs.plan_roots }}
+          SAME_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+        run: |
+          if [ "$FMT_RESULT" != success ]; then
+            echo "::error::terraform-fmt-validate ended as '$FMT_RESULT', so nothing was planned."
+            exit 1
+          fi
+          case "$PLAN_RESULT" in
+            success)
+              echo "The plan job passed."
+              ;;
+            skipped)
+              if [ -z "$PLAN_ROOTS" ]; then
+                echo "::notice::Nothing to plan in this pull request."
+              elif [ "$SAME_REPOSITORY" != true ]; then
+                echo "::error::This pull request comes from a fork and changes Terraform that must be planned. A fork cannot reach the plan identity; push the branch to this repository."
+                exit 1
+              else
+                echo "::error::The plan job was skipped although there are roots to plan."
+                exit 1
+              fi
+              ;;
+            *)
+              echo "::error::terraform-plan-azure ended as '$PLAN_RESULT' (failed, cancelled, or the run was not approved)."
+              exit 1
+              ;;
+          esac

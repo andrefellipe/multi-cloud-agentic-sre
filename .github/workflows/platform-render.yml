@@ -4,8 +4,10 @@
 # It runs PR code with no cloud or cluster access. In order:
 #   1. ShellCheck on the repository's shell scripts, and the pin check's own tests.
 #   2. The pin check over the MCP configuration, platform/ and the workflows.
-#   3. kustomize build of the cloud=aws overlay, and helm template of each Fleet
-#      chart bundle with its values. Each skips while there is nothing to render.
+#   3. kustomize build of each cloud's overlay that exists (cloud=azure, and
+#      cloud=aws until it is removed), and helm template of each Fleet chart
+#      bundle with its values for that cloud. Each skips while there is nothing
+#      to render.
 # ShellCheck, kustomize, helm and yq come from the ubuntu-24.04 runner image.
 name: platform-render
 
@@ -37,7 +39,8 @@ jobs:
 
       - name: ShellCheck the shell scripts (REQ-150.1)
         run: |
-          mapfile -t scripts < <(git ls-files -- 'tools/ci/*.sh' 'tools/lab/*.sh' 'tools/build/*.sh' 'tools/skeleton/*.sh' 'tools/spikes/*.sh')
+          # ':(glob)tools/*.sh' is the scripts directly in tools/ (tools/tf.sh), not those in every folder below it.
+          mapfile -t scripts < <(git ls-files -- ':(glob)tools/*.sh' 'tools/ci/*.sh' 'tools/lab/*.sh' 'tools/build/*.sh' 'tools/skeleton/*.sh' 'tools/spikes/*.sh')
           if [ "${#scripts[@]}" -eq 0 ]; then
             echo "::notice::No shell scripts to check."
             exit 0
@@ -63,17 +66,25 @@ jobs:
           done
           bash tools/ci/check_pins.sh "${paths[@]}"
 
-      - name: Build the cloud=aws overlay
+      - name: Build each cloud's overlay
         run: |
-          overlay=platform/overlays/aws
-          if [ ! -e "$overlay/kustomization.yaml" ] && [ ! -e "$overlay/kustomization.yml" ] \
-            && [ ! -e "$overlay/Kustomization" ]; then
-            echo "::notice::No $overlay yet, so there is nothing to build."
-            exit 0
+          built=0
+          for cloud in azure aws; do
+            overlay="platform/overlays/$cloud"
+            if [ ! -e "$overlay/kustomization.yaml" ] && [ ! -e "$overlay/kustomization.yml" ] \
+              && [ ! -e "$overlay/Kustomization" ]; then
+              continue
+            fi
+            if [ "$built" -eq 0 ]; then
+              kustomize version
+            fi
+            kustomize build --enable-helm "$overlay" > "$RUNNER_TEMP/overlay-$cloud.yaml"
+            echo "$overlay renders $(grep -c '^kind:' "$RUNNER_TEMP/overlay-$cloud.yaml") resources."
+            built=$((built + 1))
+          done
+          if [ "$built" -eq 0 ]; then
+            echo "::notice::No overlay under platform/overlays yet, so there is nothing to build."
           fi
-          kustomize version
-          kustomize build --enable-helm "$overlay" > "$RUNNER_TEMP/overlay-aws.yaml"
-          echo "$overlay renders $(grep -c '^kind:' "$RUNNER_TEMP/overlay-aws.yaml") resources."
 
       - name: Render each Fleet chart bundle with its values
         run: |
@@ -84,7 +95,18 @@ jobs:
           fi
           yq --version
           helm version --short
+          # Each chart is rendered once for every cloud that has an overlay.
+          clouds=()
+          for cloud in azure aws; do
+            if [ -d "platform/overlays/$cloud" ]; then
+              clouds+=("$cloud")
+            fi
+          done
+          if [ "${#clouds[@]}" -eq 0 ]; then
+            clouds=(none) # no overlay yet: the bundle's own values only
+          fi
           status=0
+          for cloud in "${clouds[@]}"; do
           for bundle in "${bundles[@]}"; do
             dir="$(dirname "$bundle")"
             chart="$(yq '.helm.chart // ""' "$bundle")"
@@ -109,21 +131,22 @@ jobs:
             else
               chart_ref="$dir/$chart"
             fi
-            # The bundle's values, then those of its target that matches cloud=aws.
+            # The bundle's values, then those of its target that matches this cloud.
             mapfile -t values < <(
               yq '(.helm.valuesFiles // [])[]' "$bundle"
-              yq '(.targetCustomizations // [])[] | select(.clusterSelector.matchLabels.cloud == "aws") | (.helm.valuesFiles // [])[]' "$bundle"
+              CLOUD="$cloud" yq '(.targetCustomizations // [])[] | select(.clusterSelector.matchLabels.cloud == strenv(CLOUD)) | (.helm.valuesFiles // [])[]' "$bundle"
             )
             for file in "${values[@]}"; do
               args+=(--values "$dir/$file")
             done
-            echo "::group::helm template $bundle"
+            echo "::group::helm template $bundle (cloud=$cloud)"
             if helm template "${release:-$(basename "$dir")}" "$chart_ref" "${args[@]}" > "$RUNNER_TEMP/render.yaml"; then
-              echo "$bundle renders $(grep -c '^kind:' "$RUNNER_TEMP/render.yaml") resources."
+              echo "$bundle renders $(grep -c '^kind:' "$RUNNER_TEMP/render.yaml") resources for cloud=$cloud."
             else
-              echo "::error file=$bundle::helm template failed."
+              echo "::error file=$bundle::helm template failed for cloud=$cloud."
               status=1
             fi
             echo "::endgroup::"
+          done
           done
           exit "$status"

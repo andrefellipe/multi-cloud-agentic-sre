@@ -28,14 +28,14 @@ import time
 from typing import Any
 
 import httpx
-from agent_framework import Agent, MCPStreamableHTTPTool  # type: ignore[import-not-found]
-from agent_framework.anthropic import AnthropicFoundryClient  # type: ignore[import-not-found]
-from azure.ai.agentserver.responses import (  # type: ignore[import-not-found]
+from agent_framework import Agent, MCPStreamableHTTPTool
+from agent_framework.anthropic import AnthropicFoundryClient
+from azure.ai.agentserver.responses import (  # type: ignore[import-untyped]
     ResponsesAgentServerHost,
     TextResponse,
 )
-from azure.core.exceptions import ClientAuthenticationError  # type: ignore[import-not-found]
-from azure.identity import (  # type: ignore[import-not-found]
+from azure.core.exceptions import ClientAuthenticationError
+from azure.identity import (
     ManagedIdentityCredential,
     get_bearer_token_provider,
 )
