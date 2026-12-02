@@ -1,0 +1,89 @@
+<policies>
+<!--
+  Gateway spike: the API policy of the k8s-tools API (contract C9, REQ-109, REQ-100, REQ-102).
+  Order: kill switch, caller identity, MCP method and tool catalogue, then the backend call with
+  the gateway's own identity. Personal values live only in named values, never here:
+    kill-switch     on | off (C9 kill_switch; checked before anything else)
+    tenant-id       the Entra tenant (secret named value)
+    agent-oid       the hosted agent identity's object ID (secret named value)
+    tool-audience   the spike app registration's application ID URI, api://<application ID>
+    tool-catalogue  comma-separated allowed tool names: k8s_read
+  Answers to a denied call follow C9's deny_response: {"decision":"denied","reason":...}.
+  Uploaded with format "rawxml", so the policy expressions keep their plain quotes and operators.
+-->
+    <inbound>
+        <base />
+        <choose>
+            <when condition="@("{{kill-switch}}" == "on")">
+                <return-response>
+                    <set-status code="403" reason="Forbidden" />
+                    <set-header name="Content-Type" exists-action="override">
+                        <value>application/json</value>
+                    </set-header>
+                    <set-body>{"decision":"denied","reason":"kill_switch"}</set-body>
+                </return-response>
+            </when>
+        </choose>
+        <validate-azure-ad-token tenant-id="{{tenant-id}}" failed-validation-httpcode="401" failed-validation-error-message="denied: caller is not the agent identity">
+            <audiences>
+                <audience>{{tool-audience}}</audience>
+            </audiences>
+            <required-claims>
+                <claim name="oid" match="any">
+                    <value>{{agent-oid}}</value>
+                </claim>
+            </required-claims>
+        </validate-azure-ad-token>
+        <set-variable name="rpc-method" value="@{
+            if (context.Request.Method != "POST") { return ""; }
+            var rpc = context.Request.Body.As<JObject>(preserveContent: true);
+            return (string)rpc["method"] ?? "";
+        }" />
+        <set-variable name="rpc-tool" value="@{
+            if ((string)context.Variables["rpc-method"] != "tools/call") { return ""; }
+            var rpc = context.Request.Body.As<JObject>(preserveContent: true);
+            return (string)rpc["params"]?["name"] ?? "";
+        }" />
+        <choose>
+            <when condition="@(context.Request.Method == "POST" && Array.IndexOf(new [] {"initialize", "notifications/initialized", "notifications/cancelled", "ping", "tools/list", "tools/call"}, (string)context.Variables["rpc-method"]) < 0)">
+                <return-response>
+                    <set-status code="403" reason="Forbidden" />
+                    <set-header name="Content-Type" exists-action="override">
+                        <value>application/json</value>
+                    </set-header>
+                    <set-body>{"decision":"denied","reason":"policy"}</set-body>
+                </return-response>
+            </when>
+            <when condition="@((string)context.Variables["rpc-method"] == "tools/call" && Array.IndexOf("{{tool-catalogue}}".Split(','), (string)context.Variables["rpc-tool"]) < 0)">
+                <return-response>
+                    <set-status code="403" reason="Forbidden" />
+                    <set-header name="Content-Type" exists-action="override">
+                        <value>application/json</value>
+                    </set-header>
+                    <set-body>{"decision":"denied","reason":"not_in_catalogue"}</set-body>
+                </return-response>
+            </when>
+        </choose>
+        <authentication-managed-identity resource="{{tool-audience}}" />
+    </inbound>
+    <backend>
+        <base />
+    </backend>
+    <outbound>
+        <base />
+        <choose>
+            <when condition="@((string)context.Variables["rpc-method"] == "tools/list" && context.Response.StatusCode == 200)">
+                <set-body>@{
+                    var allowed = "{{tool-catalogue}}".Split(',');
+                    var answer = context.Response.Body.As<JObject>();
+                    var tools = (JArray)answer["result"]["tools"];
+                    answer["result"]["tools"] = new JArray(tools.Where(t => Array.IndexOf(allowed, (string)t["name"]) >= 0));
+                    return answer.ToString(Newtonsoft.Json.Formatting.None);
+                }</set-body>
+            </when>
+        </choose>
+    </outbound>
+    <on-error>
+        <base />
+    </on-error>
+</policies>

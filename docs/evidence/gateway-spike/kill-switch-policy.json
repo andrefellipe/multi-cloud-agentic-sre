@@ -1,0 +1,19 @@
+{
+  "before": {
+    "kind": "allowed",
+    "reason": "",
+    "status": 200
+  },
+  "switch_returned_s": 2.343602125067264,
+  "samples": [
+    [
+      10.291733791935258,
+      {
+        "kind": "denied",
+        "reason": "kill_switch",
+        "status": 403
+      }
+    ]
+  ],
+  "restored_after_s": 8.104934707982466
+}

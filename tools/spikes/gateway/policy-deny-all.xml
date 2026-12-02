@@ -1,0 +1,27 @@
+<policies>
+<!--
+  Gateway spike: the kill switch as a whole-policy swap (killswitch.sh on policy).
+  The second way to switch every tool off, measured against the named-value way, because
+  Microsoft does not document how fast either change reaches a Consumption gateway.
+-->
+
+    <inbound>
+        <base />
+        <return-response>
+            <set-status code="403" reason="Forbidden" />
+            <set-header name="Content-Type" exists-action="override">
+                <value>application/json</value>
+            </set-header>
+            <set-body>{"decision":"denied","reason":"kill_switch"}</set-body>
+        </return-response>
+    </inbound>
+    <backend>
+        <base />
+    </backend>
+    <outbound>
+        <base />
+    </outbound>
+    <on-error>
+        <base />
+    </on-error>
+</policies>

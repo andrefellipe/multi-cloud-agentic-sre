@@ -1,0 +1,8 @@
+agent-framework-core==1.26.0
+agent-framework-anthropic==1.0.0b261112
+azure-ai-agentserver-responses==2.4.0
+azure-identity==1.27.1
+anthropic==2.16.0
+httpx==0.29.0
+mcp==2.3.0
+tenacity==9.2.1

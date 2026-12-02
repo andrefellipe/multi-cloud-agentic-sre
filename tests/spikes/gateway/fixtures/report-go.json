@@ -1,0 +1,30 @@
+{
+  "schema": "gateway-spike-report/1",
+  "scope": "all",
+  "identity": "ok",
+  "gateway_allowed_read": {
+    "status": 200,
+    "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"llm\\\": [{\\\"kind\\\": \\\"Pod\\\", \\\"namespace\\\": \\\"otel-demo\\\", \\\"name\\\": \\\"checkout-6c86c56bd4-z2bvb\\\", \\\"phase\\\": \\\"Running\\\", \\\"restarts\\\": 0}, {\\\"kind\\\": \\\"Pod\\\", \\\"namespace\\\": \\\"otel-demo\\\", \\\"name\\\": \\\"flagd-6c9f848b4f-dh7vc\\\", \\\"phase\\\": \\\"Running\\\", \\\"restarts\\\": 0}, {\\\"kind\\\": \\\"Pod\\\", \\\"namespace\\\": \\\"otel-demo\\\", \\\"name\\\": \\\"payment-58dfcfcd67-gd9cq\\\", \\\"phase\\\": \\\"Running\\\", \\\"restarts\\\": 0}], \\\"source\\\": \\\"stub-k8s-read: pod names, phases and restart counts copied from tests/u1/fixtures/gateway/list-pods-otel-demo.json\\\"}\"}],\"structuredContent\":{\"result\":\"{\\\"llm\\\": [{\\\"kind\\\": \\\"Pod\\\", \\\"namespace\\\": \\\"otel-demo\\\", \\\"name\\\": \\\"checkout-6c86c56bd4-z2bvb\\\", \\\"phase\\\": \\\"Running\\\", \\\"restarts\\\": 0}, {\\\"kind\\\": \\\"Pod\\\", \\\"namespace\\\": \\\"otel-demo\\\", \\\"name\\\": \\\"flagd-6c9f848b4f-dh7vc\\\", \\\"phase\\\": \\\"Running\\\", \\\"restarts\\\": 0}, {\\\"kind\\\": \\\"Pod\\\", \\\"namespace\\\": \\\"otel-demo\\\", \\\"name\\\": \\\"payment-58dfcfcd67-gd9cq\\\", \\\"phase\\\": \\\"Running\\\", \\\"restarts\\\": 0}], \\\"source\\\": \\\"stub-k8s-read: pod names, phases and restart counts copied from tests/u1/fixtures/gateway/list-pods-otel-demo.json\\\"}\"},\"isError\":false}}",
+    "elapsed_ms": 77
+  },
+  "gateway_tools_list": {
+    "status": 200,
+    "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"tools\":[{\"name\":\"k8s_read\",\"description\":\"List Kubernetes resources of a kind in a namespace (read-only; returns a recording).\",\"inputSchema\":{\"properties\":{\"namespace\":{\"default\":\"otel-demo\",\"title\":\"Namespace\",\"type\":\"string\"},\"kind\":{\"default\":\"pods\",\"title\":\"Kind\",\"type\":\"string\"}},\"title\":\"k8s_readArguments\",\"type\":\"object\"},\"outputSchema\":{\"properties\":{\"result\":{\"title\":\"Result\",\"type\":\"string\"}},\"required\":[\"result\"],\"title\":\"k8s_readOutput\",\"type\":\"object\"}}]}}",
+    "elapsed_ms": 58
+  },
+  "gateway_denied_tool": {
+    "status": 403,
+    "body": "{\"decision\":\"denied\",\"reason\":\"not_in_catalogue\"}",
+    "elapsed_ms": 47
+  },
+  "direct_with_agent_token": {
+    "status": 403,
+    "body": "",
+    "elapsed_ms": 23
+  },
+  "direct_without_token": {
+    "status": 401,
+    "body": "",
+    "elapsed_ms": 39
+  }
+}

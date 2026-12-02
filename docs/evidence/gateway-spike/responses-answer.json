@@ -1,0 +1,39 @@
+{
+  "id": "caresp_LEFT_OUT",
+  "object": "response",
+  "output": [
+    {
+      "type": "message",
+      "id": "msg_LEFT_OUT",
+      "role": "assistant",
+      "content": [
+        {
+          "type": "output_text",
+          "text": "The `otel-demo` namespace has three pods, all in phase Running with 0 restarts:\n\n1. `checkout-6c86c56bd4-z2bvb`\n2. `flagd-6c9f848b4f-dh7vc`\n3. `payment-58dfcfcd67-gd9cq`\n\nThe tool's response says its data was \"copied from tests/u1/fixtures/gateway/list-pods-otel-demo.json\" and labels itself \"stub-k8s-read.\" That suggests these results may come from a test fixture rather than a live cluster, so verify against the cluster before relying on them.",
+          "annotations": [],
+          "logprobs": []
+        }
+      ],
+      "status": "completed",
+      "response_id": "caresp_LEFT_OUT",
+      "agent_reference": {
+        "type": "agent_reference",
+        "name": "sre-gw-spike",
+        "version": "6"
+      }
+    }
+  ],
+  "created_at": 1796220919,
+  "parallel_tool_calls": false,
+  "agent_reference": {
+    "type": "agent_reference",
+    "name": "sre-gw-spike",
+    "version": "6"
+  },
+  "status": "completed",
+  "completed_at": 1796220920,
+  "response_id": "caresp_LEFT_OUT",
+  "model": "",
+  "agent_session_id": "SESSION_ID_LEFT_OUT",
+  "background": false
+}
