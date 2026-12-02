@@ -25,7 +25,7 @@ From `inception/user-stories/stories.md`, in the unit's order:
 | Q1. Which severities start a session | `critical` and `warning`, as configuration | BR4.1, BR4.3 |
 | Q2. A later alert raises an open incident's severity | A session starts then, once | BR3.4, BR4.2 |
 | Q3. How a skeleton incident ends | The session marks it `escalated` after its read; the next alert opens a new incident; nothing posted to Slack | BR3.5, BR3.6, BR5.7, BR5.8 |
-| Q4. Where already-seen alerts are recorded | In the incident table, in the same write as the incident change, kept 14 days | BR2.2, BR2.3 |
+| Q4. Where already-seen alerts are recorded | In the incident store, in the same write as the incident change, kept 14 days. On Cosmos DB the Incident, the service marker and the InboundEvent share the partition key `service`, so that write is one transactional batch; the 14 days are an item time-to-live | BR2.2, BR2.3 |
 | Q5. How the one read is made | The small-tier model, one fixed instruction, only `k8s_read`, at most 3 steps | BR5.1 to BR5.4 |
 | Q6. How the token's limits are proven | Access reviews and a Gateway refusal, with no real write attempt | BR7.1 to BR7.4 |
 
@@ -82,12 +82,13 @@ Actor: AgentSession with InvestigatorAgent, through ToolGovernance. Trigger: an 
 2. Advance the incident from `open` to `investigating` and set `session_started` in the same write. This write is the session's start time, the one AC3.1.1 measures (BR3.7, BR4.6).
 3. Give the small-tier model, named in configuration, one fixed instruction: list the pods in the demo namespace. Give it exactly one tool, `k8s_read`. The instruction carries no incident data (BR5.1, BR5.2, BR5.9).
 4. Trace every model call and tool call with the incident ID (BR5.10).
-5. Let the model take up to 3 steps (BR5.3). When it calls `k8s_read`, the call goes through the Gateway to the Rancher proxy. Only get, list and watch are allowed, never on Secrets. Each call has a 30-second limit and at most 2 retries (BR5.5).
+5. Let the model take up to 3 steps (BR5.3). When it calls `k8s_read`, the call goes through the tool gateway (BR9) to the Rancher proxy. Only get, list and watch are allowed, never on Secrets. Each call has a 30-second limit and at most 2 retries (BR5.5).
 6. Build the ReadCheck from the tool's response: success, the pod count, and up to 50 pod names; or the kind of error (BR5.6).
 7. Choose the ending:
    - the read succeeded: `read_ok`, escalation reason `skeleton_read_done`;
    - the read failed: `read_failed`;
    - the model made no call: `model_made_no_call` (BR5.4);
+   - the model could not be called (no Entra token, or Foundry refused the call): `model_unavailable` (BR10.1);
    - the step cap was reached: `step_cap_reached`;
    - anything unexpected: `session_error`.
 8. In one write, record the session summary, tokens, steps and the ReadCheck, set the status to `escalated` with its reason and `timestamps.escalated`, and remove the service's marker (BR5.7).
@@ -99,8 +100,8 @@ Actor: AgentSession with InvestigatorAgent, through ToolGovernance. Trigger: an 
 Actor: Notifier. Trigger: the dead-letter queue goes from empty to holding items.
 
 1. Build the fixed notice: the queue label, the item count and the oldest item's age. Use no text from any message (BR6.3).
-2. Read the Slack webhook URL from Secrets Manager. Never log, trace or store it (BR6.4).
-3. Post it. IF the post fails, retry up to 3 times with capped backoff. IF every attempt fails, log the failure and return without raising; the alarm stays visible in CloudWatch (BR6.5).
+2. Read the Slack webhook URL from Azure Key Vault. Never log, trace or store it (BR6.4).
+3. Post it. IF the post fails, retry up to 3 times with capped backoff. IF every attempt fails, log the failure and return without raising; the alert stays visible in Azure Monitor (BR6.5).
 4. While items remain, post at most one notice per 5-minute period (BR6.3).
 
 ### W5. Replay a dead-lettered item
@@ -161,7 +162,7 @@ stateDiagram-v2
 | # | Scenario | Expected behaviour | Rules |
 |---|---|---|---|
 | S1 | A critical alert fires for a service with no open incident | A new `open` incident within 60 s; a session within 2 min; one `k8s_read` of the demo namespace; incident `escalated` with `skeleton_read_done` and the pod list | BR3.2, BR4.2, BR4.6, BR5.1, BR5.7 |
-| S2 | SNS delivers the same notification twice | The second delivery changes nothing; the incident shows one alert | BR2.1, BR2.2 |
+| S2 | The action group (or Service Bus) delivers the same notification twice | The second delivery changes nothing; the incident shows one alert | BR2.1, BR2.2 |
 | S3 | A second alert for the same service arrives while the incident is open | It attaches; no second session | BR3.3, BR4.4 |
 | S4 | An `info` alert, then a `warning` alert for the same service | The first is recorded with no session; the second attaches, raises the severity and starts one session | BR4.3, BR3.4, BR4.2 |
 | S5 | A resolved notification arrives, usually after the incident was escalated | Its incident is found through the record of its firing alert; `resolved_at` is set on the matching alert; the status does not change | BR3.5, BR3.6 |
@@ -173,16 +174,17 @@ stateDiagram-v2
 | S11 | The model answers without calling the tool | The incident is escalated with `model_made_no_call` | BR5.4, BR5.7 |
 | S12 | The session process dies after starting | The incident stays `investigating`. More than 15 minutes after the session started, the next notification that reaches it escalates it with `session_lost`: a new alert for the service (which also opens a new incident), a repeat of the same alert, or its resolved message | BR3.10, BR2.5, BR3.5 |
 | S13 | Two different alerts for one service arrive at the same moment | One incident is created; the other alert attaches to it | BR3.1, BR3.8 |
-| S14 | Slack is down, or the webhook secret is missing | The notice is retried, then logged; the alarm stays in CloudWatch; the intake is not affected | BR6.5 |
-| S15 | Alertmanager repeats a still-firing alert after the incident was escalated | Same key, so it adds nothing; the incident is terminal, so the recovery checks find nothing to do; no new incident | BR2.3, BR2.5 |
-| S16 | The verification checks the agent's token | Every access review answers no; the Gateway refuses an unlisted tool and logs it | BR7.1, BR7.2, BR7.3 |
+| S14 | Slack is down, or the webhook secret is missing | The notice is retried, then logged; the alert stays in Azure Monitor; the intake is not affected | BR6.5 |
+| S15 | The same firing notification is redelivered after the incident was escalated | Same key, so it adds nothing; the incident is terminal, so the recovery checks find nothing to do; no new incident | BR2.3, BR2.5 |
+| S16 | The verification checks the agent's token and the gateway | Every access review answers no; the tool gateway refuses an unlisted tool and logs it; a direct call from the agent's identity to the Rancher target, bypassing the gateway, fails | BR7.1, BR7.2, BR7.3, BR9.2, BR9.3 |
+| S17 | The model cannot be called (no Entra token, Foundry refuses, throttles or is unreachable) | The call is retried at most 2 times; then the session ends with `model_unavailable` and the incident is escalated with that reason; no key is ever tried | BR10.1, BR5.7 |
 
 ## Skeleton acceptance scenario
 
 This is the end-to-end check the skeleton must pass, following the Bolt plan's expected demo. The command that runs it is chosen with you in Code Generation; this section says what it must show.
 
 1. You set a demo flag out of band to cause a fault.
-2. The alert rule fires and the alert manager publishes to the lab topic.
+2. The alert rule fires, the action group delivers it to the intake with its Entra token, and the intake queues it on the lab topic (the Service Bus queue "alerts").
 3. The incident record exists, and `record_created` minus `alert_fired` is 60 seconds or less (AC2.6.1).
 4. `session_started` minus `alert_fired` is 2 minutes or less (AC3.1.1).
 5. The trace for the incident shows one allowed `k8s_read` call, and the ReadCheck succeeded with at least one pod (AC3.1.2).
@@ -195,19 +197,19 @@ The duplicate, attach, below-threshold and dead-letter cases (S2, S3, S4, S6) ar
 
 | # | Assumption | Why it is safe for now | Checked when |
 |---|---|---|---|
-| A-01 | The alert manager's message on the lab topic carries the contract C1 JSON, through its message template | The template is ours to set in u1 | Code Generation records a real message as a test fixture |
-| A-02 | A resolved notification arriving before its firing one is rare; it is recorded as unmatched, and the later firing one opens an incident | SNS does not guarantee order, but the two are minutes apart in practice | Replay tests |
+| A-01 | The action group sends the Azure Monitor common alert schema, and the alert's Prometheus labels (alertname, severity, service, cluster, cloud) are in its alert context; the intake normalizes it to the contract C1 shape and derives the fingerprint (BR2.1) | Azure Monitor fixes the schema; the label mapping is ours | Code Generation records a real notification as a test fixture before the mapping is coded |
+| A-02 | A resolved notification arriving before its firing one is rare; it is recorded as unmatched, and the later firing one opens an incident | The action group and Service Bus do not guarantee order, but the two are minutes apart in practice | Replay tests |
 | A-03 | Reopening is not defined in u1; REQ-034's "reopened" case has no trigger yet | Terminal incidents are final in u1 (Q3) | A later unit defines it if needed |
 | A-04 | The demo namespace is `otel-demo` | It is a setting; PlatformBundles in u1 fixes the real name | Code Generation |
-| A-05 | `k8s_read` is served by `rancher-ai-mcp` or by the generic Kubernetes MCP server through the Rancher proxy | This design is the same either way (contract C9) | The Phase 0 spike, ADR-0002 |
+| A-05 | `k8s_read` is served by `rancher-ai-mcp` or by the generic Kubernetes MCP server through the Rancher proxy, behind the tool gateway | This design is the same either way (contract C9) | The gateway spike (BR9.1) and its ADR, which also reviews ADR-0002 |
 | A-06 | Severity values are `critical`, `warning` and `info` | The alert rules are written in u1 | Code Generation |
-| A-07 | Alertmanager re-sends a still-firing alert at its repeat interval, which bounds how long a stuck incident waits for release or a session retry (BR2.5) | A new alert or a resolved message releases it sooner | Infrastructure Design sets the interval for the lab |
+| A-07 | Azure Monitor does not re-send a still-firing alert, so the recovery sweep (every 5 minutes) bounds how long a stuck incident waits for release or a session retry (BR2.5) | A new alert or a resolved message releases it sooner | Infrastructure Design confirms the sweep's schedule |
 
 ## Left to later stages
 
 - **Infrastructure Design (u1):** where Rancher's TLS certificate comes from, which sign-in provider gives single sign-on with MFA, and the allow-listed address ranges (BR8.3).
 - **Infrastructure Design (u1):** where the access review runs, and how it reaches the agent's token without the coding agent reading it (BR7.4).
-- **Infrastructure Design (u1):** the alert manager's repeat interval for the lab, which bounds the recovery in BR2.5 (assumption A-07).
+- **Infrastructure Design (u1):** the recovery sweep's schedule, which bounds the recovery in BR2.5 (assumption A-07).
 - **NFR stages (u1):** the defaults set here, such as the 14-day key expiry, the 15-minute stale window and the 5-minute notice period, can be tuned.
 - **Code Generation (u1):** you choose the verification command for the skeleton checkpoint.
 
@@ -249,6 +251,8 @@ erDiagram
   - the model makes one read with one tool, takes no incident text, and has at most 3 steps;
   - the evidence comes from the tool response;
   - every session ends escalated, and nothing is posted.
-- **BR6, dead letters:** no lost alert; one fixed notice per period; the webhook URL stays in Secrets Manager; a failed notice never breaks the caller; replay is safe.
+- **BR6, dead letters:** no lost alert; one fixed notice per period; the webhook URL stays in Azure Key Vault; a failed notice never breaks the caller; replay is safe.
+- **BR9, tool gateway:** the spike picks the product only if it passes the go/no-go criteria (one tool denied, kill switch within 60 s, no tool reachable around it, Rancher reads work), with contract C9's fallback; unlisted tools are denied and logged.
+- **BR10, keyless model access:** Claude on Foundry with the managed identity's Entra token only, key authentication off; only the Azure-hosted, US data-zone deployments, Haiku 5.5 for the skeleton.
 - **BR7, denial proof:** access reviews and a Gateway refusal; no real write attempt; run only where the token already is.
 - **BR8, lab platform:** no NAT gateway; standard-support Kubernetes; human-applied Terraform; hardened Rancher; Fleet from main; flags in Git; labelled telemetry and alert rules.

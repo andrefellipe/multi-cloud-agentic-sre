@@ -15,7 +15,12 @@
     "AC2.6.5",
     "AC3.1.1",
     "AC3.1.2",
-    "AC3.1.3"
+    "AC3.1.3",
+    "AC3.10.1",
+    "AC3.10.2",
+    "AC3.10.3",
+    "AC3.11.1",
+    "AC3.11.2"
   ],
   "coverage": [
     {
@@ -87,6 +92,31 @@
       "id": "AC3.1.3",
       "status": "OK",
       "target": "BR7.1, BR7.2, BR7.3, BR7.4"
+    },
+    {
+      "id": "AC3.10.1",
+      "status": "OK",
+      "target": "BR10.1, BR10.2"
+    },
+    {
+      "id": "AC3.10.2",
+      "status": "OK",
+      "target": "BR10.1"
+    },
+    {
+      "id": "AC3.10.3",
+      "status": "OK",
+      "target": "BR10.2"
+    },
+    {
+      "id": "AC3.11.1",
+      "status": "OK",
+      "target": "BR9.1"
+    },
+    {
+      "id": "AC3.11.2",
+      "status": "OK",
+      "target": "BR9.2, BR9.3"
     }
   ],
   "reverse": [

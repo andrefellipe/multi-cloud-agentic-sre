@@ -3,6 +3,7 @@
 
 ## Interpretations
 <!-- example: 2026-05-29T10:14:32Z — chose REST over GraphQL; the consuming team only needs CRUD, revisit if subscriptions land -->
+- 2026-12-02T00:20:30Z [unit u1-walking-skeleton] — Modified for ADR-0013: business rules and entities kept; "lab topic" redefined as the Service Bus queue "alerts", fed only by the intake after an Entra token from the alert action group (BR1.1); Key Vault, Azure Monitor and Log Analytics replace Secrets Manager and CloudWatch; added BR9 (gateway spike go/no-go and routing, US3.11) and BR10 (keyless, Azure-hosted model access, US3.10). New groups numbered BR9/BR10 because BR7 and BR8 were already taken.
 
 ## Deviations
 <!-- example: 2026-05-29T10:14:32Z — skipped the optional caching layer the stage prose suggested; the dataset is small enough that it adds risk -->
