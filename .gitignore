@@ -16,6 +16,7 @@ override.tf.json
 *.pem
 kubeconfig*
 *.kubeconfig
+.azure/
 
 # Python
 __pycache__/

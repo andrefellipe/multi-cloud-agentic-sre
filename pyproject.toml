@@ -8,8 +8,17 @@ version = "0.1.0"
 description = "Open SRE agent system on AWS: alert intake, incident ledger and read-only agent sessions."
 requires-python = ">=3.12"
 dependencies = [
+    # The AWS build still on main imports these two until it is ported (plan
+    # PRs 4 and 5) and removed (PR 6), which drops them too (plan Step 37).
     "aws-lambda-powertools>=3",
     "boto3>=1.44.1",
+    "azure-cosmos>=4.17.1",
+    # 1.x is the line for Python 3.12; 2.x needs Python 3.13 or later.
+    "azure-functions>=1.26.0",
+    "azure-identity>=1.27.1",
+    "azure-keyvault-secrets>=4.12.0",
+    "azure-monitor-opentelemetry>=1.8.12",
+    "azure-servicebus>=7.15.0",
     "httpx>=0.28.1",
     "pydantic>=2.14.3",
     "python-ulid>=3",
@@ -17,6 +26,7 @@ dependencies = [
 
 [dependency-groups]
 dev = [
+    # AWS build, as above: the type stubs and the moto fakes its tests use.
     "boto3-stubs[bedrock-agentcore,bedrock-agentcore-control,cloudwatch,cognito-idp,dynamodb,lambda,logs,s3,secretsmanager,sns,sqs,ssm,sts]>=1.44.1",
     "moto[cloudwatch,cognitoidp,dynamodb,secretsmanager,sns,sqs,ssm,sts]>=5.2.5",
     "mypy>=2.4.1",
@@ -26,6 +36,16 @@ dev = [
     "ruff>=0.17.4",
 ]
 runtime = [
+    # Microsoft Agent Framework's Anthropic package is a prerelease, so it is
+    # pinned exactly (REQ-112.1, SD-9) and upgraded only in its own PR. Naming the
+    # prerelease here is what lets uv take it; no project-wide prerelease setting.
+    "agent-framework-anthropic==1.0.0b261112",
+    "agent-framework-core==1.26.0",
+    "anthropic==2.16.0",
+    # AWS build, as above. Its Gateway client is written for mcp 1.x. Agent
+    # Framework's MCP tool needs mcp 2.2 or later (below 3) and tenacity, and
+    # installs neither itself (gateway spike finding, ADR-0014): both pins move to
+    # mcp==2.3.0 and tenacity==9.2.1 in the PR that ports the session (plan PR 5).
     "aws-opentelemetry-distro==0.22.0",
     "bedrock-agentcore==1.26.0",
     "mcp==1.30.0",

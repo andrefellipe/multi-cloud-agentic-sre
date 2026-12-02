@@ -29,14 +29,14 @@ import time
 from pathlib import Path
 from typing import Any
 
-from azure.ai.projects import AIProjectClient  # type: ignore[import-not-found]
-from azure.ai.projects.models import (  # type: ignore[import-not-found]
+from azure.ai.projects import AIProjectClient  # type: ignore[import-untyped]
+from azure.ai.projects.models import (  # type: ignore[import-untyped]
     AgentEndpointProtocol,
     ContainerConfiguration,
     HostedAgentDefinition,
     ProtocolVersionRecord,
 )
-from azure.identity import AzureCliCredential  # type: ignore[import-not-found]
+from azure.identity import AzureCliCredential
 
 STATE_DIR = Path.home() / "sre-lab-gateway-spike"
 WAIT_LIMIT_S = 25 * 60

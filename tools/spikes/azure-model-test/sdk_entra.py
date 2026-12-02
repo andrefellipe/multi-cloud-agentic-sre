@@ -1,8 +1,8 @@
 import os
 import sys
 
-from anthropic import AnthropicFoundry  # type: ignore[import-not-found]
-from azure.identity import AzureCliCredential, get_bearer_token_provider  # type: ignore[import-not-found]
+from anthropic import AnthropicFoundry
+from azure.identity import AzureCliCredential, get_bearer_token_provider
 
 token_provider = get_bearer_token_provider(AzureCliCredential(), "https://ai.azure.com/.default")
 client = AnthropicFoundry(

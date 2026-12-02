@@ -1,7 +1,7 @@
 import asyncio
 
-from agent_framework import Agent  # type: ignore[import-not-found]
-from agent_framework.anthropic import AnthropicFoundryClient  # type: ignore[import-not-found]
+from agent_framework import Agent
+from agent_framework.anthropic import AnthropicFoundryClient
 
 calls: list[str] = []
 
