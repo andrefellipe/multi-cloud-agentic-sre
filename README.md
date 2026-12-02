@@ -1,46 +1,118 @@
 # Multi-Cloud Agentic SRE
 
-An open, evaluated SRE agent system on AWS. It investigates incidents across Amazon EKS and Azure AKS, proposes every fix as a pull request that a human merges, and then verifies that the fix worked.
+An open, evaluated SRE agent system on Azure. It investigates incidents across Azure AKS and Amazon EKS through Rancher, proposes every fix as a pull request that a human merges, and then verifies that the fix worked.
 
-![Architecture: alerts flow in read-only; fixes leave only as pull requests a human merges](docs/diagrams/architecture.png)
+The system first targeted AWS (Amazon Bedrock AgentCore and Strands Agents). AWS declined Bedrock model access for the account, so the system moved to Azure on 2026-12-01: see [ADR-0013](docs/adr/0013-move-to-azure-with-claude-on-foundry.md).
+
+## Architecture
+
+Alerts flow in read-only. Fixes leave only as pull requests that a human merges.
+
+```mermaid
+flowchart LR
+    subgraph clusters["Clusters managed by Rancher"]
+        AKS["Azure AKS<br/>demo app"]
+        EKS["Amazon EKS<br/>joins in Phase 5"]
+    end
+    subgraph azure["Azure"]
+        MON["Azure Monitor<br/>managed Prometheus, alert rules"]
+        FUNC["Azure Functions<br/>intake, starter, sweep, notifier"]
+        SB[("Service Bus<br/>queues, dead-letter")]
+        COSMOS[("Cosmos DB<br/>incident ledger")]
+        AGENT["Foundry hosted agent<br/>Microsoft Agent Framework"]
+        CLAUDE["Claude on Microsoft Foundry"]
+        APIM["API Management<br/>tool gateway, kill switch"]
+        READ["Kubernetes read server"]
+        RANCHER["Rancher and Fleet<br/>on an Azure VM"]
+    end
+    GIT["GitHub<br/>platform/ on main"]
+    HUMAN(["Human<br/>only merger"])
+    SLACK["Slack"]
+
+    AKS -- metrics --> MON
+    MON -- alert --> FUNC
+    FUNC --> SB
+    FUNC --> COSMOS
+    FUNC -- starts session --> AGENT
+    FUNC -- notice --> SLACK
+    AGENT -- keyless, Entra ID --> CLAUDE
+    AGENT -- tool calls --> APIM
+    APIM -- read-only --> READ
+    READ --> RANCHER
+    RANCHER --> AKS
+    RANCHER --> EKS
+    AGENT -. "fix as a pull request (Phase 3)" .-> GIT
+    HUMAN -- merges --> GIT
+    GIT -- Fleet sync --> RANCHER
+```
+
+The same flow in words:
+
+1. **Detect.** Azure Monitor's managed Prometheus scrapes the clusters. An alert rule fires and calls the intake with an Entra-signed webhook.
+2. **Record.** Azure Functions put the alert on a Service Bus queue, deduplicate it, and write an incident to the Cosmos DB ledger. Failed messages go to a dead-letter queue, and a notifier posts to Slack.
+3. **Investigate.** A starter function opens an agent session: a Microsoft Foundry hosted agent built with Microsoft Agent Framework. It calls Claude on Microsoft Foundry with a managed identity, so no model key exists.
+4. **Read through one gate.** Every tool call passes through Azure API Management. The gateway allows only the tools in its catalogue, holds the tool credentials, and carries a kill switch that denies every tool call within 60 seconds ([ADR-0014](docs/adr/0014-tool-gateway-choice.md)). Behind it, a read-only Kubernetes server reaches the clusters through Rancher.
+5. **Fix by pull request.** The agent has no write access to any cluster or cloud. It proposes a fix as a pull request against `platform/`, a human merges it, and Fleet syncs the clusters from `main`.
+6. **Verify.** After the merge, the agent checks that the service recovered and records the result.
+
+Where each part runs:
+
+| Part | Service |
+| --- | --- |
+| Models | Claude Haiku 5.5, Sonnet 5.5 and Opus 5.5 on Microsoft Foundry, East US 2, hosted on Azure in the US data zone |
+| Agents | Microsoft Agent Framework, in Foundry hosted agents |
+| Tool gateway | Azure API Management, Consumption tier |
+| Alert intake | Azure Functions, Service Bus, Cosmos DB |
+| Clusters | Azure AKS, plus one Amazon EKS cluster in `us-east-1`; both managed by Rancher on an Azure VM, deployed by Fleet |
+| Telemetry | OpenTelemetry, Azure Monitor managed Prometheus, Application Insights, Azure Managed Grafana |
+| Identity and secrets | Microsoft Entra ID managed identities, Key Vault |
+| Infrastructure as code | Terraform (`azurerm`, `azapi`, `azuread`), applied by a human from a reviewed plan |
+
+AWS keeps only the EKS cluster, its VPC and a read-only CI role.
 
 ## Status
 
-Current phase: **1, Foundation on AWS**. Phase 0 closed on 2026-11-14. Full plan: [docs/plan.md](docs/plan.md).
+Current phase: **1, Foundation on Azure**. Phase 0 closed on 2026-11-14.
 
-| Phase | Goal | Gate |
-| --- | --- | --- |
-| 0. Inception and spikes | Requirements approved; Rancher MCP and cross-cloud identity proven | 2026-11-29 |
-| 1. Foundation on AWS | EKS, Rancher + Fleet, telemetry, first alert | 2026-12-13 |
-| 2. Agent prototype, read-only | Correct root cause on 3 EKS scenarios | 2026-12-23 |
-| 3. Closed-loop remediation | Fix by PR, human merge, verified recovery | 2027-01-17 |
-| 4. Evaluation harness | Baseline scorecard v0 in CI | 2027-01-31 |
-| 5. Multi-cloud | AKS joined; all 15 scenarios; gray failures handled | 2027-02-14 |
-| 6. Multi-agent, memory, governance | Full agent graph; OWASP agentic controls | 2027-02-28 |
-| 7. Console, benchmark, release | v1.0 with its evidence pack | 2027-03-14 |
+The walking skeleton was built and verified on AWS in November 2026. It is being rebuilt on Azure in seven pull requests, and the tool gateway spike is the first. Until that rebuild lands, the code under `agents/` and `infra/aws` is still the AWS version.
+
+Since the move, the phase gates have no fixed dates: each gate is held when its work is done. [docs/plan.md](docs/plan.md) still describes the AWS design and is revised in a later pull request.
+
+| Phase | Goal |
+| --- | --- |
+| 0. Inception and spikes | Requirements approved; Rancher tool access and cross-cloud identity proven |
+| 1. Foundation on Azure | AKS, Rancher + Fleet, telemetry, first alert, one agent read through the gateway |
+| 2. Agent prototype, read-only | Correct root cause on 3 AKS scenarios |
+| 3. Closed-loop remediation | Fix by PR, human merge, verified recovery |
+| 4. Evaluation harness | Baseline scorecard v0 in CI |
+| 5. Multi-cloud | EKS joined; all 15 scenarios; gray failures handled |
+| 6. Multi-agent, memory, governance | Full agent graph; OWASP agentic controls |
+| 7. Console, benchmark, release | v1.0 with its evidence pack |
 
 ## How it's built
 
-The project follows AWS's AI-Driven Development Lifecycle (AI-DLC), run with [awslabs/aidlc-workflows](https://github.com/awslabs/aidlc-workflows) in Claude Code. Every step leaves evidence:
+The project follows the AI-Driven Development Lifecycle (AI-DLC), run with [awslabs/aidlc-workflows](https://github.com/awslabs/aidlc-workflows) in Claude Code. Every step leaves evidence:
 
 - AI-DLC records (requirements, designs, approvals, audit trail) in `aidlc/`
 - Architecture decisions in `docs/adr/`
-- Guardrail logs, rulesets, telemetry and reports in `docs/evidence/`
+- Guardrail logs, rulesets, telemetry, spike results and reports in `docs/evidence/`
 - An "AI involvement" section in every pull request, checked by CI
+
+The coding agent works under the same rule as the SRE agent: it plans and proposes, and a human merges and applies.
 
 ## Repository map
 
 | Path | Contents |
 | --- | --- |
-| `infra/` | Terraform for AWS and Azure |
+| `infra/` | Terraform: `infra/azure` for the system, `infra/aws` for the EKS cluster |
 | `platform/` | Fleet bundles: demo app, flag settings, collectors (agent PRs land here) |
-| `agents/` | Strands agent graph, prompts, tools, Cedar policies |
+| `agents/` | Agents, prompts, tools, and the alert intake functions |
 | `evals/` | Scenarios, replays, evaluators, scorecards |
 | `console/` | React/Vite approval console |
 | `aidlc/` | AI-DLC records, created by aidlc-workflows |
 | `docs/` | Plan, ADRs, runbooks, diagrams, evidence |
-| `tools/` | Claude Code guardrail hooks, CI checks, local collector config, spike manifests |
+| `tools/` | Claude Code guardrail hooks, CI checks, lab scripts, spikes |
 
 ## Getting started
 
-Follow [docs/runbooks/phase-0.md](docs/runbooks/phase-0.md).
+[docs/runbooks/phase-0.md](docs/runbooks/phase-0.md) sets up the repository and its guardrails. The Azure lab runbook arrives with the rebuild.
