@@ -47,6 +47,7 @@
     "REQ-071",
     "REQ-072",
     "REQ-073",
+    "REQ-074",
     "REQ-080",
     "REQ-081",
     "REQ-082",
@@ -60,6 +61,9 @@
     "REQ-104",
     "REQ-105",
     "REQ-106",
+    "REQ-107",
+    "REQ-108",
+    "REQ-109",
     "REQ-110",
     "REQ-111",
     "REQ-112",
@@ -309,6 +313,11 @@
       "target": "US4.4"
     },
     {
+      "id": "REQ-074",
+      "status": "OK",
+      "target": "US4.10"
+    },
+    {
       "id": "REQ-080",
       "status": "OK",
       "target": "US4.5"
@@ -371,7 +380,22 @@
     {
       "id": "REQ-106",
       "status": "OK",
-      "target": "US3.7"
+      "target": "US3.7, US3.10"
+    },
+    {
+      "id": "REQ-107",
+      "status": "OK",
+      "target": "US3.10"
+    },
+    {
+      "id": "REQ-108",
+      "status": "OK",
+      "target": "US3.10"
+    },
+    {
+      "id": "REQ-109",
+      "status": "OK",
+      "target": "US3.11"
     },
     {
       "id": "REQ-110",

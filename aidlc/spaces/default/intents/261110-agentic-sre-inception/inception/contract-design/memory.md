@@ -4,6 +4,7 @@
 ## Interpretations
 <!-- example: 2026-05-29T10:14:32Z — chose REST over GraphQL; the consuming team only needs CRUD, revisit if subscriptions land -->
 - 2026-11-10T15:15:42Z — Treated the inbound alert feed and GitHub webhooks as external boundaries (no public API exists in Phases 1-3), and the PR description and CI checks as contracts consumed by the human and GitHub.
+- 2026-12-02T00:11:49Z — Modified for ADR-0013 with no new questions: contract shapes kept, transports moved to Azure. Folded in four open review points from earlier stages without asking, because each had one sensible answer: enqueue alerts to Service Bus before processing (no lost alert), Incident and ServiceLock share partition key "service", only the gateway identity reads tool credentials, and Python 3.12 for both the Functions and the hosted agent. Added the gateway spike's go/no-go criteria and fallback to C9.
 - 2026-11-10T15:15:42Z — Used the contracts to close earlier accepted review findings where a contract could: tool_calls in the agent result envelope (domain-design R-01), main's copy of the protected list (domain-design R-02), single allowed-paths file (domain-design R-06), write-enable flag (units R-02).
 
 ## Deviations

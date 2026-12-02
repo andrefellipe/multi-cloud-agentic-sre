@@ -5,6 +5,7 @@
 <!-- example: 2026-05-29T10:14:32Z — chose REST over GraphQL; the consuming team only needs CRUD, revisit if subscriptions land -->
 - 2026-11-10T14:49:07Z — The coding agent and SRE agents are not personas; their behaviour is told from the operator's or on-call responder's side, since they are the ones relying on it.
 - 2026-11-10T14:49:07Z — Gave the personas names (Olivia, Sam, Priya) for readability; P2 is a hat the operator wears in Phases 1-3, kept so summaries are written for someone who was not watching.
+- 2026-12-01T23:53:12Z — Modified for ADR-0013 with story IDs kept; asked no new planning questions because the persona and breakdown answers (Q1-Q3) are cloud-neutral. Added US3.10 (keyless, Azure-hosted model access), US3.11 (tool gateway spike) and US4.10 (CI review via Foundry), and put US3.10 and US3.11 in the walking skeleton since its session now calls the model and reads through the gateway.
 
 ## Deviations
 <!-- example: 2026-05-29T10:14:32Z — skipped the optional caching layer the stage prose suggested; the dataset is small enough that it adds risk -->

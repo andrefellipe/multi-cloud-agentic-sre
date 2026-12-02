@@ -119,3 +119,79 @@ C. US$100 a month budget; 50,000 tokens per incident (the plan's planning figure
 X. Other (please specify)
 
 [Answer]: A
+
+## Revision of 2026-12-01: moving to Azure (ADR-0013)
+
+ADR-0013 (merged in PR #37) moves everything except one EKS cluster to Azure: Claude on Microsoft Foundry (Haiku 5.5, Sonnet 5.5, Opus 5.5, hosted on Azure in the US data zone), Microsoft Agent Framework in place of Strands, Entra ID instead of keys, and Rancher on an Azure VM managing AKS and the imported EKS cluster. The answers above still stand except where they named an AWS service; the questions below settle what ADR-0013 left to the requirements.
+
+## Q12. [Product owner] Which cluster is the lab workload cluster for Phases 1 to 3?
+
+Before, EKS was the only lab cluster until Phase 5 added AKS. Now everything runs on Azure, and EKS is the one AWS piece. The lab cluster is where the OpenTelemetry Demo runs and where the gate faults are injected.
+
+A. AKS is the Phase 1 to 3 lab cluster; EKS joins in Phase 5 as the second cloud, imported into Rancher on Azure (recommended: mirrors the old plan with the clouds swapped, and keeps AWS spend at zero until Phase 5)
+B. EKS stays the Phase 1 to 3 lab cluster, managed from Rancher on Azure; AKS joins in Phase 5
+C. Both clusters from Phase 1, with the gate scenarios run on AKS
+X. Other (please specify)
+
+[Answer]: A
+
+## Q13. [Operations engineer] Which Azure region holds the lab?
+
+Your Claude quota is in East US 2. The earlier AKS spike ran in East US, where some VM sizes were refused for your subscription. The Foundry resource must stay in East US 2 for the quota.
+
+A. Everything in East US 2: the Foundry resource, AKS, the Rancher VM and every other service (recommended: one region, no cross-region traffic, and the US data zone either way)
+B. Foundry in East US 2; everything else in East US, as the team practices say today
+X. Other (please specify)
+
+[Answer]: A
+
+## Q14. [Operations engineer] What spending limit replaces the US$150 AWS Budget (REQ-130)?
+
+The Claude calls are now billed through your Azure subscription (Azure Marketplace, per token), so the Azure bill carries both the lab and the model. AWS holds nothing until EKS joins.
+
+A. An Azure budget of US$150 a month on the subscription, covering the lab and the Claude calls, with alerts at 50%, 80% and 100%; an AWS budget only once EKS exists (recommended: the same envelope as before, now in one place)
+B. US$200 a month on Azure, to leave room for the model calls
+C. US$100 a month on Azure
+X. Other (please specify)
+
+[Answer]: B
+
+## Q15. [Security engineer] How does the coding agent get read-only access to Azure (REQ-012 to REQ-014)?
+
+On AWS the coding agent used its own read-only profile (`sre-lab-ro`), and your admin profile stayed in your own terminal. Your Azure login today is the subscription's owner.
+
+A. A separate Azure CLI login for the coding agent (its own config folder), as a second Entra user or a service principal holding a custom read-only role that is also denied Key Vault secrets and storage data; your owner login stays only in your own terminal; the guard checks the active Azure identity like the AWS one (recommended: the same split as on AWS)
+B. The built-in Reader role for that second identity, without the extra denials
+C. The coding agent gets no Azure access; you run every Azure read yourself
+X. Other (please specify)
+
+[Answer]: A
+
+## Q16. [Architect] Should the requirements name the tool gateway product?
+
+The agents' tools must sit behind a gateway that enforces the allowed tools and the kill switch (REQ-050, REQ-061, REQ-100, REQ-102). ADR-0013 proposes Azure API Management, but that is untested for per-tool denial and a 60-second kill switch.
+
+A. No: require "a policy-enforcing tool gateway outside the agent process" with the same behaviours; a spike before Phase 2 picks the product, API Management first (recommended: the requirements stay valid whichever way the spike goes, as with Rancher's MCP server in Q9)
+B. Yes, name Azure API Management; revise the requirements if the spike fails
+X. Other (please specify)
+
+[Answer]: A
+
+## Q17. [Operations engineer] Where do metrics, logs and traces go (REQ-024, REQ-104)?
+
+A. Azure-managed: Azure Monitor managed Prometheus for metrics, Log Analytics for logs, Application Insights for the agents' traces, and Azure Managed Grafana for the one dashboard (recommended: no monitoring servers to run, and native Entra access)
+B. As A, but Grafana runs in the lab cluster through Fleet, to save Managed Grafana's monthly cost
+X. Other (please specify)
+
+[Answer]: A
+
+## Q18. [Architect] How does the PR review action in CI reach Claude (REQ-073)?
+
+It was planned on Bedrock through GitHub OIDC. Claude Code supports Microsoft Foundry, but whether the GitHub Action does is unverified.
+
+A. Microsoft Foundry through GitHub OIDC to an Entra federated credential, with no stored secret; if the Action can't use Foundry, fall back to B (recommended: no secret, and one bill)
+B. Your Claude subscription token (`claude setup-token`) as a GitHub secret; it counts against your plan's limits, not against Azure
+C. No AI review action in CI for Phases 1 to 3; the Reviewer agent (REQ-070) is the only AI review
+X. Other (please specify)
+
+[Answer]: A

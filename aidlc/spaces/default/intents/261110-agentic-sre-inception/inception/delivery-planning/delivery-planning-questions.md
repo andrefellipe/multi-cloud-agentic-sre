@@ -58,3 +58,18 @@ D. The Phase 0 spike results: `rancher-ai-mcp` behind the Gateway, recorded as A
 X. Other (please specify)
 
 [Answer]: X. None yet (the person: "I have none yet."). Update: C (the person: "I have access to Bedrock models now.")
+
+## Revision of 2026-12-01: moving to Azure (ADR-0013)
+
+Repository ADR-0013 moves the system to Azure. Q1 to Q4 stand, with Q1's read-only profile now an Azure identity. Q5's Bedrock access is replaced by the Claude quota on Foundry (dependency D3).
+
+## Q6. [Delivery lead] Which phase gate dates should replace Dec 13 / Dec 23 / Jan 17?
+
+You work about 15 to 20 hours a week, u1 is rebuilt on Azure with the gateway spike first, and the holidays fall in between.
+
+A. Phase 1 on Jan 10, 2027, Phase 2 on Jan 24, Phase 3 on Feb 21 (recommended: the old spacing shifted about four weeks, with room for the spike and the holidays)
+B. Tighter: Dec 20, Jan 10, Feb 7
+C. No fixed dates: each gate happens when its work is done
+X. Other (please specify)
+
+[Answer]: C

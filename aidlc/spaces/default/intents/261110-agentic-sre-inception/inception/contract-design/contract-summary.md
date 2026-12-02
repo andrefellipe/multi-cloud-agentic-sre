@@ -8,21 +8,31 @@ Decisions taken in `contract-design-questions.md`:
 - **Q3. Write-enable flag.** It is off by default and gates every GitHub write tool until the kill switch exists.
 - **Q4. Timeouts and retries.** Each boundary has its own defaults.
 
+This version follows repository ADR-0013 and the revised upstream stages (2026-12-01). The contracts and their shapes are unchanged. Their transports move to Azure:
+- an Azure Monitor action group, Service Bus and Azure Functions for intake;
+- Cosmos DB for the ledger;
+- a Foundry hosted-agent deployment for sessions;
+- the tool gateway chosen by the u1 spike;
+- Blob Storage for replay recordings;
+- Key Vault for secrets.
+
+Two rules are added: a shared language for the intake and the agents, and the spike's go/no-go criteria.
+
 The system exposes no public API in Phases 1 to 3. Its external boundaries are the inbound alert feed and the GitHub webhooks it consumes, plus the PR description and CI checks that the human and GitHub consume.
 
 ## Contracts
 
 | # | Provider Unit | Consumer | Mechanism | Owner |
 |---|---|---|---|---|
-| C1 | External: Managed Prometheus alert manager (via SNS) | u1-walking-skeleton (EventIntake) | Async event (SNS to Lambda) | u1 |
+| C1 | External: Azure Monitor managed Prometheus alert rules (via an alert action group) | u1-walking-skeleton (EventIntake) | Async event: action-group webhook with an Entra token, enqueued to Service Bus, consumed by an Azure Function | u1 |
 | C2 | External: GitHub (merge and close webhooks) | u7-verification-and-control (EventIntake) | HTTPS webhook (HMAC-signed) | u7 |
-| C3 | u1-walking-skeleton (IncidentLedger) | u1 EventIntake; u5, u6, u7 via AgentSession | Shared schema plus in-process calls; DynamoDB conditional writes | u1 |
-| C4 | u1-walking-skeleton (EventIntake) | u1 AgentSession; u7 for Verifier sessions | Async invocation (AgentCore Runtime) | u1 |
+| C3 | u1-walking-skeleton (IncidentLedger) | u1 EventIntake; u5, u6, u7 via AgentSession | Shared schema plus in-process calls; Cosmos DB conditional (ETag) writes | u1 |
+| C4 | u1-walking-skeleton (EventIntake) | u1 AgentSession; u7 for Verifier sessions | Async invocation (Foundry hosted-agent deployment) | u1 |
 | C5 | u5, u6, u7 (agent roles) | u1/u5 AgentSession | In-process shared schema (agent result envelope) | u1 owns the envelope; each role unit owns its payload |
 | C6 | u4-output-safety (OutputSanitizer) | u4 Notifier and ReplayRecorder; u6; u7 | In-process call | u4 |
 | C7 | u1 Notifier (fixed templates); u4 (free-text summaries) | u1 EventIntake; u5 AgentSession | In-process call | u1 owns the interface; u4 extends it |
-| C8 | u4-output-safety (ReplayRecorder) | u5 AgentSession | In-process call; S3 object | u4 |
-| C9 | u1 ToolGovernance (read targets); extended by u5, u6, u7 | All agent roles | AgentCore Gateway (MCP) with Cedar policy | u1; u6 owns the write tools and the write-enable flag; u7 owns the kill switch |
+| C8 | u4-output-safety (ReplayRecorder) | u5 AgentSession | In-process call; Blob Storage object | u4 |
+| C9 | u1 ToolGovernance (read targets); extended by u5, u6, u7 | All agent roles | The tool gateway (MCP), product chosen by the u1 spike (Azure API Management first) | u1; u6 owns the write tools and the write-enable flag; u7 owns the kill switch |
 | C10 | u6-remediation (agent PR description) | External: human reviewer; u2 PR description check | Shared schema (Markdown sections) | u6, checked by u2 |
 | C11 | u2-coding-agent-guardrails (CI gate) | External: GitHub ruleset and every PR author | GitHub required checks and labels | u2 |
 
@@ -35,9 +45,9 @@ asyncapi: 3.0.0
 info: {title: Alert intake, version: 1.0.0}
 channels:
   labAlerts:
-    address: sns:lab-alerts            # topic; publish allowed only to the Managed Prometheus alert manager role (ADR-003)
+    address: https://<intake-function>/alerts   # action-group webhook; accepted only with an Entra token from the action group's identity (ADR-003); the intake enqueues to Service Bus queue "alerts" before any processing
     messages:
-      alertNotification:
+      alertNotification:                 # normalized from the Azure Monitor common alert schema; the exact mapping (Prometheus labels in the alert context) is pinned in Functional Design
         payload:
           type: object
           required: [receiver, status, alerts]
@@ -62,7 +72,8 @@ x-behaviour:
   idempotency_key: "sha256(fingerprint + startsAt + status)"   # REQ-032, REQ-141
   timeout_to_record_s: 60                                       # REQ-030
   retries: {ledger_write: 3, backoff: jittered}                 # Q4
-  dead_letter: {after_attempts: 3, notify: C7 fixed template}   # REQ-033, REQ-140
+  dead_letter: {after_attempts: 3, where: Service Bus dead-letter queue of "alerts", notify: C7 fixed template}   # REQ-033, REQ-140
+  enqueue_first: the webhook returns 202 only after the message is in Service Bus; a failed enqueue returns 5xx so the action group retries   # no lost alert (REQ-140)
   below_threshold: record only, no session                      # REQ-035
   unknown_fields: ignored
 ```
@@ -95,7 +106,7 @@ paths:
         '401': {description: Signature missing or invalid; logged, nothing acted on}
         '200': {description: Duplicate delivery ID; no effect (REQ-141)}
 x-behaviour:
-  signature: HMAC-SHA256 with the secret in Secrets Manager (ADR-003)
+  signature: HMAC-SHA256 with the secret in Azure Key Vault (ADR-003)
   accepted_only_for: PRs opened by the agent GitHub App on this repository
   idempotency_key: X-GitHub-Delivery
   merged_true: start Verifier session within 120 s (C4, REQ-080)
@@ -131,7 +142,8 @@ shared-schema:
     advance(incident_id, to_status, patch) -> Incident   # rejected if the transition is not in the state machine
     acquire_service_lock(service, incident_id) -> bool   # REQ-064
     release_service_lock(service, incident_id)
-  errors: [TransitionNotAllowed, LockHeld, ConditionalCheckFailed, StoreUnavailable]
+  errors: [TransitionNotAllowed, LockHeld, PreconditionFailed, StoreUnavailable]   # PreconditionFailed = Cosmos DB ETag mismatch
+  storage: Cosmos DB; Incident and ServiceLock share the partition key "service", so attach-and-lock is one transactional batch
   timeout_s: 2
   retries: 3 jittered (Q4); StoreUnavailable after retries -> caller routes to dead-letter queue
   writers: [EventIntake, AgentSession]   # ADR-002, ADR-007; agents never write
@@ -144,7 +156,7 @@ asyncapi: 3.0.0
 info: {title: Session start, version: 1.0.0}
 channels:
   sessionStart:
-    address: agentcore-runtime:sre-agents
+    address: foundry-hosted-agent:sre-agents   # invoked by the intake function with its managed identity
     messages:
       startSession:
         payload:
@@ -231,7 +243,7 @@ shared-schema:
   behaviour:
     input_and_output_sanitized_via: C6 (destination=replay)
     on_sanitizer_failure: recording skipped and noted on the incident
-    storage: S3, key incidents/<incident_id>/<recording_id>.json
+    storage: Azure Blob Storage, blob incidents/<incident_id>/<recording_id>.json
 ```
 
 ### C9. Governed tools and policy
@@ -243,8 +255,8 @@ shared-schema:
   owner: u1 (read targets); u5 (metrics, logs, Git reads); u6 (GitHub writes, write-enable flag); u7 (kill switch)
   tools:
     - {name: k8s_read, via: Rancher proxy, verbs: [get, list, watch], secrets: denied}       # REQ-050
-    - {name: prometheus_query, read: true}
-    - {name: cloudwatch_logs_query, read: true}
+    - {name: prometheus_query, read: true}            # Azure Monitor managed Prometheus
+    - {name: log_analytics_query, read: true}
     - {name: git_history_read, read: true}
     - {name: github_create_branch, write: true, gated_by: writes_enabled}
     - {name: github_open_pr, write: true, gated_by: writes_enabled, allowed_paths_source: platform/allowed-remediation-paths.yaml}
@@ -256,6 +268,15 @@ shared-schema:
   deny_response: {decision: denied, reason: enum [not_in_catalogue, path_not_allowed, writes_disabled, kill_switch, policy]}
   timeouts: {per_call_s: 30, read_retries: 2, write_retries: 0}                             # Q4
   logging: every denial logged with incident_id (REQ-110, REQ-111)
+  credentials: the Rancher token and the GitHub App key are readable in Key Vault only by the gateway's identity; the agents' identity cannot read them, so no tool is reachable around the gateway (REQ-103, REQ-109)
+  kill_switch_scope: tool calls only; model calls are bounded by the token and step caps (REQ-101)
+  gateway_spike_go_no_go:            # u1, before any other agent work (REQ-109)
+    pass_only_if:
+      - one tool denied while others work, by policy alone
+      - kill switch denies every tool within 60 s, measured
+      - a Foundry hosted agent cannot reach a tool target except through the gateway (direct call from its network identity fails)
+      - rancher read-only Kubernetes tools work through it
+    on_fail: try Azure Container Apps for the agents (Units Generation Q5 option A); if the gateway product itself fails, try the next candidate; if none passes, stop agent work, write an ADR and revisit REQ-100 and REQ-109
 ```
 
 ### C10. Agent PR description
@@ -296,6 +317,7 @@ shared-schema:
 ## Contract ownership rules
 
 - **Ownership.** The owner named in the table maintains the spec and its Pydantic models in `agents/contracts/` (Q1). For non-Python boundaries (Terraform, CI, GitHub), the owning unit's files are the spec. Consumers never fork a contract.
+- **One language.** The intake Azure Functions and the Foundry hosted-agent deployment are both Python 3.12, managed with `uv`, so `agents/contracts/` and u4's sanitizer are one package imported by both runtimes. This resolves the units review finding R-07.
 - **Additive changes.** New optional fields, new enum values that consumers can ignore, and new tools gated off by default are allowed within a phase. Consumers ignore unknown fields (Q2).
 - **Breaking changes.** A breaking change needs a new `schema_version` major. Both versions are accepted for one release. Replay recordings on the old version must still load. The change is recorded as an ADR in `docs/adr/`.
 - **Safety-relevant contracts.** C2, C9, C10 and C11 are safety-relevant: changing them reduces or reshapes a control. Changes to C9 deny rules and the C11 checks live in protected paths and need your `guardrail-change` label.
@@ -309,4 +331,6 @@ shared-schema:
 | C9 | Whether `rancher-ai-mcp` or a generic Kubernetes MCP server provides `k8s_read` (spike ADR-0002) | u1 |
 | C1 | The exact severity threshold that starts a session (proposed: critical and warning) | u1 |
 | C4 | Whether the Verifier waits inside one session or re-triggers itself, and how polling counts against the 40-step cap (domain-design review R-05) | u7 |
-| C3 | Where InboundEvent idempotency keys are stored: a separate table, or a ledger-owned item type (domain-design review R-04) | u1 |
+| C3 | Where InboundEvent idempotency keys are stored: a separate container, or a ledger-owned item type (domain-design review R-04) | u1 |
+| C1 | The exact mapping from the Azure Monitor common alert schema to the normalized alert, and how the action group's Entra token is validated | u1 |
+| C9 | Which gateway product passes the spike's go/no-go criteria | u1 |

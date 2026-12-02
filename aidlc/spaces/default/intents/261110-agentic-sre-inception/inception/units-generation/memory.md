@@ -3,6 +3,7 @@
 
 ## Interpretations
 <!-- example: 2026-05-29T10:14:32Z — chose REST over GraphQL; the consuming team only needs CRUD, revisit if subscriptions land -->
+- 2026-12-02T00:05:54Z — Modified for ADR-0013: kept the seven units, kinds and DAG; the person chose Foundry hosted agents over the recommended Container Apps (Q5), so U1 now must prove a hosted agent reaches tools only through the gateway, with Container Apps as the recorded fallback. Placed US3.10/US3.11 in U1 and US4.10 in U2 (not U6 as first offered, since U2 owns REQ-073); the plan approval covered that change.
 
 ## Deviations
 <!-- example: 2026-05-29T10:14:32Z — skipped the optional caching layer the stage prose suggested; the dataset is small enough that it adds risk -->

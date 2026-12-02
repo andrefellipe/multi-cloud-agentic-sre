@@ -110,3 +110,6 @@
 
 <!-- Project-specific corrections from human feedback. -->
 <!-- Format: NEVER/ALWAYS [behavior] (learned [date]) -->
+- Give shell commands as paste-safe blocks: no comments, each delete or cleanup step in its own block, and name the exact output line to send back, never the whole output. (learned 2026-11-21) <!-- cid:261110-agentic-sre-inception:code-generation:9af1c69951a34ac91a827390331516dc7fdb01565cf88b321655978c988a7c4e -->
+- Write steps that need admin access as commands the human can run in a separate terminal, not console clicks. (learned 2026-11-21) <!-- cid:261110-agentic-sre-inception:code-generation:9a3d297ea802a350551339967a67c9e10c044202b8ff973e39dea6fdc0c856e2 -->
+- When a design review raises points, fix them before moving on and say what changed; ask the person first only when a fix needs their decision. (learned 2026-11-21) <!-- cid:261110-agentic-sre-inception:functional-design:8d29dfbba08eeacaa7b0186411c17ef7e4445a14a1526b76534f680fd4c986a9 -->

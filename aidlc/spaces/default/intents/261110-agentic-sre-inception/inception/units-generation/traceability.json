@@ -9,8 +9,11 @@
     "US2.6",
     "US3.1",
     "US3.9",
+    "US3.10",
+    "US3.11",
     "US4.1",
     "US4.9",
+    "US4.10",
     "US5.1",
     "US5.2",
     "US1.2",
@@ -76,6 +79,16 @@
       "target": "U5"
     },
     {
+      "id": "US3.10",
+      "status": "OK",
+      "target": "U1"
+    },
+    {
+      "id": "US3.11",
+      "status": "OK",
+      "target": "U1"
+    },
+    {
       "id": "US4.1",
       "status": "OK",
       "target": "U6"
@@ -84,6 +97,11 @@
       "id": "US4.9",
       "status": "OK",
       "target": "U7"
+    },
+    {
+      "id": "US4.10",
+      "status": "OK",
+      "target": "U2"
     },
     {
       "id": "US5.1",

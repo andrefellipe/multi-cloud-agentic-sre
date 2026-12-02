@@ -4,7 +4,7 @@ Three personas, chosen in `user-stories-questions.md` Q1. Their roles and goals 
 
 ## P1. Olivia, the lab operator (primary)
 
-- **Role.** Owns the repository and the AWS lab. She is the only person who merges PRs, runs `terraform apply`, labels guardrail changes, pulls the kill switch and signs off phase gates.
+- **Role.** Owns the repository and the Azure lab (and, from Phase 5, the one EKS cluster on AWS). She is the only person who merges PRs, runs `terraform apply`, labels guardrail changes, pulls the kill switch and signs off phase gates.
 - **Goals.**
   - Ship Phases 1 to 3 on schedule, with each gate demoable.
   - Trust that neither the coding agent nor the SRE agents can change anything she has not merged.

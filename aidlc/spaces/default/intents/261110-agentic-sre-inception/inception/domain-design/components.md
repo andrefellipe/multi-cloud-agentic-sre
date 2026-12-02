@@ -9,6 +9,8 @@ Logical building blocks (code we write) for Phases 1 to 3. Inputs:
 
 Boundary choices come from `domain-design-questions.md` (Q1 to Q6) and are recorded as ADRs in `decisions.md`. Infrastructure and managed services are listed as external dependencies, never as components. Deployment topology is decided in Units Generation.
 
+This version follows repository ADR-0013 and the revised requirements (2026-12-01). The system moves to Azure: AKS is the lab cluster in East US 2, and AWS holds only an EKS cluster from Phase 5. The components and their boundaries are unchanged, because they are cloud-neutral. Only the external dependencies and the behaviour text that named AWS services change. ADR-008 in `decisions.md` records this.
+
 Two existing components are extended rather than replaced:
 - the guard hook (`tools/claude-hooks/`) becomes CodingAgentGuard;
 - the PR evidence workflow and PR description check (`.github/workflows/methodology-checks.yml`, `tools/ci/check_pr_body.py`) become part of GuardrailCiGate.
@@ -20,11 +22,12 @@ components:
   - name: CodingAgentGuard
     summary: Pre-execution guard for the coding agent's shell, file-edit and MCP tool calls, driven by one policy file.
     behaviour: >
-      Reads one policy file (protected paths, read-only MCP allowlist, blocked verb families, designated read-only AWS role).
+      Reads one policy file (protected paths, read-only MCP allowlist, blocked verb families, designated read-only
+      identity per cloud: the Azure read-only identity, and the AWS read-only role once an AWS resource exists).
       Has one entry point per tool type: shell, file edit, MCP. It blocks any edit or shell write to a protected path,
-      and any MCP tool that is not allowlisted. It blocks destructive verbs even when global flags come first or the
-      command is chained, and limits a dry-run exemption to its own segment. It checks the active AWS identity before
-      cloud tools run and blocks them unless that identity is the read-only role. It fails closed on any error or
+      and any MCP tool that is not allowlisted. It blocks destructive verbs (az and aws included) even when global flags
+      come first or the command is chained, and limits a dry-run exemption to its own segment. It checks the active
+      identity of each cloud CLI before cloud tools run and blocks them unless that identity is the read-only one. It fails closed on any error or
       malformed input. It logs every block as one audit line with no arguments or content. The policy file itself sits
       on a protected path.
     responsibilities:
@@ -42,13 +45,16 @@ components:
       - name: Claude Code PreToolUse hooks
         kind: other
         purpose: invokes the guard before each tool call
+      - name: Azure CLI account context (Entra ID)
+        kind: third-party-api
+        purpose: reads the signed-in identity for the read-only check
       - name: AWS STS
         kind: third-party-api
-        purpose: reads the caller identity for the read-only check
+        purpose: reads the caller identity for the read-only check, once an AWS resource exists (Phase 5)
     entities:
       - name: GuardPolicy
         identifier: policyVersion
-        attributes: [protectedPaths, mcpAllowlist, blockedVerbFamilies, readOnlyRoleArnRef]
+        attributes: [protectedPaths, mcpAllowlist, blockedVerbFamilies, readOnlyIdentityRefs]
       - name: GuardAuditRecord
         identifier: timestamp
         attributes: [toolType, rule, mcpServer, mcpTool]
@@ -59,12 +65,12 @@ components:
       privileged job. It fails a PR that touches a protected path unless the repository owner has applied the
       guardrail-change label. It fails a PR whose .claude/settings.json no longer wires the shell, file-edit and MCP
       guards fail-closed. It runs the guard test suite and the PR description check. It enforces pinning (actions by
-      SHA, images by digest, MCP servers by exact version), the 80% coverage floor, the linters, the IAM policy
-      simulation for the read-only role, and the REQ traceability report.
+      SHA, images by digest, MCP servers and prerelease or preview dependencies by exact version), the 80% coverage
+      floor, the linters, the check of the read-only role's definition, and the REQ traceability report.
     responsibilities:
       - Protected-path label gate and settings-wiring check (REQ-007, REQ-008, REQ-009)
       - Guard test execution on every PR (REQ-015)
-      - Read-only role policy simulation (REQ-013)
+      - Read-only role definition check (REQ-013)
       - Pinning, quality and traceability gates (REQ-112, REQ-150, REQ-151)
       - PR description evidence check for human and agent PRs (REQ-062)
     depends_on:
@@ -79,31 +85,36 @@ components:
       - name: GitHub REST API
         kind: third-party-api
         purpose: reads PR labels, label actors and changed files
-      - name: AWS IAM policy simulator via GitHub OIDC
+      - name: Azure Resource Manager via GitHub OIDC (Entra federated credential)
         kind: third-party-api
-        purpose: simulates the read-only role with a read-only CI role
+        purpose: reads the read-only role's definition and assignments with a read-only CI identity
     entities: []
   - name: LabInfrastructure
-    summary: Terraform and scripts that build, tear down and budget the AWS lab.
+    summary: Terraform and scripts that build, tear down and budget the Azure lab.
     behaviour: >
-      Defines the VPC (no NAT gateway), the EKS cluster on a standard-support Kubernetes version, the Rancher EC2 host
-      on K3s (TLS, IP allow-list, SSO with MFA), Managed Prometheus, CloudWatch, the SNS topic, the incident table, the
-      dead-letter queue and the AWS Budget with its 50%, 80% and 100% alerts. It is proposed only as a plan in a PR,
-      and the human applies it. The rebuild command recreates the lab from zero and prints the elapsed time. The
-      teardown command and the nightly or idle teardown remove or stop tagged billable resources and list anything
-      left behind.
+      Defines, in East US 2, the virtual network (no NAT gateway), the AKS cluster on a standard-support Kubernetes
+      version, the Rancher VM on K3s (TLS, IP allow-list, SSO with MFA), the Azure Monitor workspace for managed
+      Prometheus, Log Analytics, Application Insights, Azure Managed Grafana, the alert action group, the incident
+      store, the dead-letter queue, Key Vault, the Foundry resource with key authentication off and its Claude
+      deployments (Haiku 5.5, Sonnet 5.5, Opus 5.5; hosted on Azure, Data Zone Standard), the agents' managed
+      identities, and the Azure budget of US$200 a month with its 50%, 80% and 100% alerts. Anthropic's Marketplace
+      fields for each deployment come from a variable set outside Git. It is proposed only as a plan in a PR, and the
+      human applies it. The rebuild command recreates the lab from zero and prints the elapsed time. The teardown
+      command and the nightly or idle teardown remove or stop tagged billable resources, purge the soft-deleted Foundry
+      resource, and list anything left behind.
     responsibilities:
-      - VPC, EKS, Rancher host and managed telemetry backends (REQ-020, REQ-021, REQ-024)
+      - Virtual network, AKS, Rancher VM and managed telemetry backends (REQ-020, REQ-021, REQ-024)
+      - Foundry resource and Claude deployments, keyless, Azure-hosted, US data zone (REQ-107, REQ-108)
       - Budget and alerts (REQ-130)
       - Rebuild, teardown and scheduled teardown (REQ-025, REQ-026, REQ-131)
-      - Read-only CI plan role through OIDC (REQ-152)
+      - Read-only CI plan identity through GitHub OIDC (REQ-152)
     depends_on: []
     dependents: []
     external_dependencies:
-      - name: Terraform AWS provider
+      - name: Terraform azurerm and azapi providers
         kind: other
-        purpose: declares the lab resources
-      - name: AWS Budgets
+        purpose: declare the lab resources; azapi for the Foundry resource, its project and the Claude deployments
+      - name: Azure Cost Management budgets
         kind: third-party-api
         purpose: spend alerts
     entities:
@@ -113,14 +124,14 @@ components:
   - name: PlatformBundles
     summary: Fleet bundles that put the demo app, its flags, the OpenTelemetry Collector and the alert rules on the cluster.
     behaviour: >
-      Fleet bundles with kustomize overlays per cloud (cloud=aws for Phases 1 to 3). They deploy the OpenTelemetry Demo
+      Fleet bundles with kustomize overlays per cloud (cloud=azure for Phases 1 to 3). They deploy the OpenTelemetry Demo
       with its base flag settings in Git, the Collector labelled with cluster and cloud, and the Prometheus alert rules
-      that feed SNS. The demo bundles are the only paths the Remediator may change: image tags, flag overrides and
+      that Azure Monitor evaluates and routes to the alert action group. The demo bundles are the only paths the Remediator may change: image tags, flag overrides and
       resource limits.
     responsibilities:
       - Demo app and base flags in Git (REQ-022, REQ-023)
       - Collector configuration with cluster and cloud labels (REQ-024)
-      - Alert rules routed to SNS (REQ-030)
+      - Alert rules routed to the alert action group (REQ-030)
       - The allowed remediation surface (REQ-060)
     depends_on: []
     dependents: []
@@ -136,10 +147,11 @@ components:
         identifier: ruleName
         attributes: [expression, severity, service]
   - name: EventIntake
-    summary: Authenticated, idempotent entry point for Prometheus alerts (via SNS) and GitHub merge and close webhooks.
+    summary: Authenticated, idempotent entry point for Prometheus alerts (via an Azure Monitor action group) and GitHub merge and close webhooks.
     behaviour: >
-      Accepts alerts only from the lab's SNS topic, whose publish permission is limited to the alert manager. Accepts
-      GitHub webhooks only after verifying their HMAC signature with the secret held in Secrets Manager, and rejects
+      Accepts alerts only from the lab's alert action group, authenticated with an Entra token from the action group's
+      identity, so no one else can post alerts. Accepts GitHub webhooks only after verifying their HMAC signature with
+      the secret held in Azure Key Vault, and rejects
       and logs anything that fails. It derives an idempotency key from each event, so a redelivery has the same effect
       as one delivery. For alerts, it creates or updates the incident through the ledger within 60 seconds, records
       below-threshold alerts without a session, and starts a session for new or reopened incidents. For a merge event,
@@ -163,16 +175,16 @@ components:
         style: async
     dependents: []
     external_dependencies:
-      - name: Amazon SNS
+      - name: Azure Monitor alert action group
         kind: queue
-        purpose: alert delivery from the Managed Prometheus alert manager
-      - name: Amazon SQS dead-letter queue
+        purpose: alert delivery from the managed Prometheus alert rules
+      - name: Azure Service Bus dead-letter queue
         kind: queue
         purpose: holds events that could not be processed
       - name: GitHub webhooks
         kind: third-party-api
         purpose: merge and close events for agent PRs
-      - name: AWS Secrets Manager
+      - name: Azure Key Vault
         kind: other
         purpose: webhook signing secret
     entities:
@@ -186,7 +198,7 @@ components:
   - name: IncidentLedger
     summary: Single owner of the incident record, its state machine, timestamps and the per-service remediation lock.
     behaviour: >
-      Holds incidents in a table with conditional writes, and is the only writer to them. It attaches a second alert for
+      Holds incidents in a store with conditional writes, and is the only writer to them. It attaches a second alert for
       a service with an open incident to that incident. It holds a per-service lock while an agent PR is open or a
       Verifier check is pending, so no second remediation can start. It records the decision, root cause, evidence
       links, confidence, injection flags, PR link, token use and cost estimate, and the timestamps for alert fired,
@@ -202,9 +214,9 @@ components:
       - component: AgentSession
         interaction: reads incidents and records each agent's result and timestamps
     external_dependencies:
-      - name: Amazon DynamoDB
+      - name: Azure Cosmos DB
         kind: database
-        purpose: incident table with conditional writes
+        purpose: incident store with conditional writes (ETag-checked)
     entities:
       - name: Incident
         identifier: incidentId
@@ -221,7 +233,8 @@ components:
     behaviour: >
       Starts within 2 minutes of an incident being created or reopened. Runs the fixed graph: Triage, then
       Investigator, then Remediator, then Reviewer (up to two send-backs), and the Verifier after merge. It reads each
-      role's model ID from configuration. It stops and escalates at 100,000 tokens or 40 steps. When a Gateway call
+      role's model ID from configuration and calls Claude on Microsoft Foundry with its managed identity, never a key.
+      It stops and escalates at 100,000 tokens or 40 steps. When a tool gateway call
       returns the kill-switch denial, it ends the session without opening a PR. It persists every role's result to the
       ledger, passes each tool call to the replay recorder, traces every model and tool call with the incident ID, and
       asks the notifier to post the outcome.
@@ -229,6 +242,7 @@ components:
       - Graph orchestration and role hand-offs (REQ-034, REQ-040, REQ-071)
       - Token and step caps (REQ-101)
       - Model IDs from configuration (REQ-106)
+      - Keyless model access to the Azure-hosted, US data-zone deployments (REQ-107, REQ-108)
       - Kill-switch handling inside sessions (REQ-100)
       - Tracing (REQ-104)
     depends_on:
@@ -260,15 +274,15 @@ components:
       - component: EventIntake
         interaction: starts an incident session or a Verifier session
     external_dependencies:
-      - name: Amazon Bedrock AgentCore Runtime
+      - name: Microsoft Agent Framework
         kind: other
-        purpose: hosts the session
-      - name: AgentCore Observability
+        purpose: runs the agent graph and its tool calls (the hosting runtime is chosen in Units Generation)
+      - name: Application Insights (OpenTelemetry)
         kind: other
         purpose: traces every model and tool call
-      - name: Amazon Bedrock (Claude models)
+      - name: Claude on Microsoft Foundry
         kind: third-party-api
-        purpose: model inference for each role
+        purpose: model inference for each role, Entra ID only
     entities:
       - name: Session
         identifier: sessionId
@@ -381,17 +395,18 @@ components:
     external_dependencies: []
     entities: []
   - name: ToolGovernance
-    summary: The Gateway tool catalogue and Cedar policies that decide every agent tool call, including the kill switch.
+    summary: The tool gateway's catalogue and policies that decide every agent tool call, including the kill switch.
     behaviour: >
-      Declares the gateway targets: Rancher read-only Kubernetes tools, Prometheus queries, CloudWatch Logs, Git
-      history, the GitHub App branch, PR and comment tools, and the incident table. Read tools are allowed by default.
+      Declares the tool gateway's targets: Rancher read-only Kubernetes tools, managed Prometheus queries, Log Analytics
+      queries, Git history, and the GitHub App branch, PR and comment tools. The gateway runs outside the agent process,
+      and the product is chosen by a spike before Phase 2 (Azure API Management first). Read tools are allowed by default.
       The only GitHub writes allowed are creating a branch, a PR and a comment, limited to the demo's Fleet bundle
       paths. Merge, approve, ruleset and settings calls are denied. No shell tool, no Kubernetes write and no cloud
       write is in the catalogue. The kill switch is a deny-all policy that the human engages with one documented
-      action, and it takes effect within 60 seconds. Every denial is logged. Credentials stay in AgentCore Identity or
-      Secrets Manager.
+      action, and it takes effect within 60 seconds. Every denial is logged. Credentials stay in Azure Key Vault, read
+      through managed identities.
     responsibilities:
-      - Tool catalogue and allow and deny policies (REQ-050, REQ-061, REQ-065, REQ-102)
+      - Tool catalogue and allow and deny policies, enforced outside the agent process (REQ-050, REQ-061, REQ-065, REQ-102, REQ-109)
       - Kill switch (REQ-100)
       - Credential custody (REQ-103)
       - Denial log used for the zero-violation and zero-write checks (REQ-110, REQ-111)
@@ -408,10 +423,10 @@ components:
       - component: VerifierAgent
         interaction: Fleet status through Rancher, metrics, and the revert PR through the governed GitHub tool
     external_dependencies:
-      - name: AgentCore Gateway and Policy (Cedar)
+      - name: Tool gateway (product chosen by the REQ-109 spike; Azure API Management first)
         kind: other
         purpose: enforces tool access outside the model
-      - name: AgentCore Identity
+      - name: Azure Key Vault
         kind: other
         purpose: holds the Rancher token and GitHub App credential
       - name: Rancher MCP or generic Kubernetes MCP via the Rancher proxy
@@ -450,7 +465,7 @@ components:
   - name: Notifier
     summary: Posts incident summaries, escalations and dead-letter alerts to Slack, retrying without blocking the incident flow.
     behaviour: >
-      Posts to Slack through an incoming webhook whose URL is held in Secrets Manager. From Phase 1 it posts only
+      Posts to Slack through an incoming webhook whose URL is held in Azure Key Vault. From Phase 1 it posts only
       fixed-template dead-letter alerts, which carry no free text. From Phase 2 every message passes through the output
       sanitizer first. It retries with capped backoff, records failures, and never blocks the caller.
     responsibilities:
@@ -469,7 +484,7 @@ components:
       - name: Slack incoming webhook
         kind: third-party-api
         purpose: human channel
-      - name: AWS Secrets Manager
+      - name: Azure Key Vault
         kind: other
         purpose: webhook URL
     entities: []
@@ -488,7 +503,7 @@ components:
       - component: AgentSession
         interaction: hands over each tool call for recording
     external_dependencies:
-      - name: Amazon S3
+      - name: Azure Blob Storage
         kind: object-store
         purpose: recording storage
     entities:
@@ -539,9 +554,9 @@ flowchart LR
 |---|---|---|---|---|
 | CodingAgentGuard | Pre-execution guard for the coding agent's shell, file-edit and MCP tool calls, driven by one policy file. | none | GuardrailCiGate | GuardPolicy, GuardAuditRecord |
 | GuardrailCiGate | Required CI checks that protect the guardrails and enforce the quality and evidence bars, run from main's copy. | CodingAgentGuard | none | none |
-| LabInfrastructure | Terraform and scripts that build, tear down and budget the AWS lab. | none | none | LabResourceTag |
+| LabInfrastructure | Terraform and scripts that build, tear down and budget the Azure lab. | none | none | LabResourceTag |
 | PlatformBundles | Fleet bundles that put the demo app, its flags, the OpenTelemetry Collector and the alert rules on the cluster. | none | none | FlagSetting, AlertRule |
-| EventIntake | Authenticated, idempotent entry point for Prometheus alerts (via SNS) and GitHub merge and close webhooks. | IncidentLedger, AgentSession, Notifier | none | InboundEvent |
+| EventIntake | Authenticated, idempotent entry point for Prometheus alerts (via an Azure Monitor action group) and GitHub merge and close webhooks. | IncidentLedger, AgentSession, Notifier | none | InboundEvent |
 | IncidentLedger | Single owner of the incident record, its state machine, timestamps and the per-service remediation lock. | none | EventIntake, AgentSession | Incident, ServiceLock |
 | AgentSession | Runs the fixed agent graph for one incident, enforcing budgets, the kill switch and model configuration. | IncidentLedger, TriageAgent, InvestigatorAgent, RemediatorAgent, ReviewerAgent, VerifierAgent, ReplayRecorder, Notifier | EventIntake | Session |
 | TriageAgent | Decides whether an incident needs action, needs no action, or duplicates an open one. | ToolGovernance | AgentSession | none |
@@ -549,7 +564,7 @@ flowchart LR
 | RemediatorAgent | Writes the smallest fix as one branch and PR inside the demo's Fleet bundles. | ToolGovernance, OutputSanitizer | AgentSession | none |
 | ReviewerAgent | Independent check of each agent PR on a different model, with no approve or merge rights. | ToolGovernance, OutputSanitizer | AgentSession | none |
 | VerifierAgent | Confirms recovery after a merge, or opens exactly one revert PR and escalates. | ToolGovernance, OutputSanitizer | AgentSession | none |
-| ToolGovernance | The Gateway tool catalogue and Cedar policies that decide every agent tool call, including the kill switch. | none | TriageAgent, InvestigatorAgent, RemediatorAgent, ReviewerAgent, VerifierAgent | ToolPolicy, KillSwitchState |
+| ToolGovernance | The tool gateway's catalogue and policies that decide every agent tool call, including the kill switch. | none | TriageAgent, InvestigatorAgent, RemediatorAgent, ReviewerAgent, VerifierAgent | ToolPolicy, KillSwitchState |
 | OutputSanitizer | Fail-closed secret scanning and redaction for every outbound text path. | none | RemediatorAgent, ReviewerAgent, VerifierAgent, Notifier, ReplayRecorder | none |
 | Notifier | Posts incident summaries, escalations and dead-letter alerts to Slack, retrying without blocking the incident flow. | OutputSanitizer | EventIntake, AgentSession | none |
 | ReplayRecorder | Stores redacted tool-call inputs and outputs from live runs, so runs can be replayed. | OutputSanitizer | AgentSession | ToolCallRecording |
@@ -558,7 +573,7 @@ flowchart LR
 
 | Entity | Owning Component | Identifier | Attributes | References |
 |---|---|---|---|---|
-| GuardPolicy | CodingAgentGuard | policyVersion | protectedPaths, mcpAllowlist, blockedVerbFamilies, readOnlyRoleArnRef | none |
+| GuardPolicy | CodingAgentGuard | policyVersion | protectedPaths, mcpAllowlist, blockedVerbFamilies, readOnlyIdentityRefs | none |
 | GuardAuditRecord | CodingAgentGuard | timestamp | toolType, rule, mcpServer, mcpTool | none |
 | LabResourceTag | LabInfrastructure | tagKey | project, phase, teardownPolicy | none |
 | FlagSetting | PlatformBundles | flagName | value, cluster | none |
@@ -576,27 +591,28 @@ flowchart LR
 | Component | Dependency | Kind | Purpose |
 |---|---|---|---|
 | CodingAgentGuard | Claude Code PreToolUse hooks | other | invokes the guard before each tool call |
-| CodingAgentGuard | AWS STS | third-party-api | reads the caller identity for the read-only check |
+| CodingAgentGuard | Azure CLI account context (Entra ID) | third-party-api | reads the signed-in identity for the read-only check |
+| CodingAgentGuard | AWS STS | third-party-api | reads the caller identity for the read-only check, once an AWS resource exists (Phase 5) |
 | GuardrailCiGate | GitHub Actions | other | runs the required checks |
 | GuardrailCiGate | GitHub REST API | third-party-api | reads PR labels, label actors and changed files |
-| GuardrailCiGate | AWS IAM policy simulator via GitHub OIDC | third-party-api | simulates the read-only role with a read-only CI role |
-| LabInfrastructure | Terraform AWS provider | other | declares the lab resources |
-| LabInfrastructure | AWS Budgets | third-party-api | spend alerts |
+| GuardrailCiGate | Azure Resource Manager via GitHub OIDC (Entra federated credential) | third-party-api | reads the read-only role's definition and assignments with a read-only CI identity |
+| LabInfrastructure | Terraform azurerm and azapi providers | other | declare the lab resources; azapi for the Foundry resource, its project and the Claude deployments |
+| LabInfrastructure | Azure Cost Management budgets | third-party-api | spend alerts |
 | PlatformBundles | Rancher Fleet | other | syncs bundles from main to the cluster |
-| EventIntake | Amazon SNS | queue | alert delivery from the Managed Prometheus alert manager |
-| EventIntake | Amazon SQS dead-letter queue | queue | holds events that could not be processed |
+| EventIntake | Azure Monitor alert action group | queue | alert delivery from the managed Prometheus alert rules |
+| EventIntake | Azure Service Bus dead-letter queue | queue | holds events that could not be processed |
 | EventIntake | GitHub webhooks | third-party-api | merge and close events for agent PRs |
-| EventIntake | AWS Secrets Manager | other | webhook signing secret |
-| IncidentLedger | Amazon DynamoDB | database | incident table with conditional writes |
-| AgentSession | Amazon Bedrock AgentCore Runtime | other | hosts the session |
-| AgentSession | AgentCore Observability | other | traces every model and tool call |
-| AgentSession | Amazon Bedrock (Claude models) | third-party-api | model inference for each role |
-| ToolGovernance | AgentCore Gateway and Policy (Cedar) | other | enforces tool access outside the model |
-| ToolGovernance | AgentCore Identity | other | holds the Rancher token and GitHub App credential |
+| EventIntake | Azure Key Vault | other | webhook signing secret |
+| IncidentLedger | Azure Cosmos DB | database | incident store with conditional writes (ETag-checked) |
+| AgentSession | Microsoft Agent Framework | other | runs the agent graph and its tool calls (the hosting runtime is chosen in Units Generation) |
+| AgentSession | Application Insights (OpenTelemetry) | other | traces every model and tool call |
+| AgentSession | Claude on Microsoft Foundry | third-party-api | model inference for each role, Entra ID only |
+| ToolGovernance | Tool gateway (product chosen by the REQ-109 spike; Azure API Management first) | other | enforces tool access outside the model |
+| ToolGovernance | Azure Key Vault | other | holds the Rancher token and GitHub App credential |
 | ToolGovernance | Rancher MCP or generic Kubernetes MCP via the Rancher proxy | third-party-api | read-only Kubernetes tools |
 | Notifier | Slack incoming webhook | third-party-api | human channel |
-| Notifier | AWS Secrets Manager | other | webhook URL |
-| ReplayRecorder | Amazon S3 | object-store | recording storage |
+| Notifier | Azure Key Vault | other | webhook URL |
+| ReplayRecorder | Azure Blob Storage | object-store | recording storage |
 
 ## Rationale
 
