@@ -1,0 +1,8 @@
+{
+  "llm": [
+    {"kind": "Pod", "namespace": "otel-demo", "name": "checkout-6c86c56bd4-z2bvb", "phase": "Running", "restarts": 0},
+    {"kind": "Pod", "namespace": "otel-demo", "name": "flagd-6c9f848b4f-dh7vc", "phase": "Running", "restarts": 0},
+    {"kind": "Pod", "namespace": "otel-demo", "name": "payment-58dfcfcd67-gd9cq", "phase": "Running", "restarts": 0}
+  ],
+  "source": "stub-k8s-read: pod names, phases and restart counts copied from tests/u1/fixtures/gateway/list-pods-otel-demo.json"
+}
