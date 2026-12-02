@@ -49,3 +49,25 @@ B. Keep Let's Encrypt: the Rancher host saves its certificate to the permanent l
 X. Other (please specify)
 
 [Answer]: A
+
+## Revision of 2026-12-02: redone for Azure (repository ADR-0013)
+
+The design is redone for Azure. Q1 to Q4 were answered for AWS: Q1 (a domain you own) and Q3 (a managed Grafana) carry over; Q2 and Q4 are replaced by Q5 and Q6 below.
+
+## Q5. [Operations] Rancher needs a DNS name for its TLS certificate. Your domain is registered and hosted in Route 53 on AWS. Where should Rancher's name live?
+
+A. Keep the domain in Route 53 and delegate one subdomain (for example `lab.<your domain>`) to an Azure DNS zone in the permanent layer; certificates and records then stay inside Azure, and AWS keeps only the registration (recommended)
+B. Host the whole domain's DNS in Azure DNS; the registration stays with Route 53
+C. No domain: Rancher keeps a self-signed certificate
+X. Other (please specify)
+
+[Answer]: A
+
+## Q6. [Security] Which sign-in should Rancher and Azure Managed Grafana use for single sign-on with MFA (REQ-021)?
+
+A. Microsoft Entra ID, your Azure tenant, with MFA; Azure Managed Grafana uses it natively and Rancher supports it as an auth provider (recommended)
+B. Keep IAM Identity Center on AWS through SAML or OIDC
+C. Rancher local accounts only (breaks REQ-021)
+X. Other (please specify)
+
+[Answer]: A

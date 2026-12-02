@@ -25,7 +25,7 @@ The 2-minute session target is shared out so that each step has room for its ret
 
 | Step | Budget | Basis |
 |---|---|---|
-| Alertmanager to the lab topic to the intake | up to 30 s | alert manager group wait and delivery; set in Infrastructure Design |
+| Alert rule evaluation to the action group to the intake webhook and the Service Bus queue | up to 30 s | rule evaluation interval and action group delivery; set in Infrastructure Design |
 | Intake processing with up to 3 ledger attempts | up to 10 s | REQ-120.3 and jittered backoff (C1, C3) |
 | Session request to session start | up to 60 s | first attempt, runtime cold start included; a retried start is a reported miss (REQ-120.2) |
 | Margin | 20 s | |
@@ -36,7 +36,7 @@ The 2-minute session target is shared out so that each step has room for its ret
 - 200 alerts in one minute is about 3.3 alerts a second.
 - At the expected mean of 200 ms per alert (REQ-120.3), one intake execution handles 5 alerts a second. The cap of 10 concurrent executions (REQ-130.3) gives about 50 a second, roughly 15 times the burst.
 - At the 2-second ceiling, the same cap still handles 5 alerts a second, above the burst.
-- If the cap were ever reached, Lambda's own retry queue would hold the throttled deliveries. Its backoff is not tuned to the 60-second deadline, so the burst test passes only if it records no throttled invocation.
+- If the cap were ever reached, the extra deliveries would wait in the Service Bus queue and none would be lost, but they could miss the 60-second deadline, so the burst test passes only if no delivery waits longer than the deadline allows.
 
 ## Not targets in u1
 

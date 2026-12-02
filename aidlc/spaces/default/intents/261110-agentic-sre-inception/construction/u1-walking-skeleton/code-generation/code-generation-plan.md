@@ -2,27 +2,56 @@
 
 ## Summary
 
-- Builds: the walking skeleton. CI checks, the lab's Terraform, the demo and telemetry bundles, the alert intake, ledger, notifier and session starter, the one-read agent session, and the Rancher setup and skeleton verification scripts.
-- Touches: `.github/workflows/`, `tools/ci/`, `pyproject.toml`, `uv.lock`, `Makefile`, `agents/`, `tests/u1/`, `infra/aws/`, `platform/`, `tools/lab/`, `tools/build/`, `tools/skeleton/`, `docs/runbooks/`, `docs/adr/`, `.gitignore`.
-- Tests: about 70 pytest tests (unit, plus integration against moto fakes) across 11 components, then Terraform `fmt` and `validate`, Fleet bundle rendering, and a 200-alert burst test with recorded fixtures.
+- Builds: the walking skeleton on Azure (repository ADR-0013).
+  - **PR 0:** the tool gateway spike and its ADR.
+  - **PR 1:** the Azure CI and Python stack.
+  - **PR 2:** the lab's Terraform (virtual network, AKS, Rancher on an Azure VM with Entra sign-in).
+  - **PR 3:** the demo, telemetry and alert bundles.
+  - **PR 4:** the alert intake, ledger, notifier, session starter and recovery sweep as Azure Functions on Cosmos DB and Service Bus.
+  - **PR 5:** the keyless Claude session as a Foundry hosted agent with one Rancher read through the gateway.
+  - **PR 6:** the retirement of the AWS code.
+- Touches: `.github/workflows/`, `pyproject.toml`, `uv.lock`, `.python-version`, `Makefile`, `agents/`, `tests/u1/`, `infra/azure/` (new), `infra/aws/` (retired, except a small DNS root), `platform/`, `tools/lab/`, `tools/build/`, `tools/skeleton/`, `tools/spikes/gateway/` (new), `docs/adr/`, `docs/runbooks/`.
+- Tests: about 85 pytest tests (unit, plus integration against in-memory fakes of Cosmos DB, Service Bus and Key Vault, and recorded fixtures of Azure Monitor notifications, Foundry responses and gateway responses) across 12 components, then Terraform `fmt` and `validate`, Fleet bundle rendering, and a 200-alert burst test with recorded notifications.
 
 ## Inputs
 
-This plan builds what these files designed for u1:
-- `construction/u1-walking-skeleton/functional-design/`: `functional-spec.md`, `rules.md` and `entities.md`;
-- `construction/u1-walking-skeleton/nfr-requirements/` and `nfr-design/`, including `performance-design.md` and `security-design.md`;
+This plan builds what these files designed for u1, all revised for Azure on 2026-12-01 and 2026-12-02:
+- `construction/u1-walking-skeleton/functional-design/`: `functional-spec.md`, `rules.md` and `entities.md` (BR1 to BR10);
+- `construction/u1-walking-skeleton/nfr-requirements/` and `nfr-design/`: LC1 to LC21, and SD, RD, PD, SC and OD;
 - `construction/u1-walking-skeleton/infrastructure-design/`: `infrastructure-specification.md`, `monitoring-design.md` and `cicd-pipeline.md`;
-- `inception/units-generation/unit-of-work.md`;
-- `inception/contract-design/contract-summary.md`;
+- `inception/units-generation/unit-of-work.md`, `inception/delivery-planning/bolt-plan.md` (B1, the gateway spike first);
+- `inception/contract-design/contract-summary.md` (C1 to C11, C9's go/no-go);
 - `inception/requirements-analysis/requirements.md`.
 
 ## How it is delivered
 
-- **Five PRs, in this order,** each on its own branch from an up-to-date `main` (team practice): PR 0 is the CI checks, then the Bolt plan's four.
-- **The build stops at each PR boundary.** I show you what the PR holds, and I commit, push and open it only when you say so. The next PR starts after you merge the last one, and apply it where it needs applying.
-- **I apply nothing.** You run every `terraform apply`, `make package` for deployment, and the Rancher configuration script, from your admin terminal.
-- **PR 4 waits for ADR-0002** (the Phase 0 spike, dependency D4), which decides how `k8s_read` is served.
-- **Files that were already here.** One is changed: `.gitignore` gains `.terraform/`, `*.tfplan`, `build/` and `.coverage`. All others are left as they are.
+- **Seven PRs, in this order,** each on its own branch from an up-to-date `main` (team practice).
+- **The build stops at each PR boundary.** I show you what the PR holds, and I commit, push and open it only when you say so. The next PR starts after you merge.
+- **I apply nothing.** You run every `terraform apply`, the hosted-agent deploy script, the Function app deploys and the Rancher configuration script, from your own terminal with your owner login.
+- **PR 0 is a gate.** If no gateway candidate passes contract C9's go/no-go criteria, I stop and we follow C9's fallback before PR 2.
+- **The skeleton's verification command** (end of PR 5) is approved by you before it runs; it is the walking skeleton's real end-to-end check.
+- **Phase 5's EKS cluster** is not built here. `infra/aws/` keeps only a small root module for the Route 53 NS record that delegates `lab.<your domain>` to Azure DNS; EKS's Terraform is added in Phase 5.
+- **Files that were already here.** `.gitignore` gains `.azure/` and `*.tfplan` if missing. All other pre-existing files are left as they are.
+
+## What happens to the AWS build already on `main`
+
+| Area | Decision | Why |
+|---|---|---|
+| `agents/contracts/` | Kept; `alert.py` gains normalization from the Azure Monitor common alert schema and the fingerprint derivation (BR2.1); `session.py` gains `service` on SessionStartRequest and `model_unavailable` | Contracts are cloud-neutral (contract design Q1) |
+| `agents/ledger/` | Ported: the state machine and rules are kept; storage moves from DynamoDB transactions to Cosmos DB transactional batches with ETags, partition `service`, item TTL | BR2, BR3; SC-2 |
+| `agents/intake/` | Ported: the handler splits into the webhook (Entra token check, enqueue) and the Service Bus consumer | BR1.1; contract C1; SD-2 |
+| `agents/notifier/` | Ported: Key Vault for the URL; triggered by the operations action group | BR6; SD-2 |
+| `agents/starter/` | Ported: Service Bus trigger invoking the hosted agent | PD-1; infrastructure design's separate starter app |
+| `agents/session/`, `agents/investigator/` | Ported: Strands becomes Microsoft Agent Framework; Bedrock becomes `AnthropicFoundry` with the managed identity; the AgentCore Gateway client becomes an MCP client of the tool gateway | BR5, BR9, BR10 |
+| `agents/aws.py`, `agents/telemetry.py` | `aws.py` retired; `telemetry.py` ported to the Azure Monitor OpenTelemetry distro | OD-2, OD-3 |
+| New: `agents/sweep/` | The recovery sweep (LC20) | BR2.5 |
+| `infra/aws/bootstrap`, `permanent`, `lab`, `dashboards` | Retired in PR 6; replaced by `infra/azure/` | ADR-0013; AWS was torn down |
+| New: `infra/aws/dns/` | One Route 53 NS record for `lab.<your domain>` | Q5 of infrastructure design |
+| `platform/overlays/aws`, `otel-collector/values-aws.yaml` | Replaced by `overlays/azure` and `values-azure.yaml` | REQ-022, REQ-024 |
+| `tools/lab/configure_rancher.py`, `replay_dead_letters.py`, `rancher_host/` | Ported: Entra sign-in, Key Vault, Service Bus dead-letter sub-queues | REQ-021; BR6.6 |
+| `tools/build/package.py` | Ported: a Function app zip per app, and the hosted agent's container image pinned by digest | SD-9 |
+| `tools/skeleton/verify.py` | Ported: Azure end to end, plus the denial checks and the direct-call-denied check | BR7, BR9.2, S16 |
+| `tests/u1/` | Kept where the logic is kept; moto and AWS fixtures replaced by in-memory fakes and recorded Azure fixtures | Team practice: no real cloud writes |
 
 ## Testing Contract
 
@@ -93,217 +122,100 @@ This plan builds what these files designed for u1:
 
 The layers map onto u1 as follows. There is no frontend layer: the skeleton has no user interface.
 - **Data model:** the contract models.
-- **Data access:** the ledger.
-- **Business logic:** the intake, notifier, starter and session.
-- **Endpoint:** the Lambda and runtime entry points.
+- **Data access:** the ledger on Cosmos DB.
+- **Business logic:** the intake, notifier, starter, sweep and session.
+- **Endpoint:** the Function triggers and the hosted agent's entry point.
 
 ## Steps
 
-### PR 0: `chore/ci-quality-checks`
+### PR 0: `chore/REQ-109-gateway-spike`
 
-A guardrail change: it touches `.github/` and `tools/ci/`. Requirements: REQ-150, REQ-151, REQ-112, REQ-152.
+Story US3.11. Requirements: REQ-109, REQ-100, REQ-050, REQ-102. A spike: throwaway resources you create and delete by hand, scripts kept for repetition, as with Phase 0's spikes.
 
-- [x] **Step 1. Project structure and production configuration skeleton.**
-  - Add `pyproject.toml`, with Python `>=3.12` and `uv`. It configures Ruff, mypy strict with the Pydantic plugin, and pytest with pytest-cov.
-  - Add `uv.lock`, `.python-version` (3.13) and the `agents/` package skeleton.
-  - Add a `Makefile` with the targets `lint`, `typecheck`, `test-u1`, `coverage` and `package`.
-  - Add the `.gitignore` entries named above.
-- [x] **Step 2. Verify the test runner and record the exact unit-scoped command.** One smoke test imports the package. Run `uv run pytest tests/u1 -q` and record the command in `unit-test-instructions.md`.
-- [x] **Step 3. CI helper scripts.**
-  - `tools/ci/check_pins.sh`, bash 3.2-compatible, finds `latest` tags and version ranges in workflow, manifest and MCP files (REQ-112).
-  - `tools/ci/check_req_citations.py` lists the REQ IDs of a unit that no test cites (REQ-151, the interim check until u2).
-- [x] **Step 4. Write and run the helper scripts' tests.**
-  - pytest for `check_req_citations.py`, 6 tests.
-  - An assertion script for `check_pins.sh`, run by CI the way `test-guard.sh` is, with 6 cases.
-  - ShellCheck on the shell script.
-- [x] **Step 5. Workflows.**
-  - `.github/workflows/python-quality.yml`, `terraform.yml` and `platform-render.yml`, with actions pinned by commit SHA and the least `permissions` each job needs.
-  - `terraform.yml` assumes the plan role through OIDC only for pull requests from this repository, and plans only `permanent` and `lab`.
-- [x] **Step 6. PR boundary.** I show you PR 0 and open it when you say so. After you merge it, you add the three checks to the `main` ruleset.
+- [x] **Step 1. Spike scripts** in `tools/spikes/gateway/`: create an API Management Consumption gateway with one MCP target in front of a stub `k8s_read` server, one denied tool, a deny-all kill-switch policy, and a Foundry hosted agent calling through it; plus a teardown script. Each write is a command you run.
+- [x] **Step 2. Probe script** (`probe.py`): checks the four go/no-go criteria of contract C9 and prints pass or fail with timings (kill switch measured to 60 seconds).
+- [x] **Step 3. Tests** for the probe's checks against recorded responses, 6 tests.
+- [x] **Step 4. ADR-0014** in `docs/adr/` recording the result and the chosen product, or the fallback taken (Container Apps, then the next gateway product).
+- [x] **Step 5. PR boundary.** You run the spike; I record the evidence in `docs/evidence/gateway-spike/` and open the PR when you say so. If it fails, I stop here.
 
-### PR 1: `feat/REQ-020-lab-vpc-eks-rancher`
+### PR 1: `chore/REQ-152-azure-ci-and-stack`
 
-Stories US2.1 and US2.2. Requirements: REQ-020, REQ-021, REQ-022, REQ-152, REQ-130.
+A guardrail change: it touches `.github/`. Requirements: REQ-150, REQ-151, REQ-112, REQ-152.
 
-- [x] **Step 7. `infra/aws/bootstrap/`.**
-  - The state bucket: versioned, SSE-S3, public access blocked, TLS-only.
-  - Its policy denies object reads to the coding agent's read-only role (REQ-013.1).
-  - The README has the state-migration steps.
-- [x] **Step 8. `infra/aws/permanent/` base.**
-  - The AWS provider pinned to an exact version, with the lock file committed. Default tags `project`, `layer` and `teardown-policy`. The S3 backend.
-  - Data sources for the three SSM parameters and the Route 53 zone.
-  - The ACM certificate for `rancher.<domain>` with DNS validation.
-  - The Cognito user pool with MFA required, your user, and the Rancher app client.
-  - The Managed Grafana workspace, and your admin assignment.
-  - The GitHub OIDC provider and the read-only CI plan role.
-  - CloudWatch Transaction Search.
-- [x] **Step 9. `infra/aws/lab/`.**
-  - The VPC, two public subnets, the internet gateway and the security groups (SD-7).
-  - EKS on the newest standard-support version: managed nodes (two t4g.large, IMDSv2 hop limit 1), its add-ons, and the private API with public access limited to the allow-list.
-  - The Rancher host: t3.large with an encrypted volume. Its user data installs K3s and Rancher at pinned versions and writes its generated admin password to a secret, never to Terraform. Session Manager only.
-  - The public and internal load balancers, with the ACM certificate and the health check chosen against the pinned Rancher version.
-  - The public record, the private zone, and the outputs.
-- [x] **Step 10. Rancher configuration, implemented as `tools/lab/configure_rancher.py`** (typed, idempotent, run by you). It:
-  - waits for Rancher and signs in with the admin secret;
-  - sets the server URL and configures Cognito sign-in;
-  - creates the `agent-readonly` role, the `sre-agent` user and its token (30-day expiry), and writes the token to its store;
-  - registers EKS;
-  - points Fleet at `platform/` on `main` with the deploy key.
-- [x] **Step 11. Write and run the configuration script's tests.** pytest against a mocked Rancher API, 8 tests:
-  - idempotent re-run;
-  - token written to the store and never printed;
-  - role holds only read verbs and no Secrets (REQ-050.1);
-  - Fleet target is `cloud=aws`;
-  - and the failure paths.
-- [x] **Step 12. Infrastructure checks.** `terraform fmt -check` and `terraform validate` on `bootstrap`, `permanent` and `lab`. `terraform plan` runs in CI once the bucket exists.
-- [x] **Step 13. Documentation.**
-  - `docs/runbooks/phase-1-skeleton.md`: prerequisites, apply order, the configuration script, teardown by hand, and the dead-letter check after each demo.
-  - `docs/adr/0005-lab-cost-envelope-and-access.md`: the US$75 target, the two load balancers, Cognito and Managed Grafana.
-- [x] **Step 14. PR boundary.** I open PR 1 when you say so. You:
-  - apply `bootstrap` and move its state;
-  - apply `permanent`, then `lab`;
-  - run the configuration script;
-  - check that a login without MFA fails (AC2.2.1).
+- [ ] **Step 6. Project structure and production configuration skeleton.** `pyproject.toml`: drop `boto3`, `moto`, `strands-agents` and the AWS Lambda tooling; add `azure-identity`, `azure-cosmos`, `azure-servicebus`, `azure-keyvault-secrets`, `azure-functions`, `azure-monitor-opentelemetry`, `anthropic` and `agent-framework-anthropic` (prerelease, exact pin). `.python-version` becomes 3.12. Regenerate `uv.lock`.
+- [ ] **Step 7. Verify the test runner and record the exact unit-scoped command.** Run `uv run pytest tests/u1 -q`; record it in `unit-test-instructions.md`.
+- [ ] **Step 8. Workflows.** `terraform.yml` plans `infra/azure/permanent` and `lab` in the `terraform-plan` environment (you approve each run), keeps the plan as a 1-day artifact, uses placeholder values for the private Marketplace fields, and runs fmt and validate in a separate job without Azure access (`cicd-pipeline.md`). Actions pinned by SHA.
+- [ ] **Step 9. PR boundary.**
 
-### PR 2: `feat/REQ-023-demo-telemetry-alerts`
+### PR 2: `feat/REQ-020-lab-vnet-aks-rancher`
 
-Story US2.3. Requirements: REQ-022, REQ-023, REQ-024, REQ-030, REQ-130.
+Stories US2.1, US2.2. Requirements: REQ-020, REQ-021, REQ-022, REQ-130, REQ-152.
 
-- [x] **Step 15. Fleet bundles under `platform/`.**
-  - The OpenTelemetry Demo chart, pinned by version, with images by digest, base flags in Git, and the load generator at its lowest setting.
-  - The contrib Collector chart, pinned, configured with:
-    - the metric allow-list, 10% trace sampling and warning-level logs;
-    - the `cluster` and `cloud=aws` labels;
-    - EKS Pod Identity for writing.
-  - The `cloud=aws` overlay and the `fleet.yaml` files.
-- [x] **Step 16. Terraform.**
-  - In `permanent`: the Prometheus workspace; the lab topic (LC1) with its policy; the alert manager routing by `service` and `alertname` (10 s group wait, 15 s group interval, 1 h repeat); and the rule groups for the demo fault, carrying the five required labels (BR8.7).
-  - In `lab`: the Collector's Pod Identity role.
-  - In `infra/aws/dashboards`: the dashboard, read from `platform/dashboards/skeleton.json`.
-- [x] **Step 17. Rendering and rule checks.**
-  - `kustomize build` of the overlay and `helm template` of both charts.
-  - The rule files checked with `promtool check rules`.
-  - The pin check, and `terraform fmt` and `validate`.
-- [x] **Step 18. PR boundary.** I open PR 2 when you say so. You apply `permanent`, `lab` and `dashboards`; Fleet deploys the bundles. You check that the flags match Git (AC2.3.1) and that labelled series appear (AC2.3.2).
+- [ ] **Step 10. `infra/azure/bootstrap/`** (state storage, a one-time script you run) and **`infra/azure/permanent/`** base: providers `azurerm`, `azapi` and `azuread` pinned exactly; tags; the Azure DNS child zone; Key Vaults (`kv-sre-...`, `kv-sre-rancher`); App Configuration for the private values; the Entra app registrations (secure webhooks, Rancher); the CI plan identity and its federated credential; the Azure budget (REQ-130).
+- [ ] **Step 11. `infra/azure/lab/`:** the virtual network and NSGs, AKS free tier (two nodes, no public IPs, Entra-only access, authorized IP ranges), the Rancher VM with its cloud-init (K3s, Rancher and Fleet pinned; the certificate import-once flow), Azure Managed Grafana (lab layer).
+- [ ] **Step 12. `infra/aws/dns/`:** the Route 53 NS record delegating `lab.<your domain>`.
+- [ ] **Step 13. `tools/lab/configure_rancher.py` ported:** Entra ID as the auth provider (client secret read from Key Vault), the `agent-readonly` role and `sre-agent` user, AKS imported with `cloud=azure`.
+- [ ] **Step 14. Tests** for the configuration script, 8 tests; Terraform `fmt` and `validate`; `terraform plan` reviewed in the PR.
+- [ ] **Step 15. PR boundary.** You apply `permanent`, add the NS record, apply `lab`, and run the Rancher script.
 
-### PR 3: `feat/REQ-030-intake-ledger`
+### PR 3: `feat/REQ-023-demo-telemetry-alerts`
 
-Story US2.6. Requirements: REQ-030 to REQ-033, REQ-035, REQ-121, REQ-140, REQ-141.
+Story US2.3. Requirements: REQ-022, REQ-023, REQ-024, REQ-130.2.
 
-- [x] **Step 19. Data model: `agents/contracts/`.** Pydantic v2 models for:
-  - the alert notification (C1);
-  - the incident with `schema_version` 1 (C3, `entities.md`);
-  - the session start request (C4);
-  - the agent result envelope (C5);
-  - the notice (C7);
-  - the dead-letter item.
+- [ ] **Step 16. Fleet bundles:** `platform/overlays/azure`, `otel-collector/values-azure.yaml` (managed Prometheus, Log Analytics and Application Insights exporters, the metric allow-list), the demo unchanged; `overlays/aws` and `values-aws.yaml` removed.
+- [ ] **Step 17. Alert rules and dashboard in Terraform (`permanent`):** the Azure Monitor workspace, the Prometheus rule groups with the five labels, the alert action group (secure webhook), and the Managed Grafana dashboard JSON (`monitoring-design.md`).
+- [ ] **Step 18. Tests:** rule-group unit tests (promtool-style fixtures), bundle rendering in CI, 5 tests.
+- [ ] **Step 19. PR boundary.**
 
-  JSON Schema export.
-- [x] **Step 20. Write and run the data model's tests.** 7 tests:
-  - required fields and enums;
-  - unknown fields ignored;
-  - `schema_version`;
-  - label length cut (BR1.4);
-  - severity ranking (BR3.4);
-  - the state machine table (BR3.7).
-- [x] **Step 21. Data access: `agents/ledger/`.**
-  - One-table layout with incident, open-incident marker and inbound-event items, with time-to-live on events.
-  - `apply_alert` as one transaction, covering BR2.1 to BR2.5, BR3.1 to BR3.6, BR3.9 and BR3.10.
-  - `advance` against the state machine, with conditional writes and retries (BR3.8).
-  - The errors of contract C3.
-- [x] **Step 22. Write and run the ledger's tests.** Against moto DynamoDB, 10 tests:
-  - create, attach, duplicate;
-  - resolved found through the firing record, also on a terminal incident;
-  - unmatched resolved;
-  - stale release by a new alert and by a repeat;
-  - refused transition;
-  - write conflict retried;
-  - the 100-alert cap.
-- [x] **Step 23. Business logic: `agents/intake/`.**
-  - Topic check, validation and trimming (BR1.1 to BR1.7).
-  - Fixed processing order.
-  - The session decision and timestamps (BR4.1 to BR4.6), handing session starts to the session-start queue.
-  - Dead-letter writes (BR6.1, BR6.2).
-  - Logs and metrics with the allowed fields (OD-2, OD-3).
-- [x] **Step 24. Write and run the intake's tests.** Unit tests plus moto integration, 10 tests covering scenarios S1 to S9, S13 and S15. Plus a burst test of 200 recorded alerts in mixed shapes, which checks that every alert is recorded or dead-lettered.
-- [x] **Step 25. Business logic: `agents/notifier/`.**
-  - Reads the alarm message and builds the fixed template.
-  - Reads the secret at send time.
-  - 3 capped retries, and never raises (BR6.3 to BR6.5).
-- [x] **Step 26. Write and run the notifier's tests.** 6 tests:
-  - posts;
-  - retry then success;
-  - every attempt fails, which is logged, with no exception;
-  - the secret is missing;
-  - no free text in the message;
-  - the URL never appears in logs.
-- [x] **Step 27. `tools/lab/replay_dead_letters.py`.** Recognises the three dead-letter shapes and replays each by its own path (BR6.6).
-- [x] **Step 28. Write and run the replay tool's tests.** 5 tests: each shape, a dropped session start, and running twice.
-- [x] **Step 29. Endpoint and environment.**
-  - Lambda handlers for the intake and the notifier.
-  - `tools/build/package.py`, the reproducible arm64 build with its manifest.
-  - Terraform in `permanent`:
-    - the incident table (35-day recovery, deletion protection), the session-start queue, the dead-letter queue and the operations topic;
-    - both functions, with roles per SD-1, the asynchronous config and the on-failure destination;
-    - the lab topic subscription;
-    - log groups and alarms per `monitoring-design.md`;
-    - reserved concurrency left unset until your quota increase.
-- [x] **Step 30. Write and run the handlers' and packaging tests.** 6 tests:
-  - handler wiring with moto;
-  - the package manifest is identical across two builds.
+### PR 4: `feat/REQ-030-intake-ledger`
 
-  Plus `terraform fmt` and `validate`.
-- [x] **Step 31. PR boundary.** I open PR 3 when you say so. You run `make package` and apply `permanent`. You then check AC2.6.1 to AC2.6.5 with the demo fault.
+Story US2.6. Requirements: REQ-030 to REQ-035, REQ-140, REQ-141, REQ-120.
 
-### PR 4: `feat/REQ-034-session-rancher-read`
+- [ ] **Step 20. Data model - implement.** Contracts: the common-alert-schema normalization and fingerprint (BR2.1), `service` on SessionStartRequest, `model_unavailable`.
+- [ ] **Step 21. Data model - write and run its tests after implementation.** 8 tests.
+- [ ] **Step 22. Repository / data access - implement.** The ledger on Cosmos DB: one container, partition `service`, ETag-checked transactional batches, item TTL for InboundEvent (BR2, BR3, SC-2).
+- [ ] **Step 23. Repository / data access - write and run its tests after implementation.** Against an in-memory Cosmos fake that enforces partitions, ETags and batches; 10 tests.
+- [ ] **Step 24. Business logic - implement.** Intake consumer, notifier (Key Vault), starter (invoking the hosted agent through a port), recovery sweep (BR2.5).
+- [ ] **Step 25. Business logic - write and run its tests after implementation.** 18 tests, including the 200-alert burst with recorded notifications.
+- [ ] **Step 26. API / endpoint - implement.** Function apps: webhook (Entra token check per SD-2, enqueue, 503 on failure), pipeline (Service Bus consumer, sweep timer), starter, notifier; `host.json` caps per SC-1.
+- [ ] **Step 27. API / endpoint - write and run its tests after implementation.** 10 tests: missing, foreign and valid tokens; enqueue failure; redelivery.
+- [ ] **Step 28. Environment/build configuration.** Terraform for the Function apps, Service Bus (queues, lock, max delivery, dead-lettering), Cosmos DB (serverless, lock, continuous backup), identities and single-resource roles (SD-1); `tools/build/package.py` builds the Function zips; `tools/lab/replay_dead_letters.py` ported.
+- [ ] **Step 29. PR boundary.**
 
-Story US3.1. Requirements: REQ-034, REQ-050, REQ-102, REQ-104, REQ-106, REQ-121. Starts after ADR-0002.
+### PR 5: `feat/REQ-034-keyless-session-rancher-read`
 
-- [x] **Step 32. Business logic: `agents/starter/`.**
-  - Reads the session-start queue.
-  - Checks the incident first (BR4.4).
-  - Starts the runtime.
-  - Lets the queue retry, and the redrive dead-letter.
-- [x] **Step 33. Write and run the starter's tests.** 6 tests: start, duplicate ignored, terminal incident dropped, runtime refusal retried, redrive shape, replay.
-- [x] **Step 34. Business logic: `agents/session/` and `agents/investigator/`.**
-  - The entry point accepts the start and runs the read in the background (PD-2).
-  - A Strands agent with the Gateway MCP client and only `k8s_read`, a fixed instruction carrying no incident text, at most 3 steps, and the PD-5 timeouts.
-  - The model ID comes from configuration.
-  - `incident_id` goes on the spans.
-  - The ReadCheck is built from the tool response.
-  - The end write goes through the ledger (BR5.1 to BR5.10).
-- [x] **Step 35. Write and run the session's tests.** With a stub model and a stub tool, no real Bedrock call, 8 tests:
-  - `read_ok`, `read_failed`, `model_made_no_call`, `step_cap_reached`, `session_error`;
-  - a duplicate start;
-  - the instruction holds no incident text;
-  - the evidence comes from the tool, not the model.
-- [x] **Step 36. Endpoint and environment.** Terraform:
-  - in `permanent`: the agent runtime (as code if the pinned provider supports it, otherwise an arm64 image), its role, the Gateway with its inbound authorizer, and the starter with its queue mapping;
-  - in `lab`: the `k8s_read` target, LC19 and the token store, as ADR-0002 records.
-- [x] **Step 37. `tools/skeleton/verify.py`.** The skeleton verification, run by you. It:
-  - polls the incident table and the metrics, read-only;
-  - checks acceptance steps 3 to 6;
-  - runs the 16 access reviews and the Gateway refusal check with the agent's token (BR7.1 to BR7.4);
-  - prints a pass or fail per step.
-- [x] **Step 38. Write and run the verification script's tests.** 6 tests, against stubbed AWS and Kubernetes responses.
-- [x] **Step 39. Documentation and traceability.** The runbook's demo, verification and burst-test sections; `code-summary.md`; `traceability.json`; `source-manifest.json`.
-- [ ] **Step 40. PR boundary.** I open PR 4 when you say so. You apply, inject the fault and run `verify.py`. That is the skeleton checkpoint, where you sign off.
+Stories US3.1, US3.10. Requirements: REQ-034, REQ-050, REQ-102, REQ-104, REQ-106, REQ-107, REQ-108, REQ-121.
 
-## Story and requirement traceability
+- [ ] **Step 30. Business logic - implement.** The session on Microsoft Agent Framework: the fixed instruction, the one `k8s_read` tool through the gateway's MCP endpoint, `AnthropicFoundry` with the managed identity token (BR10.1, retries and `model_unavailable`), the 3-step cap, the end write (BR5).
+- [ ] **Step 31. Business logic - write and run its tests after implementation.** 14 tests against recorded Foundry and gateway responses.
+- [ ] **Step 32. API / endpoint - implement and test.** The hosted agent's entry point, background mode; 4 tests.
+- [ ] **Step 33. Environment/build configuration.** Terraform (`azapi`, API `2025-10-01-preview`) for the Foundry resource with key auth off, its project and the Haiku 5.5, Sonnet 5.5 and Opus 5.5 deployments (version 2, Data Zone Standard), `modelProviderData` from App Configuration through `tools/tf.sh`; the hosted agent's container image (`tools/build/package.py`, pinned by digest) and its deploy script; the tool gateway's Terraform from ADR-0014; `tools/skeleton/verify.py` ported with the denial checks and the direct-call-denied check (S16).
+- [ ] **Step 34. Tests for `verify.py`,** 6 tests.
+- [ ] **Step 35. Documentation and traceability.** `docs/runbooks/phase-1-skeleton.md` rewritten for Azure; REQ citations checked.
+- [ ] **Step 36. PR boundary.** You apply, deploy, and run the skeleton verification command below.
 
-| Story | Acceptance criteria | Steps |
-|---|---|---|
-| US2.1 Provision the lab from a reviewed plan | AC2.1.1, AC2.1.2 | 5, 7, 8, 9, 12, 14 |
-| US2.2 Reach the cluster through a hardened Rancher | AC2.2.1, AC2.2.2 | 9, 10, 11, 14, 15 |
-| US2.3 Run the demo and see its telemetry | AC2.3.1, AC2.3.2 | 15, 16, 17, 18 |
-| US2.6 Turn an alert into exactly one incident | AC2.6.1 to AC2.6.5 | 16, 19 to 31 |
-| US3.1 A session reads through Rancher | AC3.1.1 to AC3.1.3 | 32 to 40 |
-| Quality and evidence (REQ-150, REQ-151, REQ-112, REQ-152) | n/a | 1 to 6, and every test step |
+### PR 6: `chore/retire-aws-build`
 
-## Dependencies on you
+- [ ] **Step 37. Remove** `infra/aws/bootstrap`, `permanent`, `lab`, `dashboards`, `agents/aws.py`, and the AWS fixtures in `tests/u1/fixtures/{alertmanager,cloudwatch,lambda,sns,gateway}` that no test uses any more; keep `infra/aws/dns`. Update READMEs.
+- [ ] **Step 38. Run the whole suite and the coverage floor;** PR boundary.
 
-| Before | You need |
-|---|---|
-| Step 14 | the domain registered; the three SSM parameters; the deploy key in Secrets Manager |
-| The burst test against the real lab | the Lambda concurrency increase |
-| Step 32 | ADR-0002, from the Phase 0 spike |
+## Skeleton verification command (for your approval)
+
+`uv run python tools/skeleton/verify.py --cloud azure`, run by you from your own terminal after PR 5 is applied. It:
+1. sets a demo flag out of band and waits for the alert;
+2. checks the incident record and its timestamps (REQ-120.1, REQ-120.2);
+3. checks the session trace: one keyless Claude call and one `k8s_read` call under the incident ID (REQ-104.1, REQ-107);
+4. runs the 16 access reviews, the unlisted-tool refusal and the direct-call-denied check (BR7, BR9.2);
+5. prints pass or fail per step.
+
+## Source manifest
+
+Created: `tools/spikes/gateway/*`, `docs/adr/0014-*.md`, `docs/evidence/gateway-spike/*`, `infra/azure/{bootstrap,permanent,lab}/*`, `infra/aws/dns/*`, `platform/overlays/azure/*`, `platform/otel-collector/values-azure.yaml`, `agents/sweep/*`, `agents/functions/*` (the four Function apps' entry points), `tools/tf.sh`, `tests/u1/fixtures/azure/*`, `tests/u1/sweep/*`.
+Changed: `pyproject.toml`, `uv.lock`, `.python-version`, `Makefile`, `.github/workflows/terraform.yml`, `.github/workflows/python-quality.yml`, `agents/contracts/*`, `agents/ledger/*`, `agents/intake/*`, `agents/notifier/*`, `agents/starter/*`, `agents/session/*`, `agents/investigator/*`, `agents/telemetry.py`, `tools/lab/*`, `tools/build/package.py`, `tools/skeleton/verify.py`, `tests/u1/*`, `docs/runbooks/phase-1-skeleton.md`, `.gitignore`.
+Deleted: `infra/aws/{bootstrap,permanent,lab,dashboards}/`, `agents/aws.py`, `platform/overlays/aws/`, `platform/otel-collector/values-aws.yaml`, unused AWS fixtures.
+
+## Open points
+
+- PR 0 decides the gateway product; PR 5's gateway Terraform follows it.
+- Whether a Foundry hosted agent supports background mode for the 3-minute session (PD-2); the fallback is Container Apps.
+- The unconfirmed items in `infrastructure-specification.md`'s Open points (Service Bus tier, Cosmos serverless backup, Flex limits) are checked in PR 4 against the Azure docs before its Terraform is written.

@@ -17,10 +17,10 @@ entities:
   - name: AlertNotification
     kind: value object (inbound message, contract C1)
     owner: EventIntake
-    description: One notification from the Managed Prometheus alert manager, delivered through the lab topic. It holds one or more alerts. It is never stored whole, except inside a dead-letter item.
+    description: One notification from the Azure Monitor managed Prometheus alert rules, delivered by the lab's action group to the intake and queued on the lab topic (the Service Bus queue "alerts"). It holds one or more alerts. It is never stored whole, except inside a dead-letter item.
     attributes:
-      - {name: topic, type: string, required: true, constraints: "must equal the configured lab topic (BR1.1)"}
-      - {name: delivery_id, type: string, required: true, constraints: "the message ID given by the topic; opaque"}
+      - {name: topic, type: string, required: true, constraints: "the Service Bus queue the message was received from (set by the consumer from its binding, not read from the payload); must equal the configured lab topic (BR1.1)"}
+      - {name: delivery_id, type: string, required: true, constraints: "the message ID given by Service Bus; opaque"}
       - {name: notification_status, type: enum, required: true, allowed_values: [firing, resolved]}
       - {name: alerts, type: list of AlertPayload, required: true, min: 1}
       - {name: received_at, type: instant (UTC), required: true, constraints: "set by the intake on receipt"}
@@ -48,11 +48,12 @@ entities:
     identifier: idempotency_key
     attributes:
       - {name: idempotency_key, type: string, required: true, unique: true, constraints: "sha256 of fingerprint + starts_at + status (BR2.1)"}
+      - {name: service, type: string, required: true, constraints: "the alert's service label; the Cosmos DB partition key, shared with the Incident and the service marker so they change in one transactional batch"}
       - {name: source, type: enum, required: true, allowed_values: [alert], constraints: "u7 adds github_webhook"}
       - {name: received_at, type: instant (UTC), required: true}
       - {name: outcome, type: enum, required: true, allowed_values: [created, attached, resolved_recorded, resolved_unmatched]}
       - {name: incident_id, type: string, required: false, references: Incident.incident_id, constraints: "absent only for resolved_unmatched"}
-      - {name: expires_at, type: instant (UTC), required: true, constraints: "received_at + 14 days (BR2.3)"}
+      - {name: expires_at, type: instant (UTC), required: true, constraints: "received_at + 14 days, enforced by the Cosmos DB item time-to-live (BR2.3)"}
     relationships:
       - {to: Incident, cardinality: "many to 0..1", direction: "each event affected at most one incident"}
 
@@ -70,7 +71,7 @@ entities:
       - {name: alerts, type: list of AlertRef, required: true, min: 1, max: 100, constraints: "alerts past 100 are counted in alert_count, not listed (BR3.9)"}
       - {name: alert_count, type: integer, required: true, min: 1, additive: true}
       - {name: timestamps, type: IncidentTimestamps, required: true}
-      - {name: escalation_reason, type: enum, required: false, additive: true, allowed_values: [skeleton_read_done, read_failed, model_made_no_call, step_cap_reached, session_error, session_lost]}
+      - {name: escalation_reason, type: enum, required: false, additive: true, allowed_values: [skeleton_read_done, read_failed, model_made_no_call, model_unavailable, step_cap_reached, session_error, session_lost]}
       - {name: last_session, type: SessionSummary, required: false, additive: true}
       - {name: read_check, type: ReadCheck, required: false, additive: true, constraints: "u1 evidence of the one Rancher read"}
       - {name: triage_decision, type: enum, required: false, allowed_values: [act, no_action, duplicate], constraints: "filled from u5"}
@@ -126,7 +127,7 @@ entities:
   - name: OpenIncidentMarker
     kind: entity
     owner: IncidentLedger
-    description: Says which incident is the open one for a service. It exists exactly while that incident is non-terminal, and it is written and removed in the same all-or-nothing write as the incident change. It is not the remediation lock (ServiceLock, REQ-064, u6).
+    description: Says which incident is the open one for a service. It exists exactly while that incident is non-terminal, and it is written and removed in the same all-or-nothing write as the incident change. On Cosmos DB it lives in the same container and partition (`service`) as the Incident and the InboundEvent, so that write is one transactional batch. It is not the remediation lock (ServiceLock, REQ-064, u6).
     identifier: service
     attributes:
       - {name: service, type: string, required: true, unique: true}
@@ -157,7 +158,7 @@ entities:
       - {name: kind, type: enum, required: true, allowed_values: [incident, verifier]}
       - {name: started_at, type: instant (UTC), required: true}
       - {name: ended_at, type: instant (UTC), required: false}
-      - {name: ended_reason, type: enum, required: false, allowed_values: [read_ok, read_failed, model_made_no_call, step_cap_reached, session_error]}
+      - {name: ended_reason, type: enum, required: false, allowed_values: [read_ok, read_failed, model_made_no_call, model_unavailable, step_cap_reached, session_error]}
       - {name: model_id, type: string, required: true, constraints: "read from configuration (BR5.9)"}
       - {name: tokens_used, type: integer, required: true, default: 0, min: 0}
       - {name: steps_used, type: integer, required: true, default: 0, min: 0, max: 3}
@@ -172,7 +173,7 @@ entities:
     description: What the incident keeps about its last session.
     attributes:
       - {name: session_id, type: string, required: true}
-      - {name: ended_reason, type: enum, required: true, allowed_values: [read_ok, read_failed, model_made_no_call, step_cap_reached, session_error, session_lost]}
+      - {name: ended_reason, type: enum, required: true, allowed_values: [read_ok, read_failed, model_made_no_call, model_unavailable, step_cap_reached, session_error, session_lost]}
       - {name: ended_at, type: instant (UTC), required: true}
       - {name: tool_calls, type: list of ToolCallRecord, required: true}
 
@@ -242,7 +243,8 @@ entities:
       - {name: session_severities, type: list of string, required: true, default: [critical, warning], constraints: "Q1"}
       - {name: severity_order, type: list of string, required: true, default: [critical, warning, info]}
       - {name: demo_namespace, type: string, required: true, default: otel-demo, constraints: "assumption A-04 in functional-spec.md"}
-      - {name: skeleton_model_id, type: string, required: true, constraints: "small-tier model through a us. inference profile"}
+      - {name: skeleton_model_id, type: string, required: true, constraints: "the Foundry deployment name of the small tier, Haiku 5.5 hosted on Azure, Data Zone Standard (BR10.2)"}
+      - {name: recovery_sweep_minutes, type: integer, required: true, default: 5, min: 1}
       - {name: skeleton_step_cap, type: integer, required: true, default: 3, min: 1}
       - {name: idempotency_ttl_days, type: integer, required: true, default: 14, min: 1}
       - {name: stale_session_minutes, type: integer, required: true, default: 15, min: 5}

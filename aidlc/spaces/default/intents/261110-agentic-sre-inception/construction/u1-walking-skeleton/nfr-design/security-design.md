@@ -3,42 +3,50 @@
 Sources:
 - the requirements in `construction/u1-walking-skeleton/nfr-requirements/security-requirements.md`: REQ-110.1, REQ-110.2, REQ-111.1, REQ-102.1, REQ-030.1, REQ-050.1, REQ-103.1, REQ-103.3, REQ-013.1, REQ-021.1, REQ-020.1, REQ-054.1, REQ-112.1, REQ-152.1;
 - the stack in `nfr-requirements/tech-stack-decisions.md`;
-- the u1 rules in `construction/u1-walking-skeleton/functional-design/functional-spec.md` and `rules.md`;
-- the tool catalogue of contract C9 in `inception/contract-design/contract-summary.md`.
+- the u1 rules in `construction/u1-walking-skeleton/functional-design/functional-spec.md` and `rules.md`, including BR9 (tool gateway) and BR10 (keyless model access);
+- the tool catalogue and gateway go/no-go criteria of contract C9 in `inception/contract-design/contract-summary.md`.
 
-Components are named by their IDs in `logical-components.md`.
+Components are named by their IDs in `logical-components.md`. This version follows repository ADR-0013 (move to Azure); the SD numbering is kept.
 
-## SD-1. One role per workload, scoped to named resources (REQ-102.1)
+## SD-1. One managed identity per workload, roles scoped to single resources (REQ-102.1)
 
-| Role | Allowed actions | On | Notes |
+Each function app (webhook LC2a, pipeline LC2b, notifier LC9), the hosted agent, the tool gateway and LC19 has its own user-assigned managed identity. The pipeline app's functions (LC2b, LC5, LC20) share its identity, so the rows below for those three are one identity with the union of their roles. Every role assignment is scoped to the one resource named; none is at subscription or resource-group scope. Infrastructure Design confirms that the hosted agent can run under its own identity and that its invoke role can be scoped to LC6 alone.
+
+| Identity | Role | Scope | Notes |
 |---|---|---|---|
-| Intake (LC2) | DynamoDB `TransactWriteItems`, `GetItem`, `UpdateItem`, `ConditionCheckItem` | LC3 only | No scan, no delete |
-| Intake (LC2) | SQS `SendMessage` | LC4 and LC8 only | |
-| Session starter (LC5) | SQS receive, delete, change-visibility and `GetQueueAttributes` | LC4 only, through its event source mapping | The event source mapping needs all four |
-| Session starter (LC5) | DynamoDB `GetItem` | LC3 only | Checks the incident before a start (BR4.4, BR6.6) |
-| Session starter (LC5) | AgentCore `InvokeAgentRuntime` | LC6 only | |
-| Agent runtime (LC6) | Bedrock `InvokeModel` and its streaming form | The Haiku 4.5 inference profile and the model ARNs it routes to | No other model |
-| Agent runtime (LC6) | invoke the Gateway | LC7 only | |
-| Agent runtime (LC6) | DynamoDB `GetItem`, `UpdateItem`, `TransactWriteItems` | LC3 only | The ledger library's writes (ADR-007) |
-| Notifier (LC9) | Secrets Manager `GetSecretValue` | LC11 only | |
-| Notifier (LC9) | SQS `GetQueueAttributes` | LC8 only | For the count and age in the notice |
-| Gateway (LC7) | read its own outbound credential | its own entry only | See SD-4 |
-| CI plan role (LC14) | read-only actions for `terraform plan`, plus the state bucket and lock | the lab account | No write action outside the state and lock |
+| Intake webhook (LC2a) | Azure Service Bus Data Sender | LC1 queue only | Sends only after the Entra token check (SD-2) |
+| Intake consumer (LC2b) | Azure Service Bus Data Receiver | LC1 queue only | Receives, completes and dead-letters |
+| Intake consumer (LC2b) | Cosmos DB data-plane role limited to reading and writing items | the LC3 container only | ETag-checked transactional batches; no delete of the container, no query across partitions needed for writes |
+| Intake consumer (LC2b) | Azure Service Bus Data Sender | LC4 queue only | |
+| Session starter (LC5) | Azure Service Bus Data Receiver | LC4 queue only | |
+| Session starter (LC5) | Cosmos DB item read | the LC3 container only | Checks the incident before a start (BR4.4, BR6.6) |
+| Session starter (LC5) | the role that invokes a Foundry hosted agent | LC6 only | Infrastructure Design names the exact role |
+| Recovery sweep (LC20) | Cosmos DB item read, query and write; Azure Service Bus Data Sender | the LC3 container; LC4 only | It queries open and investigating incidents across partitions |
+| Hosted agent (LC6) | Cognitive Services User | LC21 only | Calls only the deployment named in configuration (BR10.2) |
+| Hosted agent (LC6) | the tool gateway's caller role or subscription | LC7 only | SD-3 |
+| Hosted agent (LC6) | Cosmos DB item read and write | the LC3 container only | The ledger library's writes (ADR-007) |
+| Notifier (LC9) | Key Vault Secrets User | LC11 secret only | |
+| Notifier (LC9) | Monitoring Reader | the Service Bus namespace only | For the dead-letter count and age in the notice |
+| Tool gateway (LC7) | Key Vault Secrets User | the Rancher token secret only | SD-4 |
+| Kubernetes read server (LC19) | none in Azure | n/a | It accepts calls only from the tool gateway (SD-3), by network rule or by a credential the gateway presents; the spike settles which |
+| CI plan identity (LC14) | Reader, plus read access to the Terraform state | the lab subscription; the state storage | No write action outside the state lock |
 
-Every role may also write its own logs, metrics and traces. No policy uses a wildcard resource on a write action. Until u2 adds policy simulation in CI, each Terraform PR carries a checklist line where you confirm that from the plan.
+Every identity may also write its own logs, metrics and traces. Until u2 adds a CI check, each Terraform PR carries a checklist line where you confirm from the plan that every workload role assignment is scoped to a single resource.
 
 ## SD-2. Who may send what (REQ-030.1)
 
-- **LC1 lab topic.** Its policy allows `Publish` only to the Managed Prometheus service principal, with a source-ARN condition naming the LC13 workspace (confused-deputy protection). It denies any request without TLS.
-- **LC2 intake.** The function permission allows only LC1 to invoke it. The intake also checks the topic on every message (BR1.1).
-- **LC4 and LC8 queues.** Their policies allow sends only from the roles in SD-1 and deny any request without TLS.
-- **LC10 operations alarm topic.** Its policy allows `Publish` only to CloudWatch alarms of this account.
+- **Alerts into LC2a.** The LC13 action group calls the webhook as a secure webhook with Entra authentication, for the intake's app registration. That registration requires app-role assignment and grants its role only to the Azure Monitor service principal, so a token without that role is refused. LC2a validates the token's issuer, audience and role, returns 401 for anything else, and logs it. Because the Azure Monitor service principal is shared, LC2a also accepts only notifications whose alert rule ID belongs to this subscription's LC13 rule groups. It enqueues to LC1 and returns success only after the enqueue; a failed enqueue returns 503 (contract C1).
+- **Alerts into LC9.** LC10 calls the notifier the same way, with its own app registration and the same checks.
+- **LC1 and LC4 queues.** Only the identities in SD-1 hold sender roles. Shared access keys are disabled on the namespace (local authentication off), so only Entra identities can send or receive.
+- **LC10 operations action group.** Fired only by this subscription's alert rules.
 
-## SD-3. Agent to Gateway (REQ-111.1, REQ-110.1)
+## SD-3. Agent to tool gateway (REQ-111.1, REQ-110.1, BR9)
 
-- **Inbound to the Gateway.** The Gateway accepts calls signed with the agent runtime's own AWS identity, so no extra client secret exists. If AWS identity is not offered as a Gateway authorizer in `us-east-1`, the fallback is an OAuth client-credentials client whose secret lives in AgentCore Identity. Infrastructure Design confirms which.
-- **Catalogue.** The catalogue holds exactly one tool, `k8s_read`, with get, list and watch only and no Secrets (C9). Anything else is refused with `not_in_catalogue` and logged (BR7.2).
-- **Denial and call log.** It is kept 30 days in a permanent log group (REQ-110.2), so each demo's evidence can be collected afterwards.
+- **Product.** Chosen by the gateway spike against contract C9's go/no-go criteria (BR9.1). Azure API Management is tried first; if it fails, the fallback in C9 applies.
+- **Inbound to the gateway.** The gateway accepts calls only with an Entra token issued to the hosted agent's identity (LC6), validated by the gateway; no client secret exists. Infrastructure Design confirms how the chosen product validates it.
+- **Catalogue.** The catalogue holds exactly one tool, `k8s_read`, with get, list and watch only and no Secrets (C9). Anything else is refused with `not_in_catalogue` and logged (BR7.2, BR9.3).
+- **No path around it.** Only the gateway's identity can read the Rancher token (SD-4), and LC19 accepts calls only from the gateway. A direct call from the agent's identity fails, and the verification records it (BR9.2, S16).
+- **Denial and call log.** Kept 30 days in the permanent Log Analytics workspace (REQ-110.2), so each demo's evidence can be collected afterwards.
 
 ## SD-4. Gateway to the cluster, and the Rancher token (REQ-050.1, REQ-103.1)
 
@@ -47,41 +55,35 @@ The agent's Rancher user is `sre-agent`, with the `agent-readonly` role:
 - nothing on Secrets;
 - no write verb.
 
-Its API token expires within 30 days, and you rotate it. Where the token lives depends on how the Gateway reaches LC19, which the Phase 0 spike settles (ADR-0002):
-
-| If the spike shows | The token lives in | Read by |
-|---|---|---|
-| The Gateway can send an API key to LC19 | AgentCore Identity, as an API-key credential | the Gateway only, at call time |
-| LC19 must hold the token itself | Secrets Manager, read by LC19's own role at start-up | LC19 only |
-
-Either way, no workload other than its reader, and not the coding agent (REQ-013.1), can read the token.
+Its API token expires within 30 days, and you rotate it. It lives in Key Vault, readable only by the tool gateway's identity, which reads it at call time (or LC19 reads it at start-up with its own identity, if the spike shows the gateway cannot pass it). Either way, no workload other than its reader, and not the coding agent (REQ-013.1), can read the token.
 
 ## SD-5. Secrets (REQ-103.1, REQ-013.1)
 
 - **Read at the moment of use.** The Slack URL (LC11) is read by the notifier at send time. It is kept in memory only for that send, and never logged, traced or returned (BR6.4).
 - **Never logged.** Logging uses an allow-list of fields (`observability-design.md`), so a secret cannot reach a log by accident.
-- **Out of the coding agent's reach.** The coding agent's read-only permission set is refused secret values. This was checked for LC11 on 2026-11-11 and is checked again for the Rancher token once it exists.
+- **Out of the coding agent's reach.** The coding agent's read-only Azure identity holds no Key Vault data-plane role, so `az keyvault secret show` is refused for both secrets. This is checked once the vault exists, and again after any role change.
+- **No model key.** Key authentication is off on LC21; the hosted agent uses its managed identity's Entra token (BR10.1).
 
 ## SD-6. Encryption and transport (REQ-103.3)
 
 | Store or path | At rest | In transit |
 |---|---|---|
-| LC3 incident table | AWS-owned key | TLS; AWS APIs only |
-| LC4, LC8 queues | SSE-SQS | TLS-only queue policy |
-| LC1, LC10 topics | not encrypted at rest; alert labels are not secret, and encrypting LC1 would need a customer key that the alert manager can use | TLS-only topic policy |
-| LC11 secret, Rancher token | Secrets Manager or AgentCore Identity encryption | TLS |
-| Rancher (LC17) | volume encryption on | TLS 1.2 or later (REQ-021.1) |
-| Gateway to LC19 | n/a | TLS; certificate checked |
+| LC3 incident store | Microsoft-managed key | TLS 1.2 or later; Entra auth only (local auth off) |
+| LC1, LC4 queues | Microsoft-managed key | TLS 1.2 or later; Entra auth only |
+| LC11 secret, Rancher token | Key Vault encryption | TLS |
+| LC21 Foundry | Microsoft-managed key | TLS; Entra auth only |
+| Rancher (LC17) | disk encryption on | TLS 1.2 or later (REQ-021.1) |
+| Tool gateway to LC19 | n/a | TLS; certificate checked |
 
 ## SD-7. Network (REQ-020.1, REQ-021.1)
 
-- **Nodes (LC16).** The nodes run in public subnets, because there is no NAT gateway. Their security group accepts nothing from the internet, there is no SSH, and IMDSv2 is required with a hop limit of 1. Pods get AWS access through EKS Pod Identity, not through the node's metadata.
-- **EKS API.** Private, plus a public endpoint limited to your allow-listed address, for break-glass reads.
-- **Rancher (LC17).** It answers on 443 only, to the allow-list, after single sign-on with MFA. The local admin password sits in Secrets Manager for break-glass use. Infrastructure Design chooses:
+- **Nodes (LC16).** The node pool has no public IPs, and the NSGs accept nothing from the internet; there is no SSH. Outbound uses the AKS load balancer, not a NAT gateway. Pods reach Azure through workload identity, not through the node's identity.
+- **AKS API.** Restricted to authorized IP ranges (your allow-listed address), or private; AKS local accounts are disabled and cluster access uses Entra ID.
+- **Rancher (LC17).** It answers on 443 only, to the allow-list, after single sign-on with MFA. The local admin password sits in Key Vault for break-glass use. Infrastructure Design chooses:
   - where the TLS certificate comes from;
   - the sign-in provider;
   - the allow-listed ranges.
-- **LC19.** If LC19 sits in the lab layer, its address is reachable only over TLS with authentication, because the Gateway's source addresses cannot be allow-listed.
+- **LC19.** If LC19 sits in the lab layer, its address is reachable only over TLS, and only from the tool gateway.
 
 ## SD-8. Inputs and model safety (REQ-054.1)
 
@@ -92,16 +94,16 @@ Either way, no workload other than its reader, and not the coding agent (REQ-013
 
 ## SD-9. Supply chain (REQ-112.1)
 
-- **Images.** By digest, both in the Fleet bundles and in the runtime image's base.
-- **Terraform.** Providers by exact version, with `.terraform.lock.hcl` committed.
+- **Images.** By digest, both in the Fleet bundles and in the hosted agent's image.
+- **Terraform.** `azurerm` and `azapi` providers by exact version, with `.terraform.lock.hcl` committed; preview API versions named exactly.
 - **Helm.** Charts by version.
-- **Python.** `uv.lock` with hashes.
+- **Python.** `uv.lock` with hashes; `agent-framework-anthropic` (prerelease) by exact version.
 - **GitHub Actions.** Any new step is pinned by commit SHA.
 
 Until u2's CI lint exists, each PR is checked with a search of u1's files for `latest` tags and version ranges.
 
 ## SD-10. Keys and CI (REQ-152.1)
 
-- **No access keys anywhere.** Workloads use their roles.
-- **CI.** CI assumes LC14 through GitHub OIDC. The trust policy is limited to this repository's pull-request and `main` workflows, and the role is read-only (SD-1).
-- **Applying.** You apply Terraform from your admin terminal (team practice). No role in this design can apply.
+- **No keys or client secrets anywhere.** Workloads use their managed identities.
+- **CI.** CI signs in as LC14 through GitHub OIDC and an Entra federated credential. The federated credential's subject is limited to this repository's pull-request and `main` workflows, and the role is read-only (SD-1).
+- **Applying.** You apply Terraform from your own terminal (team practice). No identity in this design can apply.

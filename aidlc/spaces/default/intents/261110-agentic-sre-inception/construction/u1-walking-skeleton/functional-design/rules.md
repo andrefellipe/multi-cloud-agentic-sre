@@ -20,7 +20,7 @@ rules:
     category: authorization
     applies_to: AlertNotification
     trigger: a notification arrives at the intake
-    logic: IF the notification's topic is not the configured lab topic THEN discard it, log the topic, and count it as rejected.
+    logic: The lab topic is the Service Bus queue "alerts". The intake webhook puts a notification on it only after validating an Entra token from the lab's alert action group identity; a request without a valid token gets 401 and is logged, and nothing is queued. IF a queued notification's topic is not the configured lab topic THEN discard it, log the topic, and count it as rejected.
     violation: discarded and logged; no incident change, no dead-letter item
     source: [REQ-030, ADR-003, C1]
   - id: BR1.2
@@ -78,7 +78,7 @@ rules:
     category: calculation
     applies_to: InboundEvent.idempotency_key
     trigger: an alert is read
-    logic: key = sha256 of fingerprint, start time and status (contract C1).
+    logic: key = sha256 of fingerprint, start time and status (contract C1). Azure Monitor's common alert schema carries no Prometheus fingerprint, so the intake derives it when normalizing: fingerprint = sha256 of the alert rule's resource ID plus the alert's Prometheus labels, sorted by name. The same alert's firing and resolved notifications therefore share it.
     violation: not applicable
     source: [REQ-032, REQ-141, C1]
   - id: BR2.2
@@ -94,7 +94,7 @@ rules:
     category: policy
     applies_to: InboundEvent.expires_at
     trigger: an InboundEvent is written
-    logic: expires_at = received_at + idempotency_ttl_days (default 14). Within that window a repeat notification of a still-firing alert changes nothing.
+    logic: expires_at = received_at + idempotency_ttl_days (default 14), enforced by the Cosmos DB item time-to-live set on the InboundEvent item. Within that window a redelivered notification changes nothing.
     violation: not applicable
     source: [REQ-141, Q4]
   - id: BR2.4
@@ -106,11 +106,11 @@ rules:
     violation: not applicable
     source: [REQ-031, REQ-032]
   - id: BR2.5
-    statement: A repeated alert still frees a stuck incident or retries its session start.
+    statement: A repeated alert, or the recovery sweep, frees a stuck incident or retries its session start.
     category: policy
     applies_to: Incident
-    trigger: a duplicate alert arrives (BR2.2)
-    logic: Find the incident the stored key points to. IF that incident is stale (BR3.10) THEN escalate it with reason session_lost. ELSE IF it is open, at a session severity, with no session_started and no request in the last session_start_deadline_seconds THEN request a session (BR4.2). Otherwise nothing changes. Alertmanager's repeat interval therefore bounds how long a stuck incident waits.
+    trigger: a duplicate alert arrives (BR2.2), or the recovery sweep runs (every recovery_sweep_minutes, default 5)
+    logic: Find the incident the stored key points to (for the sweep, every incident in open or investigating). IF that incident is stale (BR3.10) THEN escalate it with reason session_lost. ELSE IF it is open, at a session severity, with no session_started and no request in the last session_start_deadline_seconds THEN request a session (BR4.2). Otherwise nothing changes. Azure Monitor sends a firing alert once and does not repeat it, so the sweep, a timer-triggered Azure Function, bounds how long a stuck incident waits.
     violation: not applicable
     source: [REQ-034, REQ-140, Q3]
 
@@ -284,7 +284,7 @@ rules:
     category: authorization
     applies_to: ToolCallRecord
     trigger: the model calls a tool
-    logic: The call goes to AgentCore Gateway; k8s_read allows get, list and watch only, and never Secrets. Each call times out after 30 seconds and a read is retried at most 2 times.
+    logic: The call goes to the tool gateway chosen by the spike (BR9); k8s_read allows get, list and watch only, and never Secrets. Each call times out after 30 seconds and a read is retried at most 2 times.
     violation: a timeout or refusal is recorded on the read (BR5.6)
     source: [REQ-050, REQ-102, C9]
   - id: BR5.6
@@ -354,7 +354,7 @@ rules:
     violation: not applicable
     source: [REQ-033, ADR-006, C7]
   - id: BR6.4
-    statement: The Slack webhook URL is read from Secrets Manager when needed and never written anywhere else.
+    statement: The Slack webhook URL is read from Azure Key Vault when needed and never written anywhere else.
     category: constraint
     applies_to: Notifier
     trigger: a notice is sent
@@ -366,7 +366,7 @@ rules:
     category: policy
     applies_to: Notifier
     trigger: a Slack post fails
-    logic: Retry up to notifier_attempts (3) with capped backoff. IF all fail THEN log the failure and return without raising; the dead-letter alarm stays visible in CloudWatch.
+    logic: Retry up to notifier_attempts (3) with capped backoff. IF all fail THEN log the failure and return without raising; the dead-letter alert stays visible in Azure Monitor.
     violation: logged
     source: [REQ-091, C7]
   - id: BR6.6
@@ -414,11 +414,11 @@ rules:
 
   # BR8. Lab platform constraints
   - id: BR8.1
-    statement: The lab network has no NAT gateway, and EKS runs a Kubernetes version in standard support.
+    statement: The lab virtual network has no NAT gateway, and AKS runs a Kubernetes version in standard support, in East US 2.
     category: constraint
     applies_to: LabInfrastructure
     trigger: a Terraform plan is proposed
-    logic: The plan must show zero NAT gateways and a standard-support version.
+    logic: The plan must show zero azurerm_nat_gateway resources, the AKS cluster in East US 2, and a Kubernetes version in AKS standard support (not long-term support).
     violation: the PR is not mergeable until fixed
     source: [REQ-020]
   - id: BR8.2
@@ -442,7 +442,7 @@ rules:
     category: policy
     applies_to: PlatformBundles
     trigger: a commit lands on main under platform/
-    logic: Fleet deploys the bundles to clusters labelled cloud=aws and reports them Ready at that commit.
+    logic: Fleet deploys the bundles to clusters labelled cloud=azure and reports them Ready at that commit.
     violation: a bundle not Ready is reported by Fleet
     source: [REQ-022]
   - id: BR8.5
@@ -458,7 +458,7 @@ rules:
     category: constraint
     applies_to: PlatformBundles (Collector)
     trigger: the Collector exports telemetry
-    logic: Every series and record carries cluster and cloud=aws; metrics go to Managed Prometheus, logs and traces to CloudWatch, and one Grafana dashboard shows them.
+    logic: Every series and record carries cluster and cloud=azure; metrics go to Azure Monitor managed Prometheus, logs and traces to Log Analytics, and one Azure Managed Grafana dashboard shows them.
     violation: not applicable
     source: [REQ-024]
   - id: BR8.7
@@ -466,9 +466,53 @@ rules:
     category: constraint
     applies_to: AlertRule
     trigger: an alert rule is defined
-    logic: Each rule sets alertname, severity, service, cluster and cloud, and routes to the lab topic, whose publish right belongs to the alert manager alone.
+    logic: Each rule sets alertname, severity, service, cluster and cloud, and routes to the lab's alert action group, whose Entra identity is the only one the intake accepts (BR1.1).
     violation: a rule without these labels is rejected in review
     source: [REQ-030, ADR-003, C1]
+
+  # BR9. The tool gateway and its spike (US3.11, added 2026-12-01 for ADR-0013)
+  - id: BR9.1
+    statement: The gateway product is chosen only by passing the spike's go/no-go criteria.
+    category: policy
+    applies_to: ToolCatalogue
+    trigger: B1 PR 0, before any other agent work
+    logic: A candidate passes only if one tool is denied while others work, by policy alone; the kill switch denies every tool within 60 seconds, measured; a Foundry hosted agent cannot reach a tool target except through the gateway; and the Rancher read-only Kubernetes tools work through it. The result and the chosen product are recorded in an ADR.
+    violation: IF no candidate passes THEN try Azure Container Apps for the agents, then the next gateway product; IF none passes, stop agent work and record an ADR (contract C9)
+    source: [REQ-109, REQ-100, AC3.11.1, C9]
+  - id: BR9.2
+    statement: An agent cannot reach a tool except through the gateway.
+    category: authorization
+    applies_to: Session
+    trigger: the agent's identity calls a tool target directly
+    logic: Tool credentials (the Rancher token) are readable in Key Vault only by the gateway's identity, and the tool targets accept calls only from the gateway; a direct call from the agent's network identity fails.
+    violation: the direct call fails and the verification records it as a failed check
+    source: [REQ-109, REQ-102, REQ-103, AC3.11.2, C9]
+  - id: BR9.3
+    statement: The gateway denies and logs any tool not in its catalogue.
+    category: authorization
+    applies_to: ToolCatalogue
+    trigger: an agent calls a tool not in the catalogue
+    logic: Deny the call and log it with the incident ID; the agent receives the deny response from contract C9.
+    violation: not applicable
+    source: [REQ-109, REQ-102, AC3.11.2]
+
+  # BR10. Keyless model access (US3.10, added 2026-12-01 for ADR-0013)
+  - id: BR10.1
+    statement: The session calls Claude only with an Entra token from its managed identity.
+    category: authorization
+    applies_to: Session
+    trigger: each model call
+    logic: Get the token with the scope https://ai.azure.com/.default (Microsoft's "Use Claude models in Foundry" page; the scope the 2026-12-01 model test used successfully) from the managed identity and call the Foundry deployment named in configuration. No API key exists in code, configuration or the environment, and the lab's Foundry resource has key authentication turned off. A refused, throttled or unreachable model call is retried at most 2 times with capped backoff inside the step cap; after that the session ends with model_unavailable.
+    violation: a key call is refused by Foundry; a missing token fails the session with model_unavailable
+    source: [REQ-107, AC3.10.1, AC3.10.2]
+  - id: BR10.2
+    statement: Only Azure-hosted, US data-zone deployments are used.
+    category: constraint
+    applies_to: SkeletonSettings.skeleton_model_id
+    trigger: start-up
+    logic: The configured deployment must be one of the Terraform-declared Claude deployments (Haiku 5.5, Sonnet 5.5, Opus 5.5; version 2, Data Zone Standard). The skeleton uses the small tier, Haiku 5.5.
+    violation: start-up stops with an error naming the setting
+    source: [REQ-108, REQ-106, AC3.10.1, AC3.10.3]
 ```
 
 ## Summary
@@ -482,4 +526,6 @@ rules:
 | BR5 Skeleton session | BR5.1 to BR5.10 | The model makes one read with one tool (Q5); no incident text to the model; evidence from the tool response; every session ends escalated, with nothing posted (Q3) |
 | BR6 Dead letters and notice | BR6.1 to BR6.6 | No lost alert; one fixed-template notice per alarm period; secret URL custody; replay is safe |
 | BR7 Denial proof | BR7.1 to BR7.4 | Access reviews and a Gateway refusal, with no real write attempt (Q6) |
+| BR9 Tool gateway | BR9.1 to BR9.3 | The spike's go/no-go criteria and fallback; no tool reachable around the gateway; unlisted tools denied and logged |
+| BR10 Keyless model access | BR10.1 to BR10.2 | Entra token only, key auth off; only the Azure-hosted, US data-zone deployments |
 | BR8 Lab platform | BR8.1 to BR8.7 | No NAT, current Kubernetes, human-applied Terraform, hardened Rancher, Fleet from main, flags in Git, labelled telemetry, labelled alert rules |
