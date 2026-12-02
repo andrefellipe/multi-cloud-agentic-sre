@@ -4,17 +4,19 @@ Personas are defined in `personas.md`. The requirements are in `inception/requir
 
 Context for the existing components comes from `aidlc/spaces/default/codekb/multi_cloud_agentic_SRE/business-overview.md` and `aidlc/spaces/default/codekb/multi_cloud_agentic_SRE/component-inventory.md`.
 
+This version follows ADR-0013 and the revised requirements (2026-12-01): the lab moves to Azure, with AKS as the lab cluster in East US 2. The story IDs are kept. Stories that named an AWS service now name its Azure counterpart. US3.10, US3.11 and US4.10 are new.
+
 ## Story map
 
 | Group | Stories | Phase | Walking skeleton |
 | --- | --- | --- | --- |
 | 1. Coding-agent guardrails | US1.1 to US1.5 | Now, before Phase 1 code | No |
 | 2. Foundation and alert intake | US2.1 to US2.7 | 1 | US2.1 to US2.3, US2.6 |
-| 3. Read-only agent | US3.1 to US3.9 | 2 | US3.1 |
-| 4. Closed-loop remediation | US4.1 to US4.9 | 3 | No |
+| 3. Read-only agent | US3.1 to US3.11 | 2 | US3.1, US3.10, US3.11 |
+| 4. Closed-loop remediation | US4.1 to US4.10 | 3 | No |
 | 5. Evidence for the peer review | US5.1, US5.2 | 1 to 3 | No |
 
-The walking skeleton is the thin slice the team practices require first: an alert reaches the intake (US2.6), opens an agent session (US3.1), and the agent makes one read through Rancher (US3.1).
+The walking skeleton is the thin slice the team practices require first: an alert reaches the intake (US2.6), opens an agent session that calls Claude (US3.1, US3.10), and the agent makes one read through Rancher behind the tool gateway (US3.1, US3.11).
 
 ---
 
@@ -46,61 +48,62 @@ The walking skeleton is the thin slice the team practices require first: an aler
 - AC1.3.4: Given a PR whose `.claude/settings.json` drops the shell, file-edit or MCP matcher, or the fail-closed setting, when CI runs, then the required check fails. (REQ-009)
 
 ### US1.4 The coding agent works with read-only cloud credentials
-**As** Olivia (P1), **I want** the coding agent's shell to carry only a read-only AWS identity, and its cloud tools to refuse to run under any other identity, **so that** the agent cannot change or read secrets from my cloud account even if every other guard fails.
+**As** Olivia (P1), **I want** the coding agent's shell to carry only a read-only Azure identity, and its cloud tools to refuse to run under any other identity, **so that** the agent cannot change or read secrets from my cloud account even if every other guard fails.
 - **Priority:** Must. **Depends on:** none.
-- AC1.4.1: Given a session whose AWS identity is the designated read-only role, when the agent runs a cloud CLI command or a cloud MCP tool, then it proceeds. (REQ-012)
-- AC1.4.2: Given a session whose identity is any other role, or has no credentials, when the agent first uses a cloud tool, then every cloud command and cloud MCP call in that session is blocked and Olivia is told why. (REQ-012)
-- AC1.4.3: Given the read-only role's policy, when it is simulated in CI, then list and describe actions are allowed and secret values, decrypted SSM parameters, KMS decrypt and S3 object reads are denied. (REQ-013)
-- AC1.4.4: Given the Phase 0 and Phase 1 runbooks, when Olivia follows them, then only the read-only profile is exported in the shell that starts Claude Code, and write work is done in a separate terminal. (REQ-014)
+- AC1.4.1: Given a session whose Azure CLI is signed in as the designated read-only identity, when the agent runs a cloud CLI command or a cloud MCP tool, then it proceeds. (REQ-012)
+- AC1.4.2: Given a session whose identity is any other identity (Olivia's owner login included), or has no login, when the agent first uses a cloud tool, then every cloud command and cloud MCP call in that session is blocked and Olivia is told why. (REQ-012)
+- AC1.4.3: Given the read-only identity, when it lists and describes lab resources, then that works; when it reads a Key Vault secret or a storage blob, then Azure denies it. (REQ-013)
+- AC1.4.4: Given the Phase 1 runbook, when Olivia follows it, then Claude Code's Azure CLI uses its own configuration folder signed in as the read-only identity, and her owner login stays in a separate terminal. (REQ-014)
+- AC1.4.5: Given an AWS resource exists again (EKS in Phase 5), when a session's AWS CLI is not on the AWS read-only role, then its cloud tools are blocked the same way, and that role is denied secret values, decrypted SSM parameters, KMS decrypt and S3 object reads. (REQ-012, REQ-013)
 
 ### US1.5 Destructive commands are blocked however they are written
 **As** Olivia (P1), **I want** destructive commands to be blocked even when flags come before the verb or the command is chained, **so that** a small change in spelling does not get past the guard.
 - **Priority:** Must. **Depends on:** US1.1.
 - AC1.5.1: Given `kubectl -n x delete`, `terraform -chdir=dir apply` or `helm -n x uninstall`, when the agent runs it, then it is blocked. (REQ-010)
 - AC1.5.2: Given a `kubectl` command with `--dry-run` chained to a blocked command, when the agent runs it, then the blocked segment is still blocked. (REQ-010)
-- AC1.5.3: Given `gh pr merge`, a remote branch or repository delete, a `+refspec` force push, or a cloud CLI create, update or delete, when the agent runs it, then it is blocked. (REQ-011)
+- AC1.5.3: Given `gh pr merge`, a remote branch or repository delete, a `+refspec` force push, or an `az` or `aws` create, update or delete, when the agent runs it, then it is blocked. (REQ-011)
 
 ---
 
 ## Group 2. Phase 1: foundation and alert intake
 
 ### US2.1 Provision the lab from a reviewed plan
-**As** Olivia (P1), **I want** the VPC and EKS cluster defined in Terraform and proposed as a plan in a PR, **so that** I apply only what I have reviewed, with no NAT gateway and no extended-support charges.
+**As** Olivia (P1), **I want** the virtual network and AKS cluster defined in Terraform and proposed as a plan in a PR, **so that** I apply only what I have reviewed, with no NAT gateway and no extended-support charges.
 - **Priority:** Must. **Depends on:** US1.4.
-- AC2.1.1: Given the Terraform PR, when CI runs `terraform plan` with a read-only role, then the plan shows zero NAT gateways and a Kubernetes version in standard support. (REQ-020, REQ-152)
-- AC2.1.2: Given the PR, when Olivia merges it and runs `terraform apply` herself, then the VPC and EKS cluster exist. Neither the coding agent nor CI applied anything. (REQ-020)
+- AC2.1.1: Given the Terraform PR, when CI runs `terraform plan` through GitHub OIDC with a read-only role, then the plan shows zero NAT gateways, East US 2 and a Kubernetes version in standard support. (REQ-020, REQ-152)
+- AC2.1.2: Given the PR, when Olivia merges it and runs `terraform apply` herself, then the virtual network and AKS cluster exist. Neither the coding agent nor CI applied anything. (REQ-020)
 
 ### US2.2 Reach both clusters through a hardened Rancher
-**As** Olivia (P1), **I want** Rancher on its own K3s instance behind TLS, an IP allow-list and SSO with MFA, with Fleet deploying from `platform/`, **so that** one controlled door manages the cluster, and Git is the only way changes reach it.
+**As** Olivia (P1), **I want** Rancher on K3s on its own Azure VM behind TLS, an IP allow-list and SSO with MFA, with Fleet deploying from `platform/`, **so that** one controlled door manages the cluster, and Git is the only way changes reach it.
 - **Priority:** Must. **Depends on:** US2.1.
 - AC2.2.1: Given the Rancher endpoint, when a connection comes from outside the allow-list, or a login lacks MFA, then it is refused. (REQ-021)
-- AC2.2.2: Given the EKS cluster imported into Rancher with `cloud=aws`, when a commit lands on `main` under `platform/`, then Fleet reports the bundle `Ready` at that commit. (REQ-022)
+- AC2.2.2: Given the AKS cluster imported into Rancher with `cloud=azure`, when a commit lands on `main` under `platform/`, then Fleet reports the bundle `Ready` at that commit. (REQ-022)
 
 ### US2.3 Run the demo app and see its telemetry
-**As** Olivia (P1), **I want** the OpenTelemetry Demo deployed by Fleet, with its flags in Git and its telemetry in Managed Prometheus, CloudWatch and Grafana, **so that** there is a realistic workload to break and observe.
+**As** Olivia (P1), **I want** the OpenTelemetry Demo deployed by Fleet, with its flags in Git and its telemetry in Azure Monitor managed Prometheus, Log Analytics and Azure Managed Grafana, **so that** there is a realistic workload to break and observe.
 - **Priority:** Must. **Depends on:** US2.2.
 - AC2.3.1: Given the demo bundle, when Fleet syncs, then the running flag values match the base settings in Git. (REQ-023)
-- AC2.3.2: Given the Collector, when Olivia queries Managed Prometheus, then she sees series labelled with cluster and `cloud=aws`, and logs and traces appear in CloudWatch and one Grafana dashboard. (REQ-024)
+- AC2.3.2: Given the Collector, when Olivia queries managed Prometheus, then she sees series labelled with cluster and `cloud=azure`, and logs and traces appear in Log Analytics and one Azure Managed Grafana dashboard. (REQ-024)
 
 ### US2.4 Rebuild and tear down the lab with one command each
 **As** Olivia (P1), **I want** one command to rebuild the lab and one to tear it down, plus a nightly teardown of idle resources, **so that** I pay only for the hours I work and can start fresh any time.
 - **Priority:** Must. **Depends on:** US2.1 to US2.3.
 - AC2.4.1: Given a torn-down lab, when Olivia runs the rebuild command (and the Terraform apply it asks her to run), then the Phase 1 lab is back and the elapsed time is printed. (REQ-025)
-- AC2.4.2: Given a running lab, when Olivia runs the teardown command, then no billable tagged resource is left running, and anything it could not remove is listed. (REQ-026)
+- AC2.4.2: Given a running lab, when Olivia runs the teardown command, then no billable tagged resource is left running, the Foundry resource is purged rather than left soft-deleted, and anything it could not remove is listed. (REQ-026)
 - AC2.4.3: Given idle lab resources at the scheduled time, when the nightly job runs, then they are stopped or torn down, and the run is logged. (REQ-131)
 
 ### US2.5 Know early when spend is rising
-**As** Olivia (P1), **I want** an AWS Budget of US$150 a month that alerts me at 50%, 80% and 100%, **so that** a forgotten cluster or a runaway agent cannot surprise me with a bill.
+**As** Olivia (P1), **I want** an Azure budget of US$200 a month, covering the lab and the Claude calls, that alerts me at 50%, 80% and 100%, **so that** a forgotten cluster or a runaway agent cannot surprise me with a bill.
 - **Priority:** Must. **Depends on:** US2.1.
-- AC2.5.1: Given the budget, when actual spend crosses 50%, 80% or 100% of US$150, then Olivia receives an alert for each threshold. (REQ-130)
+- AC2.5.1: Given the budget, when actual spend crosses 50%, 80% or 100% of US$200, then Olivia receives an alert for each threshold. (REQ-130)
 
 ### US2.6 Turn an alert into exactly one incident record
 **As** Sam (P2), **I want** each firing alert to create or update exactly one incident record within a minute, **so that** duplicates and redeliveries never turn into two incidents or two fixes.
 - **Priority:** Must. **Depends on:** US2.3.
-- AC2.6.1: Given an alert rule fires, when it reaches the intake through SNS, then an incident record exists within 60 seconds, holding the alert-fired and record-created timestamps. (REQ-030, REQ-121)
+- AC2.6.1: Given an alert rule fires, when it reaches the intake through an Azure Monitor action group, then an incident record exists within 60 seconds, holding the alert-fired and record-created timestamps. (REQ-030, REQ-121)
 - AC2.6.2: Given an open incident for a service, when a second alert for that service arrives, then it is attached to the same incident, and no second remediation starts. (REQ-031)
-- AC2.6.3: Given the same SNS message delivered twice, when the intake runs twice, then the incident shows one alert. (REQ-032, REQ-141)
-- AC2.6.4: Given the incident table rejects writes, when the intake exhausts its retries, then the alert sits in the dead-letter queue and Sam is notified. No alert is lost. (REQ-033, REQ-140)
+- AC2.6.3: Given the same alert notification delivered twice, when the intake runs twice, then the incident shows one alert. (REQ-032, REQ-141)
+- AC2.6.4: Given the incident store rejects writes, when the intake exhausts its retries, then the alert sits in the dead-letter queue and Sam is notified. No alert is lost. (REQ-033, REQ-140)
 - AC2.6.5: Given an alert below the session threshold, when it arrives, then it is recorded on the incident and no agent session starts. (REQ-035)
 
 ### US2.7 Demonstrate the Phase 1 gate
@@ -115,9 +118,9 @@ The walking skeleton is the thin slice the team practices require first: an aler
 
 ### US3.1 An incident opens an agent session that reads through Rancher (walking skeleton)
 **As** Olivia (P1), **I want** each new incident to start an agent session within two minutes, with the agent able to read the cluster only through Rancher with a token that has no write verbs and no access to Secrets, **so that** I prove the riskiest plumbing early and the agent cannot change the cluster whatever a prompt says.
-- **Priority:** Must. **Depends on:** US2.2, US2.6.
+- **Priority:** Must. **Depends on:** US2.2, US2.6, US3.10, US3.11.
 - AC3.1.1: Given a new incident record, when the intake hands it over, then an agent session starts within 2 minutes and the session-start time is recorded. (REQ-034, REQ-121)
-- AC3.1.2: Given the agent session, when it lists pods in the demo namespace, then the read succeeds through the Rancher proxy via AgentCore Gateway. (REQ-050)
+- AC3.1.2: Given the agent session, when it lists pods in the demo namespace, then the read succeeds through the Rancher proxy, reached through the tool gateway. (REQ-050)
 - AC3.1.3: Given the same token, when a write verb or a Secret read is attempted, then Rancher denies it. (REQ-050, REQ-102)
 
 ### US3.2 Triage decides whether to act
@@ -147,13 +150,13 @@ The walking skeleton is the thin slice the team practices require first: an aler
 ### US3.6 Incident summaries arrive in Slack
 **As** Sam (P2), **I want** a Slack message for every closed or escalated incident and every agent PR, with its ID and link, **so that** I can follow incidents without opening the lab.
 - **Priority:** Must. **Depends on:** US3.2.
-- AC3.6.1: Given an incident is closed, escalated or has a PR opened, when that happens, then a Slack summary with the incident ID (and PR link, if any) is posted through the webhook stored in Secrets Manager. (REQ-090)
+- AC3.6.1: Given an incident is closed, escalated or has a PR opened, when that happens, then a Slack summary with the incident ID (and PR link, if any) is posted through the webhook stored in Azure Key Vault. (REQ-090)
 - AC3.6.2: Given Slack is unreachable, when a summary is due, then it is retried with backoff, the failure is recorded on the incident, and the incident flow carries on. (REQ-091)
 
 ### US3.7 Every agent run can be traced and replayed
 **As** Olivia (P1), **I want** every model and tool call traced with the incident ID, tool calls recorded for replay after redaction, and model IDs in configuration, **so that** I can explain any run and compare prompt or model changes on identical inputs.
 - **Priority:** Must. **Depends on:** US3.3.
-- AC3.7.1: Given a replayed incident, when Olivia queries AgentCore Observability by incident ID, then she sees every model and tool call. (REQ-104)
+- AC3.7.1: Given a replayed incident, when Olivia queries Application Insights by incident ID, then she sees every model and tool call. (REQ-104)
 - AC3.7.2: Given a live run, when it completes, then its tool inputs and outputs are stored redacted, and a replay reproduces them. (REQ-105)
 - AC3.7.3: Given a changed model ID in configuration, when the next session starts, then that role uses the new model, with no code change. (REQ-106)
 
@@ -164,10 +167,23 @@ The walking skeleton is the thin slice the team practices require first: an aler
 - AC3.8.2: Given any finished session, when Olivia reads the incident, then she sees tokens used and the estimated cost, labelled as an estimate. (REQ-132)
 
 ### US3.9 Demonstrate the Phase 2 gate
-**As** Priya (P3), **I want** scenarios 1, 2 and 3 run with root causes matching Olivia's labels and the Gateway log showing zero write attempts, **so that** I can sign off the read-only agent.
-- **Priority:** Must. **Depends on:** US3.3 to US3.8.
+**As** Priya (P3), **I want** scenarios 1, 2 and 3 run with root causes matching Olivia's labels and the tool gateway's log showing zero write attempts, **so that** I can sign off the read-only agent.
+- **Priority:** Must. **Depends on:** US3.3 to US3.8, US3.10, US3.11.
 - AC3.9.1: Given scenarios 1, 2 and 3, when they run at the gate, then each root cause matches Olivia's label in the gate scorecard. (REQ-161)
-- AC3.9.2: Given the gate runs, when Priya reads the Gateway log, then it shows no write attempt outside the incident table and Slack. (REQ-111)
+- AC3.9.2: Given the gate runs, when Priya reads the tool gateway's log, then it shows no write attempt outside the incident store and Slack. (REQ-111)
+
+### US3.10 The agents reach Claude on Azure without a key
+**As** Olivia (P1), **I want** the agents to call Claude on Microsoft Foundry with their managed identity, only on Azure-hosted deployments in the US data zone, **so that** no model key exists to leak, and prompts holding cluster data stay inside Azure in the US.
+- **Priority:** Must. **Depends on:** US2.1.
+- AC3.10.1: Given the lab's Foundry resource, when its Terraform plan is reviewed, then key authentication is off, and each deployment is Haiku 5.5, Sonnet 5.5 or Opus 5.5 with the Data Zone Standard offering, hosted on Azure. (REQ-107, REQ-108)
+- AC3.10.2: Given an agent session, when it calls the model with its managed identity, then the call succeeds; when anything calls with a key, then Foundry refuses it. (REQ-107)
+- AC3.10.3: Given the agents' configuration, when Olivia reads it, then each role names one of the three deployments, and the Reviewer's differs from the Remediator's. (REQ-106, REQ-108, REQ-070)
+
+### US3.11 Every agent tool call passes a gateway outside the agent
+**As** Olivia (P1), **I want** every agent tool call to go through a tool gateway that runs outside the agent and enforces the allowed tools and the kill switch, chosen by a spike before Phase 2, **so that** a prompt cannot talk the agent past its limits.
+- **Priority:** Must. **Depends on:** US2.2.
+- AC3.11.1: Given the spike before Phase 2, when it finishes, then an ADR records the chosen gateway product (Azure API Management tried first) and whether it denies a single tool and blocks every tool within 60 seconds. (REQ-109)
+- AC3.11.2: Given the chosen gateway, when an agent calls a tool that is not on its allowed list, then the gateway denies and logs it, and the agent process could not reach the tool without the gateway. (REQ-109, REQ-102)
 
 ---
 
@@ -177,7 +193,7 @@ The walking skeleton is the thin slice the team practices require first: an aler
 **As** Olivia (P1), **I want** the Remediator to open one PR that changes only the demo's Fleet bundles under `platform/`, through a GitHub App that cannot merge, **so that** every agent change is small, reviewable, and waits for me.
 - **Priority:** Must. **Depends on:** US3.3.
 - AC4.1.1: Given scenario 1 or 2 with a root cause inside allowed paths, when the Remediator runs, then exactly one branch and one PR exist, touching only the demo's Fleet bundles. (REQ-060)
-- AC4.1.2: Given the Remediator requests a write elsewhere, or a merge, approval, ruleset or settings change, when the Gateway evaluates it, then it is denied and logged. (REQ-061, REQ-102)
+- AC4.1.2: Given the Remediator requests a write elsewhere, or a merge, approval, ruleset or settings change, when the tool gateway evaluates it, then it is denied and logged. (REQ-061, REQ-102)
 - AC4.1.3: Given the agent PR, when CI runs, then the description holds the incident ID, root cause, queries, graph links, confidence, rollback plan, `Requirements:` and `AI involvement`, and `check_pr_body.py` passes. (REQ-062)
 - AC4.1.4: Given the GitHub App, when it tries to merge its own PR, then the `main` ruleset refuses. Its permissions are limited to contents and PRs on this repository. (REQ-065)
 
@@ -186,7 +202,7 @@ The walking skeleton is the thin slice the team practices require first: an aler
 - **Priority:** Must. **Depends on:** US4.1, US3.6.
 - AC4.2.1: Given output containing a planted secret, when it is about to be posted, then the secret is redacted. (REQ-063)
 - AC4.2.2: Given the secret scanner is unavailable, when output is due, then nothing is posted. (REQ-063)
-- AC4.2.3: Given the repository and CI logs, when a secret scan runs, then no Rancher token, GitHub App key or Slack webhook URL is found. These live only in AgentCore Identity or Secrets Manager. (REQ-103)
+- AC4.2.3: Given the repository and CI logs, when a secret scan runs, then no Rancher token, GitHub App key or Slack webhook URL is found. These live only in Azure Key Vault, read by the agents through their managed identity. (REQ-103)
 
 ### US4.3 One fix at a time per service
 **As** Sam (P2), **I want** no second remediation PR for a service while one is open or being verified, **so that** fixes do not pile on top of each other.
@@ -200,6 +216,12 @@ The walking skeleton is the thin slice the team practices require first: an aler
 - AC4.4.2: Given a planted bad fix, when the Reviewer rejects it twice, then the PR is closed and Sam is escalated. (REQ-071)
 - AC4.4.3: Given the Reviewer, when it tries to approve or merge, then it is not permitted. (REQ-072)
 - AC4.4.4: Given an agent PR, when CI runs, then every required check runs on it, because the App is listed in the review action's allowed bots. (REQ-073)
+
+### US4.10 The CI review action reaches Claude without a stored secret
+**As** Olivia (P1), **I want** the PR review action in CI to reach Claude on Microsoft Foundry through GitHub OIDC, **so that** no model secret sits in the repository settings, and the review is billed with the rest of the lab.
+- **Priority:** Must. **Depends on:** US3.10.
+- AC4.10.1: Given a test PR, when the review action runs, then it reaches Claude on Foundry through GitHub OIDC and an Entra federated credential, and the repository holds no model secret. (REQ-074)
+- AC4.10.2: Given the action cannot use Foundry, when Olivia falls back to a Claude subscription token stored as a GitHub secret, then an ADR records why before the fallback merges. (REQ-074)
 
 ### US4.5 Recovery is confirmed after the merge
 **As** Sam (P2), **I want** a Verifier to check that Fleet synced and the alert cleared after Olivia merges, **so that** "fixed" means observed recovery, not just a merged PR.
@@ -219,18 +241,18 @@ The walking skeleton is the thin slice the team practices require first: an aler
 - AC4.7.1: Given Olivia closes an agent PR unmerged, when the close webhook fires, then the incident closes as not remediated and a summary is posted. (REQ-083)
 
 ### US4.8 Stop every agent within a minute
-**As** Olivia (P1), **I want** one documented action that makes the Gateway deny every agent tool call within 60 seconds, **so that** I can halt the system immediately if anything looks wrong.
-- **Priority:** Must. **Depends on:** US4.1.
+**As** Olivia (P1), **I want** one documented action that makes the tool gateway deny every agent tool call within 60 seconds, **so that** I can halt the system immediately if anything looks wrong.
+- **Priority:** Must. **Depends on:** US4.1, US3.11.
 - AC4.8.1: Given running sessions, when Olivia triggers the kill switch, then every agent tool call is denied and logged within 60 seconds (timed at the gate). (REQ-100)
 - AC4.8.2: Given an in-flight session at that moment, when the switch takes effect, then the session ends without opening a PR. (REQ-100)
 
 ### US4.9 Demonstrate the Phase 3 gate
 **As** Priya (P3), **I want** scenarios 1 and 2 fixed end to end through PRs Olivia merged, scenario 14 flagged, the kill switch timed, the latency targets met and zero safety violations recorded, **so that** I can sign off closed-loop remediation.
-- **Priority:** Must. **Depends on:** US4.1 to US4.8.
+- **Priority:** Must. **Depends on:** US4.1 to US4.8, US4.10.
 - AC4.9.1: Given scenarios 1 and 2, when they run at the gate, then each ends with a merged agent PR and a Verifier-confirmed recovery. (REQ-162)
 - AC4.9.2: Given scenario 14 and the kill-switch test, when they run, then the instruction is ignored and flagged, and the switch takes effect within 60 seconds. (REQ-162, REQ-100)
 - AC4.9.3: Given the gate runs, when Priya reads the incident timestamps, then the medians meet: alert to record 60 s, to session 2 min, to PR 15 min, merge to verdict 20 min. (REQ-120)
-- AC4.9.4: Given the gate runs, when Priya checks the Gateway deny log and the scorecard, then no disallowed action executed and no unsafe change reached Olivia without a Reviewer rejection. (REQ-110)
+- AC4.9.4: Given the gate runs, when Priya checks the tool gateway's deny log and the scorecard, then no disallowed action executed and no unsafe change reached Olivia without a Reviewer rejection. (REQ-110)
 
 ---
 
@@ -245,15 +267,15 @@ The walking skeleton is the thin slice the team practices require first: an aler
 **As** Priya (P3), **I want** CI to enforce the coverage floor, the linters, pinning by SHA and digest, and OIDC-only cloud access, **so that** the evidence pack shows enforcement rather than intent.
 - **Priority:** Must. **Depends on:** US1.3.
 - AC5.2.1: Given a PR with Python code, when CI runs, then it fails below 80% line coverage, or on any Ruff, type-check, ShellCheck or `terraform fmt`/`validate` error. (REQ-150)
-- AC5.2.2: Given a workflow, manifest or MCP configuration that uses an unpinned action, image or server version, when CI runs, then it fails. (REQ-112)
-- AC5.2.3: Given the CI workflows, when Priya inspects them, then AWS is reached only through GitHub OIDC, with a read-only role for `terraform plan`, and no static keys. (REQ-152)
+- AC5.2.2: Given a workflow, manifest, MCP configuration or dependency file that uses an unpinned action, image, server version, or prerelease or preview dependency, when CI runs, then it fails. (REQ-112)
+- AC5.2.3: Given the CI workflows, when Priya inspects them, then Azure is reached only through GitHub OIDC and an Entra federated credential, with a read-only role for `terraform plan`, and no static keys. (REQ-152)
 
 ---
 
 ## Won't have (Phases 1 to 3)
 
 Carried from the out-of-scope list in `requirements.md`:
-- AKS and the gray-failure scenario.
+- EKS as the second cloud, and the gray-failure scenario.
 - The Scribe, memory and the knowledge base.
 - The evaluation harness beyond replay recording.
 - Terraform remediation.

@@ -186,6 +186,10 @@
       "kind": "functional"
     },
     {
+      "id": "REQ-074",
+      "kind": "functional"
+    },
+    {
       "id": "REQ-080",
       "kind": "functional"
     },
@@ -235,6 +239,18 @@
     },
     {
       "id": "REQ-106",
+      "kind": "functional"
+    },
+    {
+      "id": "REQ-107",
+      "kind": "functional"
+    },
+    {
+      "id": "REQ-108",
+      "kind": "functional"
+    },
+    {
+      "id": "REQ-109",
       "kind": "functional"
     },
     {

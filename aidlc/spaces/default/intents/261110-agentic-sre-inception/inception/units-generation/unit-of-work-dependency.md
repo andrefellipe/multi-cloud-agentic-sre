@@ -49,23 +49,24 @@ flowchart LR
 |---|---|---|
 | u3-lab-operations | u1-walking-skeleton | The Terraform resources it rebuilds, tears down and budgets |
 | u4-output-safety | u1-walking-skeleton | The Notifier, the incident ID and the AgentSession hooks it attaches to |
-| u5-read-only-agents | u1-walking-skeleton | The session, the ledger, the Gateway and the Rancher target |
+| u5-read-only-agents | u1-walking-skeleton | The session, the ledger, the tool gateway, keyless model access and the Rancher target |
 | u5-read-only-agents | u4-output-safety | Slack summaries, redacted replay recording and the shared model configuration |
 | u6-remediation | u5-read-only-agents | The Investigator's root cause and evidence as input; the session graph |
 | u6-remediation | u4-output-safety | Sanitizing PR text and Reviewer comments |
 | u7-verification-and-control | u6-remediation | Agent PRs to verify, revert or close; the per-service lock it releases |
 
-u2 has no edges. Its guard and CI checks need nothing from the lab or the agents. The other units' PRs pass through its CI gate once it is merged, but none of their code or tests depends on its code.
+u2 has no edges. Its guard and CI checks need nothing from the lab or the agents. The other units' PRs pass through its CI gate once it is merged, but none of their code or tests depends on its code. The CI review action (US4.10) uses a federated credential and Foundry role assignment that u1's Terraform declares; that is a deployment prerequisite for running the action live, not a code or test dependency, so it adds no edge.
 
 ## Integration points
 
 | Between | Mechanism | Shape (pinned in Contract Design) |
 |---|---|---|
-| u1 EventIntake to IncidentLedger | Synchronous call inside the intake Lambda; DynamoDB conditional writes | Incident create, update and attach |
-| u1 EventIntake to AgentSession | Asynchronous: AgentCore Runtime invocation | Session start event carrying the incident ID |
+| u1 EventIntake to IncidentLedger | Synchronous call inside the intake Azure Functions; Cosmos DB conditional (ETag) writes | Incident create, update and attach |
+| u1 EventIntake to AgentSession | Asynchronous: invocation of the Foundry hosted-agent deployment | Session start event carrying the incident ID |
+| u1 AgentSession to Claude | Claude on Microsoft Foundry, Entra ID token from the managed identity | Messages API requests per agent role |
 | u4 sanitizer to all outbound callers | In-process library call | Sanitize request and result (fail closed) |
-| u5 and u6 agents to AgentSession | In-process calls within one runtime | Structured agent result per role (ADR-007) |
-| u5, u6 and u7 agents to ToolGovernance | AgentCore Gateway (MCP) with Cedar policy | Tool calls and denials |
+| u5 and u6 agents to AgentSession | In-process calls within one hosted-agent deployment | Structured agent result per role (ADR-007) |
+| u5, u6 and u7 agents to ToolGovernance | The tool gateway (MCP), product chosen by the u1 spike | Tool calls and denials |
 | u7 EventIntake to AgentSession | Asynchronous: Verifier session start from the merge webhook | Verifier start event carrying the incident ID and the merge commit |
 | u2 GuardrailCiGate to every PR | GitHub required checks | Check results on the PR |
 

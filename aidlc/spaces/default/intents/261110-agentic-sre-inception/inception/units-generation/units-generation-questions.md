@@ -69,3 +69,18 @@ C. Everything, intake included, inside one AgentCore Runtime deployment
 X. Other (please specify)
 
 [Answer]: A
+
+## Revision of 2026-12-01: moving to Azure (ADR-0013)
+
+Repository ADR-0013 moves the system to Azure. Q1 to Q4 still stand. Q4's hybrid shape carries over with Azure services: intake, webhook handling and the ledger as Azure Functions with Cosmos DB, and the agents and the session in one deployment. Q5 settles where that one deployment runs.
+
+## Q5. [Architect] Where do the agents (AgentSession and the five agent roles, built with Microsoft Agent Framework) run?
+
+AWS had AgentCore Runtime; Azure has no exact twin.
+
+A. Azure Container Apps: a container you build and pin by digest, with a managed identity, scale to zero, and a job for each incident session (recommended: GA, simple, nothing preview in the critical path)
+B. Foundry hosted agents: Foundry's managed runtime for Agent Framework code; closest to AgentCore Runtime, but newer, and its fit with a custom tool gateway is unproven
+C. The AKS lab cluster: the agents run as pods beside the demo app; no extra service, but the agents share the cluster they investigate and are torn down with it
+X. Other (please specify)
+
+[Answer]: B

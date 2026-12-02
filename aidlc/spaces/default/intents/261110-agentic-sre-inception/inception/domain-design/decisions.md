@@ -1,6 +1,6 @@
 # Architecture Decisions: Domain Design
 
-These ADRs record the component-boundary decisions taken in `domain-design-questions.md` (Q1 to Q6), plus one design choice of the architect's (ADR-007). They build on the approved requirements (`inception/requirements-analysis/requirements.md`) and stories (`inception/user-stories/stories.md`), and on the existing architecture described in `aidlc/spaces/default/codekb/multi_cloud_agentic_SRE/architecture.md`.
+These ADRs record the component-boundary decisions taken in `domain-design-questions.md` (Q1 to Q6), one design choice of the architect's (ADR-007), and the move to Azure (ADR-008, following repository ADR-0013). They build on the approved requirements (`inception/requirements-analysis/requirements.md`) and stories (`inception/user-stories/stories.md`), and on the existing architecture described in `aidlc/spaces/default/codekb/multi_cloud_agentic_SRE/architecture.md`.
 
 Numbering here is local to this design record. When a decision is filed in the repository's `docs/adr/` (from `0000-template.md`, as `CLAUDE.md` requires), it takes the next free repository number. Repository ADR-0002 and ADR-0003 are reserved for the Phase 0 spikes.
 
@@ -32,10 +32,10 @@ Numbering here is local to this design record. When a decision is filed in the r
 
 ## ADR-003: One authenticated event intake for alerts and GitHub webhooks; outbound GitHub writes only through the gateway
 
-- **Context.** Two inbound sources start or end agent work: Prometheus alerts through SNS (REQ-030) and GitHub merge and close webhooks (REQ-080, REQ-083). The requirements review found both unauthenticated as written. Both need idempotency (REQ-141) and dead-letter handling (REQ-033, REQ-140).
+- **Context.** Two inbound sources start or end agent work: Prometheus alerts through an Azure Monitor action group (REQ-030; SNS before ADR-008) and GitHub merge and close webhooks (REQ-080, REQ-083). The requirements review found both unauthenticated as written. Both need idempotency (REQ-141) and dead-letter handling (REQ-033, REQ-140).
 - **Decision.** EventIntake receives both sources:
-  - Alerts are accepted only from the lab SNS topic, whose publish permission is limited to the alert manager.
-  - Webhooks are accepted only with a valid GitHub HMAC signature; the secret is held in Secrets Manager.
+  - Alerts are accepted only from the lab's alert action group, authenticated with an Entra token from its identity.
+  - Webhooks are accepted only with a valid GitHub HMAC signature; the secret is held in Azure Key Vault.
   - Both share idempotency keys and the dead-letter queue.
   - All outbound GitHub writes (branch, PR, comment, revert PR) go through the governed gateway tool, never through a custom client. [Q3]
 - **Consequences.**
@@ -84,13 +84,13 @@ Numbering here is local to this design record. When a decision is filed in the r
 ## ADR-006: Slack notifier from Phase 1, limited to fixed templates until the sanitizer exists
 
 - **Context.** Phase 1's dead-letter handling needs a human channel (REQ-033). The story review found none before Phase 2. OutputSanitizer arrives in Phase 2 (ADR-005).
-- **Decision.** Notifier is built in Phase 1 and posts to Slack through the webhook in Secrets Manager. In Phase 1 it sends only fixed-template dead-letter alerts with no free text. From Phase 2, every message passes through OutputSanitizer. [Q6]
+- **Decision.** Notifier is built in Phase 1 and posts to Slack through the webhook in Azure Key Vault. In Phase 1 it sends only fixed-template dead-letter alerts with no free text. From Phase 2, every message passes through OutputSanitizer. [Q6]
 - **Consequences.**
   - Positive: one channel from day one.
   - Negative: the Slack workspace and webhook (assumption A4) are needed in Phase 1, not Phase 2.
 - **Security and compliance.** Fixed templates carry no tool output, so no secret can leak before the sanitizer exists.
 - **Alternatives Rejected.**
-  - SNS email first: two channels to maintain and test.
+  - Email first (SNS at the time): two channels to maintain and test.
   - Dead-letter alarm only: the human is not told in the channel the stories assume.
 
 ## ADR-007: Agents are stateless; AgentSession persists their results
@@ -103,3 +103,29 @@ Numbering here is local to this design record. When a decision is filed in the r
 - **Security and compliance.** Narrows each agent's write surface (ASI03).
 - **Alternatives Rejected.**
   - Agents write through a ledger tool behind the gateway: workable, but adds a write tool to every agent's catalogue for no gain.
+
+## ADR-008: Keep the component boundaries; move their dependencies to Azure
+
+- **Context.** Repository ADR-0013 (2026-12-01) moves the system to Azure after AWS declined Bedrock access. Claude is called on Microsoft Foundry, the agents are built with Microsoft Agent Framework instead of Strands, identity is Entra ID, and AKS in East US 2 is the lab cluster, with EKS joining in Phase 5. The requirements were revised to match (REQ-107 to REQ-109 added, REQ-020 to REQ-024, REQ-030, REQ-050, REQ-090, REQ-103, REQ-104, REQ-130 and REQ-152 rewritten). The question here is whether the move changes the building blocks or only what they run on.
+- **Decision.** Keep all 16 components, their responsibilities, their entities and their call graph. Change only their external dependencies:
+  - Model calls: Claude on Microsoft Foundry, through the managed identity (REQ-107, REQ-108).
+  - Agent framework: Microsoft Agent Framework. The hosting runtime (Azure Container Apps or Foundry's hosted agents) is a deployment-topology choice, left to Units Generation.
+  - Tool gateway: a product chosen by the REQ-109 spike, trying Azure API Management first.
+  - Secrets: Azure Key Vault (REQ-103).
+  - Traces: Application Insights through OpenTelemetry (REQ-104).
+  - Incident store: Azure Cosmos DB, with ETag-checked conditional writes.
+  - Dead-letter queue: Azure Service Bus.
+  - Alert delivery: an Azure Monitor action group.
+  - Replay storage: Azure Blob Storage.
+  - Lab infrastructure: Terraform with the azurerm and azapi providers.
+  - The coding agent's identity check: the Azure CLI's signed-in identity, plus AWS STS from Phase 5.
+- ToolGovernance no longer lists an incident-table target. ADR-007 already said agents hold no incident tool, so the listing contradicted it.
+- **Consequences.**
+  - Positive: Units Generation, Contract Design and the u1 and u2 designs keep their component names and trace targets. Only their platform details change.
+  - Negative: the gateway product is not yet chosen, so ToolGovernance's mechanism (policy language, kill-switch latency) is unproven until the spike. ADR-003's alert authentication now rests on an Entra-authenticated action group instead of SNS topic permissions, which Functional Design must specify.
+  - Neutral: the u1 code built on AWS (intake, session, Gateway read) is rebuilt against the same components.
+- **Security and compliance.** Keyless model access and Key Vault replace AgentCore Identity and Secrets Manager. The control intent (ASI03 least privilege, ASI05 no write tools) is unchanged.
+- **Alternatives Rejected.**
+  - Fold the gateway into an agent-side policy check: it would put the kill switch inside the process it must stop, against REQ-109.
+  - Use Foundry Agent Service as the agent framework instead of Agent Framework: you chose Agent Framework (ADR-0013), and the runtime question stays open for Units Generation.
+  - Redesign the components around Azure services: none of the boundary reasons (ADR-001 to ADR-007) depended on AWS, so a redesign would break traceability for no gain.

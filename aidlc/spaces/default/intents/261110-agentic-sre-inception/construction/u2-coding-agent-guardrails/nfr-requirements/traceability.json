@@ -1,0 +1,34 @@
+{
+  "stage": "nfr-requirements",
+  "unit": "u2-coding-agent-guardrails",
+  "upstream_ids": [
+    "REQ-110",
+    "REQ-111",
+    "REQ-112",
+    "REQ-120",
+    "REQ-121",
+    "REQ-130",
+    "REQ-131",
+    "REQ-132",
+    "REQ-140",
+    "REQ-141",
+    "REQ-150",
+    "REQ-151",
+    "REQ-152"
+  ],
+  "coverage": [
+    { "id": "REQ-110", "status": "N/A", "target": "safety of the runtime agents' gate runs, delivered by u1 and u4 to u7; u2 guards the coding agent" },
+    { "id": "REQ-111", "status": "N/A", "target": "write limits of the Phase 2 runtime agents, delivered by u5" },
+    { "id": "REQ-112", "status": "OK", "target": "REQ-112.1" },
+    { "id": "REQ-120", "status": "N/A", "target": "incident latency, delivered by u1 and u5 to u7" },
+    { "id": "REQ-121", "status": "N/A", "target": "incident record timestamps, delivered by u1" },
+    { "id": "REQ-130", "status": "N/A", "target": "lab budget, delivered by u3" },
+    { "id": "REQ-131", "status": "N/A", "target": "lab teardown, delivered by u3" },
+    { "id": "REQ-132", "status": "N/A", "target": "model cost per incident, delivered by u5" },
+    { "id": "REQ-140", "status": "N/A", "target": "intake reliability, delivered by u1" },
+    { "id": "REQ-141", "status": "N/A", "target": "intake idempotency, delivered by u1" },
+    { "id": "REQ-150", "status": "OK", "target": "REQ-150.1" },
+    { "id": "REQ-151", "status": "OK", "target": "REQ-151.1" },
+    { "id": "REQ-152", "status": "OK", "target": "REQ-152.1" }
+  ]
+}

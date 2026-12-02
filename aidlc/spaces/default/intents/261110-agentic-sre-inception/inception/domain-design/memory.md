@@ -8,6 +8,7 @@
 
 ## Deviations
 <!-- example: 2026-05-29T10:14:32Z — skipped the optional caching layer the stage prose suggested; the dataset is small enough that it adds risk -->
+- 2026-12-01T23:59:18Z — Modified for ADR-0013 with no new questions: all 16 component boundaries were cloud-neutral, so only external dependencies and behaviour text changed (ADR-008). Deferred agent hosting (Container Apps or Foundry hosted agents) to Units Generation, since the stage says deployment topology is decided there. Dropped the incident-table target from ToolGovernance, which contradicted ADR-007.
 
 ## Tradeoffs
 <!-- example: 2026-05-29T10:14:32Z — picked TDD over BDD this run; the team is unit-first and the domain is well-understood -->
