@@ -49,9 +49,9 @@ variable "kubernetes_version" {
 }
 
 variable "node_vm_size" {
-  description = "AKS node size: 2 vCPUs, 8 GiB, x86-64. Standard_D2as_v4 because the subscription has no quota for the v5 families (ADR-0015). Standard_D2as_v6 also has quota, but its disks are NVMe only."
+  description = "AKS node size: 2 vCPUs, 8 GiB, x86-64. Standard_D2s_v4 because in East US 2 the subscription has no quota for the v5 families and may not use the AMD v4 and v5 sizes (ADR-0015). Standard_D2as_v6 is allowed too, but its disks are NVMe only."
   type        = string
-  default     = "Standard_D2as_v4"
+  default     = "Standard_D2s_v4"
 }
 
 variable "node_count" {
@@ -68,7 +68,7 @@ variable "node_count" {
 variable "rancher_vm_size" {
   description = "Size of the Rancher host: 2 vCPUs, 8 GiB, x86-64, with a SCSI disk controller (ADR-0015)."
   type        = string
-  default     = "Standard_D2as_v4"
+  default     = "Standard_D2s_v4"
 }
 
 variable "rancher_image_version" {
