@@ -271,12 +271,30 @@ fi
 
 # One subject, the GitHub environment: no pull_request and no branch subject,
 # so no job outside that environment can get a token.
-readonly subject="repo:$repository:environment:$PLAN_ENVIRONMENT"
+#
+# The subject's repository part is what GitHub itself reports for this
+# repository. With immutable subjects on, it carries the owner's and the
+# repository's numeric IDs (repo:<owner>@<id>/<name>@<id>), and Entra matches
+# the subject exactly, so the plain repo:<owner>/<name> form is refused with
+# AADSTS700213 (first plan run of PR 2a, 2026-12-03).
+subject_prefix="$(gh api "repos/$repository/actions/oidc/customization/sub" \
+  --jq '.sub_claim_prefix // empty' 2>/dev/null || true)"
+if [ -z "$subject_prefix" ]; then
+  subject_prefix="repo:$repository"
+fi
+readonly subject="$subject_prefix:environment:$PLAN_ENVIRONMENT"
+readonly credential_name="github-$PLAN_ENVIRONMENT"
+readonly credential_parameters="{\"name\":\"$credential_name\",\"issuer\":\"$GITHUB_ISSUER\",\"subject\":\"$subject\",\"audiences\":[\"$TOKEN_EXCHANGE_AUDIENCE\"],\"description\":\"GitHub Actions, environment $PLAN_ENVIRONMENT only\"}"
 existing_subject="$(az ad app federated-credential list --id "$plan_client_id" \
-  --query "[?subject=='$subject'].subject | [0]" --output tsv)"
+  --query "[?name=='$credential_name'].subject | [0]" --output tsv)"
 if [ -z "$existing_subject" ]; then
   az ad app federated-credential create --id "$plan_client_id" --only-show-errors --output none \
-    --parameters "{\"name\":\"github-$PLAN_ENVIRONMENT\",\"issuer\":\"$GITHUB_ISSUER\",\"subject\":\"$subject\",\"audiences\":[\"$TOKEN_EXCHANGE_AUDIENCE\"],\"description\":\"GitHub Actions, environment $PLAN_ENVIRONMENT only\"}"
+    --parameters "$credential_parameters"
+elif [ "$existing_subject" != "$subject" ]; then
+  # The credential exists with another subject: bring it to the current one.
+  az ad app federated-credential update --id "$plan_client_id" \
+    --federated-credential-id "$credential_name" --only-show-errors --output none \
+    --parameters "$credential_parameters"
 fi
 
 # Read-only on the subscription, plus the one action a plan cannot do without:
