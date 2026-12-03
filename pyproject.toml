@@ -33,6 +33,8 @@ dev = [
     "opentelemetry-sdk==1.45.1",
     "pytest>=9.2.0",
     "pytest-cov>=7.1.0",
+    # The tests of platform/ read the bundles' YAML (tests/u1/platform_bundles).
+    "pyyaml>=6.0.3",
     "ruff>=0.17.4",
 ]
 runtime = [

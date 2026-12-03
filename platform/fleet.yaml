@@ -1,12 +1,14 @@
 # The root bundle of the GitRepo sre-lab-platform, which reads paths: [platform]
-# on main (tools/lab/configure_rancher.py). It deploys the plain manifests of
-# platform/base through the overlay for the cluster's cloud (REQ-022): today the
-# demo's base feature flags (REQ-023, BR8.5).
+# on main (tools/lab/configure_rancher_azure.py). It deploys the plain manifests
+# of platform/base through the overlay for the cluster's cloud (REQ-022): the
+# demo's base feature flags (REQ-023, BR8.5) and, on Azure, the settings of the
+# AKS managed Prometheus add-on (REQ-024, platform/overlays/azure). Those two
+# ConfigMaps name kube-system themselves; everything else goes to otel-demo.
 #
 # Each subfolder with its own fleet.yaml is a separate bundle: otel-demo and
-# otel-collector. Fleet would still copy their files, and the alert rules and the
-# dashboard that Terraform reads, into this bundle, so .fleetignore leaves them
-# out. Only what the overlay builds is deployed.
+# otel-collector. Fleet would still copy their files, and the alert rules that
+# Terraform reads and the dashboard, into this bundle, so .fleetignore leaves
+# them out. Only what the overlay builds is deployed.
 name: sre-lab-demo-flags
 
 # The demo's bundle waits for this one through this label (dependsOn).
@@ -17,11 +19,18 @@ defaultNamespace: otel-demo
 
 helm:
   releaseName: sre-lab-demo-flags
+  # The two add-on ConfigMaps may already be in kube-system when this bundle is
+  # first installed (AKS or a person can create them). Helm refuses to install
+  # over an object that lacks its ownership annotations; with this, Fleet's
+  # first install adopts what is there and sets it to what Git says, as its
+  # upgrades always do (Fleet 0.16.3, shipped with Rancher 2.15.3). It applies
+  # to this bundle's three ConfigMaps and to nothing else.
+  takeOwnership: true
 
 targetCustomizations:
-  - name: aws
+  - name: azure
     clusterSelector:
       matchLabels:
-        cloud: aws
+        cloud: azure
     kustomize:
-      dir: overlays/aws
+      dir: overlays/azure

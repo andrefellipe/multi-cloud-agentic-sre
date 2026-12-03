@@ -25,15 +25,27 @@ agent a fresh token, so the token is replaced on every rebuild, well within its
    with no credentials, for clusters labelled ``cloud=azure`` (REQ-022);
 8. issues the ``sre-agent`` API token with a 30-day expiry, writes it to the Key
    Vault secret ``rancher-agent-token``, and deletes every other token of
-   ``sre-agent``, whoever issued it (REQ-050.1, REQ-103.1).
+   ``sre-agent``, whoever issued it (REQ-050.1, REQ-103.1);
+9. creates or updates the Secret ``otel-collector-azure``, key
+   ``connection-string``, in the namespace ``observability`` of the AKS cluster,
+   through Rancher's Kubernetes API for that cluster (REQ-024, ADR-0016). The
+   value is the connection string of the Application Insights resource
+   ``appi-sre-demo``, which the platform Collector's exporter signs in with. The
+   script reads it from Azure Resource Manager with your sign-in, before it
+   changes anything, and stops there when the resource does not exist or the
+   value does not look like a connection string. Fleet creates the namespace
+   when it deploys the Collector's bundle, so the script waits up to 10 minutes
+   for it and never creates it; if it does not appear, run the script again
+   once Fleet has deployed.
 
-It never prints a password, the Entra client secret, a session token or the
-agent's token. It does print one thing that is sensitive: the cluster
-registration command of step 6, which you have to run. That command holds a
-registration token and Rancher's host name, so run it and paste it nowhere; the
-script says so each time it prints it. It makes no write to the AKS cluster:
-you apply the registration manifest yourself. Its admin session is logged out
-when the run ends, whether it succeeds or fails.
+It never prints a password, the Entra client secret, the connection string, a
+session token or the agent's token. It does print one thing that is sensitive:
+the cluster registration command of step 6, which you have to run. That command
+holds a registration token and Rancher's host name, so run it and paste it
+nowhere; the script says so each time it prints it. The Secret of step 9 is the
+script's one write to the AKS cluster, and the one object there that Git does
+not describe; you apply the registration manifest yourself. Its admin session
+is logged out when the run ends, whether it succeeds or fails.
 The settings are names, URLs and IDs, never secrets; they come from Terraform:
 
     tools/tf.sh permanent output -json rancher_configuration \\
@@ -49,6 +61,7 @@ run it again), 2 on a usage error.
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import re
 import secrets
@@ -93,6 +106,21 @@ MILLISECONDS_PER_DAY = 86_400_000
 GUID = re.compile(r"^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$")
 VAULT_URL = re.compile(r"^https://[a-z0-9-]{3,24}\.vault\.azure\.net/?$")
 RANCHER_URL = re.compile(r"^https://[a-z0-9]([a-z0-9.-]*[a-z0-9])?$")
+# The resource ID of an Application Insights component, as azurerm writes it.
+COMPONENT_ID = re.compile(
+    r"^/subscriptions/[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"
+    r"/resourceGroups/[A-Za-z0-9._()-]{1,90}"
+    r"/providers/Microsoft\.Insights/components/[A-Za-z0-9._()-]{1,255}$"
+)
+INGESTION_ENDPOINT = re.compile(r"^https://[a-z0-9]([a-z0-9.-]*[a-z0-9])?/?$")
+RESOURCE_MANAGER = "https://management.azure.com"
+RESOURCE_MANAGER_SCOPE = "https://management.azure.com/.default"
+# Microsoft.Insights/components, whose properties.ConnectionString is read-only.
+COMPONENTS_API_VERSION = "2020-02-02"
+# What platform/otel-collector/values-azure.yaml names (secretKeyRef).
+COLLECTOR_NAMESPACE = "observability"
+COLLECTOR_SECRET_NAME = "otel-collector-azure"  # noqa: S105 (a Secret's name, not a value)
+COLLECTOR_SECRET_KEY = "connection-string"  # noqa: S105 (a key's name, not a value)
 
 
 class ConfigureError(Exception):
@@ -114,6 +142,8 @@ class Settings:
     operator_object_id: str
     key_vault_url: str
     rancher_key_vault_url: str
+    # The resource ID of appi-sre-demo: an identifier, not its connection string.
+    demo_telemetry_component_id: str
     # Names of Key Vault secrets (the values never appear in this file).
     admin_credential_name: str = "rancher-bootstrap-password"
     entra_credential_name: str = "rancher-entra-client-secret"
@@ -129,6 +159,9 @@ class Settings:
     fleet_path: str = "platform"
     token_ttl_days: int = 30
     wait_seconds: float = 1800.0
+    # How long step 9 waits for Fleet to create the Collector's namespace, at
+    # most; never longer than wait_seconds.
+    namespace_wait_seconds: float = 600.0
     poll_seconds: float = 10.0
 
     @property
@@ -201,6 +234,93 @@ class KeyVaultSecrets:
 
     def set(self, vault_url: str, name: str, value: str) -> None:
         self._client(vault_url).set_secret(name, value)
+
+
+def _cli_token() -> str:
+    """Return a Resource Manager token for your own ``az login`` sign-in."""
+    return str(AzureCliCredential().get_token(RESOURCE_MANAGER_SCOPE).token)
+
+
+def _is_connection_string(value: str) -> bool:
+    """Return True when ``value`` has the form of an Application Insights connection string.
+
+    That is ``Key=Value`` pairs joined by semicolons, with no white space, an
+    ``InstrumentationKey`` that is a GUID and an HTTPS ``IngestionEndpoint``.
+    """
+    if not value or any(character.isspace() for character in value):
+        return False
+    fields = dict(part.split("=", 1) for part in value.split(";") if "=" in part)
+    return bool(
+        GUID.fullmatch(fields.get("InstrumentationKey", ""))
+        and INGESTION_ENDPOINT.fullmatch(fields.get("IngestionEndpoint", ""))
+    )
+
+
+class ResourceManager:
+    """Azure Resource Manager through your own ``az login`` sign-in, for one read.
+
+    The token source and the transport are replaced in tests. Errors name the
+    resource and the HTTP status only, never a response body.
+    """
+
+    def __init__(
+        self,
+        token: Callable[[], str] | None = None,
+        transport: httpx.BaseTransport | None = None,
+    ) -> None:
+        self._token = token or _cli_token
+        self._transport = transport
+
+    def connection_string(self, component_id: str, console: Console) -> str:
+        """Return the connection string of an Application Insights resource (ADR-0016).
+
+        The value is registered with ``console`` before anything else is done
+        with it, and refused unless it looks like a connection string.
+        """
+        name = component_id.rsplit("/", 1)[-1]
+        try:
+            bearer = console.secret(self._token())
+        except AzureError as error:
+            raise ConfigureError(
+                "could not get a Resource Manager token from your az login sign-in: "
+                f"{type(error).__name__}"
+            ) from error
+        try:
+            with httpx.Client(
+                base_url=RESOURCE_MANAGER, transport=self._transport, timeout=30.0
+            ) as client:
+                response = client.get(
+                    component_id,
+                    params={"api-version": COMPONENTS_API_VERSION},
+                    headers={"Authorization": f"Bearer {bearer}", "Accept": "application/json"},
+                )
+        except httpx.HTTPError as error:
+            raise ConfigureError(
+                f"reading the Application Insights resource {name} failed: {type(error).__name__}"
+            ) from error
+        if response.status_code == 404:
+            raise ConfigureError(
+                f"the Application Insights resource {name} does not exist yet. Apply "
+                "infra/azure/permanent from the merged main, then run this again"
+            )
+        if response.status_code != 200:
+            raise ConfigureError(
+                f"reading the Application Insights resource {name} failed: "
+                f"HTTP {response.status_code}"
+            )
+        try:
+            payload = response.json()
+        except ValueError:
+            payload = None
+        properties = payload.get("properties") if isinstance(payload, dict) else None
+        found = properties.get("ConnectionString") if isinstance(properties, dict) else None
+        value = console.secret(found) if isinstance(found, str) else ""
+        if not _is_connection_string(value):
+            raise ConfigureError(
+                f"Azure returned no usable connection string for {name}: it is empty or "
+                "malformed, so nothing was written"
+            )
+        return value
 
 
 def _items(collection: JSON) -> list[JSON]:
@@ -683,6 +803,72 @@ def ensure_gitrepo(api: RancherAPI, settings: Settings, console: Console) -> Non
     console.say(f"Fleet: GitRepo {settings.gitrepo_name} corrected.")
 
 
+def ensure_collector_secret(
+    api: RancherAPI,
+    cluster_id: str,
+    connection_string: str,
+    settings: Settings,
+    clock: Clock,
+    console: Console,
+) -> None:
+    """Create or update the Collector's Secret on the AKS cluster (REQ-024, ADR-0016).
+
+    It goes through Rancher's Kubernetes API proxy for the cluster, with the
+    admin session. The namespace belongs to Fleet's Helm release of the
+    Collector, so it is waited for and never created here. The Secret holds
+    one key and is written only when it is missing or differs.
+    """
+    namespace = f"/k8s/clusters/{cluster_id}/api/v1/namespaces/{COLLECTOR_NAMESPACE}"
+    deadline = clock.monotonic() + min(settings.wait_seconds, settings.namespace_wait_seconds)
+    waiting = False
+    while api.get_optional(namespace) is None:
+        if clock.monotonic() >= deadline:
+            raise ConfigureError(
+                f"the namespace {COLLECTOR_NAMESPACE} is not on {settings.cluster_name} yet, so "
+                f"the Secret {COLLECTOR_SECRET_NAME} was not written. Fleet creates the namespace "
+                "when it deploys the Collector's bundle; run this script again once Fleet has "
+                "deployed"
+            )
+        if not waiting:
+            console.say(f"Waiting for Fleet to create the namespace {COLLECTOR_NAMESPACE} ...")
+            waiting = True
+        clock.sleep(settings.poll_seconds)
+
+    encoded = console.secret(base64.b64encode(connection_string.encode()).decode("ascii"))
+    wanted = {COLLECTOR_SECRET_KEY: encoded}
+    path = f"{namespace}/secrets/{COLLECTOR_SECRET_NAME}"
+    existing = api.get_optional(path)
+    if existing is None:
+        api.post(
+            f"{namespace}/secrets",
+            {
+                "apiVersion": "v1",
+                "kind": "Secret",
+                "metadata": {"name": COLLECTOR_SECRET_NAME, "namespace": COLLECTOR_NAMESPACE},
+                "type": "Opaque",
+                "data": wanted,
+            },
+        )
+        console.say(f"Secret {COLLECTOR_SECRET_NAME}: created in {COLLECTOR_NAMESPACE}.")
+        return
+    current = existing.get("data")
+    if isinstance(current, dict):
+        for value in current.values():
+            if isinstance(value, str):
+                console.secret(value)
+    if current == wanted:
+        return
+    # The whole object goes back with its resourceVersion, so a change made
+    # between the read and this write is refused, not overwritten.
+    replaced = {key: value for key, value in existing.items() if key != "stringData"}
+    api.put(path, {**replaced, "data": wanted})
+    console.say(
+        f"Secret {COLLECTOR_SECRET_NAME}: updated in {COLLECTOR_NAMESPACE}. Running Collector "
+        "pods keep the old value until they restart: kubectl --namespace "
+        f"{COLLECTOR_NAMESPACE} rollout restart deployment otel-collector"
+    )
+
+
 def rotate_agent_token(
     agent_password: str,
     store: SecretStore,
@@ -732,6 +918,7 @@ def rotate_agent_token(
 def configure(
     settings: Settings,
     store: SecretStore,
+    resource_manager: ResourceManager,
     clock: Clock,
     console: Console,
     transport: httpx.BaseTransport | None = None,
@@ -758,6 +945,11 @@ def configure(
             "(docs/runbooks, or the PR description's steps)",
         )
     )
+    # Read with the other inputs, before any change: a missing resource or a
+    # malformed value stops the run here (it registers the value itself).
+    connection_string = resource_manager.connection_string(
+        settings.demo_telemetry_component_id, console
+    )
     admin_session = console.secret(login(url, "admin", password, transport))
     agent_password = console.secret(secrets.token_urlsafe(32))
     with RancherAPI(url, admin_session, console, transport) as api:
@@ -774,6 +966,9 @@ def configure(
             ensure_cluster_active(api, cluster_id, settings, clock, console)
             ensure_gitrepo(api, settings, console)
             rotate_agent_token(agent_password, store, settings, console, transport)
+            # Last: it waits for Fleet, which the GitRepo above set to work, and
+            # a namespace that is late must not hold back the agent's token.
+            ensure_collector_secret(api, cluster_id, connection_string, settings, clock, console)
         finally:
             # Also when a step failed: an admin session must not stay valid
             # after the run.
@@ -796,6 +991,7 @@ def load_settings(text: str) -> Settings:
         "operator_object_id": GUID,
         "key_vault_url": VAULT_URL,
         "rancher_key_vault_url": VAULT_URL,
+        "demo_telemetry_component_id": COMPONENT_ID,
     }
     values: dict[str, str] = {}
     for key, pattern in checks.items():
@@ -810,6 +1006,7 @@ def load_settings(text: str) -> Settings:
         operator_object_id=values["operator_object_id"],
         key_vault_url=values["key_vault_url"],
         rancher_key_vault_url=values["rancher_key_vault_url"],
+        demo_telemetry_component_id=values["demo_telemetry_component_id"],
     )
 
 
@@ -840,6 +1037,7 @@ def main(
     argv: Sequence[str] | None = None,
     *,
     store: SecretStore | None = None,
+    resource_manager: ResourceManager | None = None,
     clock: Clock | None = None,
     transport: httpx.BaseTransport | None = None,
     stdin: TextIO | None = None,
@@ -859,7 +1057,14 @@ def main(
             branch=args.branch,
             wait_seconds=args.wait_minutes * 60,
         )
-        configure(settings, store or KeyVaultSecrets(), clock or Clock(), console, transport)
+        configure(
+            settings,
+            store or KeyVaultSecrets(),
+            resource_manager or ResourceManager(),
+            clock or Clock(),
+            console,
+            transport,
+        )
     except ConfigureError as error:
         console.error(
             f"{error}. Nothing after this step ran; run the script again once it is fixed."

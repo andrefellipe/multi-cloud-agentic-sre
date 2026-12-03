@@ -1,6 +1,6 @@
 # The platform OpenTelemetry Collector, from the contrib distribution's Helm chart
 # pinned by version (REQ-024, REQ-112.1). values.yaml is how it runs on any
-# cluster; values-aws.yaml is what it does on a cluster labelled cloud=aws.
+# cluster; values-azure.yaml is what it does on a cluster labelled cloud=azure.
 name: sre-lab-otel-collector
 
 labels:
@@ -21,10 +21,10 @@ helm:
   disablePreProcess: true
 
 targetCustomizations:
-  - name: aws
+  - name: azure
     clusterSelector:
       matchLabels:
-        cloud: aws
+        cloud: azure
     helm:
       valuesFiles:
-        - values-aws.yaml
+        - values-azure.yaml
