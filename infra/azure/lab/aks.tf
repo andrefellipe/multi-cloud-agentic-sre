@@ -101,9 +101,9 @@ resource "azurerm_kubernetes_cluster" "lab" {
     mode = "Manual"
   }
 
-  # The managed Prometheus add-on. PR 3 adds the Azure Monitor workspace and
-  # associates its data collection rule with this cluster; until then the
-  # add-on's agents run and send nothing.
+  # The managed Prometheus add-on. monitoring.tf associates the cluster with the
+  # permanent layer's data collection rule; what the add-on scrapes is set in
+  # Git (platform/overlays/azure).
   monitor_metrics {
     annotations_allowed = null
     labels_allowed      = null

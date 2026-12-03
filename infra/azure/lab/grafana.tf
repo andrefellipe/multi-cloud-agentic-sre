@@ -5,8 +5,9 @@
 # Sign-in is Entra ID, with no secret. API keys and service accounts stay off:
 # the dashboard is loaded by you, signed in as yourself.
 #
-# PR 3 adds what does not exist yet: the Azure Monitor workspace integration,
-# and the workspace identity's Monitoring Reader role on each data source.
+# The integration below makes Grafana add a Prometheus data source for the
+# Azure Monitor workspace, signed in as Grafana's own identity. Its reader
+# roles are in monitoring.tf.
 
 resource "azurerm_dashboard_grafana" "lab" {
   name                  = "amg-sre-lab"
@@ -23,6 +24,10 @@ resource "azurerm_dashboard_grafana" "lab" {
 
   identity {
     type = "SystemAssigned"
+  }
+
+  azure_monitor_workspace_integrations {
+    resource_id = local.permanent.monitor_workspace_id
   }
 
   tags = local.tags
