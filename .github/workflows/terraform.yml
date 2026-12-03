@@ -3,8 +3,14 @@
 #
 # Runs on every pull request, so its two required checks, terraform-fmt-validate
 # and terraform-plan, always report. The jobs work only when the pull request
-# changes infra/, this workflow or the plan check, and only on the roots that
-# exist; otherwise they do nothing and pass.
+# changes a Terraform input (REQ-152), this workflow or the plan check, and
+# only on the roots that exist; otherwise they do nothing and pass. Terraform
+# inputs are the .tf, .tfvars, .tftest.hcl and .terraform.lock.hcl files under
+# infra/, the templates/ folders there, and the two files outside infra/ that a
+# root reads (the Key Vault helper and the alert rules). A README or a script
+# under infra/ is not an input, so it does not wait for a plan and an approval.
+# There is deliberately no `paths:` filter under `on:`: a workflow that does not
+# start never reports, and its required checks would block the merge.
 #
 # terraform-fmt-validate runs PR code with no cloud access and no OIDC token:
 # fmt -check, then validate after an init with no backend, from the committed
@@ -85,8 +91,22 @@ jobs:
         id: roots
         run: |
           # HEAD is the pull request merged into its base, and HEAD^1 is that base.
-          if [ -z "$(git diff --name-only HEAD^1 HEAD -- infra .github/workflows/terraform.yml tools/ci/check_plan.py)" ]; then
-            echo "::notice::This pull request does not change infra/, so Terraform is not checked."
+          # In a git pathspec, * also matches /, so infra/*.tf covers every depth.
+          # Keep the last two in step with the file() and filebase64() calls in
+          # infra/azure/permanent/monitoring.tf and infra/azure/lab/rancher.tf.
+          inputs=(
+            'infra/*.tf'
+            'infra/*.tfvars'
+            'infra/*.tftest.hcl'
+            'infra/*/.terraform.lock.hcl'
+            'infra/*/templates/*'
+            platform/alerts/demo-fault.yaml
+            tools/lab/rancher_host/key_vault.py
+            .github/workflows/terraform.yml
+            tools/ci/check_plan.py
+          )
+          if [ -z "$(git diff --name-only HEAD^1 HEAD -- "${inputs[@]}")" ]; then
+            echo "::notice::This pull request changes no Terraform input, so Terraform is not checked."
             echo "roots=" >> "$GITHUB_OUTPUT"
             echo "plan_roots=" >> "$GITHUB_OUTPUT"
             exit 0
