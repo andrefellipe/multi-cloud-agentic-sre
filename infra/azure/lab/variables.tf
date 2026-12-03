@@ -71,6 +71,23 @@ variable "rancher_vm_size" {
   default     = "Standard_D2s_v4"
 }
 
+variable "rancher_shutdown_time" {
+  description = "The time each day at which Azure stops and deallocates the Rancher host, as HHmm in rancher_shutdown_timezone (REQ-131). Start the host again with `az vm start --resource-group rg-sre-lab --name vm-sre-rancher`."
+  type        = string
+  default     = "0300"
+
+  validation {
+    condition     = can(regex("^([01][0-9]|2[0-3])[0-5][0-9]$", var.rancher_shutdown_time))
+    error_message = "Give a time as four digits from 0000 to 2359, such as 0300."
+  }
+}
+
+variable "rancher_shutdown_timezone" {
+  description = "The time zone of rancher_shutdown_time, as a Windows time zone name, which is what Azure's schedules take: for example `UTC` or `E. South America Standard Time`."
+  type        = string
+  default     = "UTC"
+}
+
 variable "rancher_image_version" {
   description = "Exact version of Canonical's Ubuntu 24.04 LTS image (offer ubuntu-24_04-lts, SKU server) for the Rancher host. You pin it for each plan: tools/tf.sh refuses to plan or apply this layer unless TF_VAR_rancher_image_version is set in your terminal to an exact version, and it is never read from App Configuration. List the versions with `az vm image list --publisher Canonical --offer ubuntu-24_04-lts --sku server --all --location eastus2 --query \"[].version\" --output tsv | sort | tail -n 1` and take that line. The default `latest` exists only so that the terraform workflow's placeholder plan, which never applies, has a value; Azure retires old image versions, so no exact version can be a lasting default."
   type        = string

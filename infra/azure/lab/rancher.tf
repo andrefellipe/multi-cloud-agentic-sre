@@ -135,6 +135,30 @@ resource "azurerm_linux_virtual_machine" "rancher" {
   depends_on = [azurerm_subnet_network_security_group_association.rancher]
 }
 
+# REQ-131: Azure stops and deallocates the Rancher host every night, so a lab
+# left up does not pay for this machine around the clock. Deallocated, the VM
+# costs only its disk and its public address. Nothing starts it again: you do,
+# with `az vm start --resource-group rg-sre-lab --name vm-sre-rancher`, and K3s
+# and Rancher come back as services. The AKS nodes are not covered: AKS has no
+# schedule of its own, so `tools/tf.sh lab destroy` is still what ends the
+# lab's cost.
+resource "azurerm_dev_test_global_vm_shutdown_schedule" "rancher" {
+  virtual_machine_id = azurerm_linux_virtual_machine.rancher.id
+  location           = local.location
+  enabled            = true
+
+  daily_recurrence_time = var.rancher_shutdown_time
+  timezone              = var.rancher_shutdown_timezone
+
+  # No warning mail: it would need your address in this layer, and the
+  # schedule is fixed and written here.
+  notification_settings {
+    enabled = false
+  }
+
+  tags = local.tags
+}
+
 # rancher.lab.<your domain>, in the permanent layer's zone, re-pointed at each
 # rebuild. The record belongs to this layer and goes with it at teardown.
 resource "azurerm_dns_a_record" "rancher" {
