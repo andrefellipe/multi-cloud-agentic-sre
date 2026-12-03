@@ -72,7 +72,7 @@ variable "rancher_vm_size" {
 }
 
 variable "rancher_shutdown_time" {
-  description = "The time each day at which Azure stops and deallocates the Rancher host, as HHmm in rancher_shutdown_timezone (REQ-131). Start the host again with `az vm start --resource-group rg-sre-lab --name vm-sre-rancher`."
+  description = "The time each day at which Azure stops and deallocates the Rancher host, as HHmm in rancher_shutdown_timezone (REQ-131). Start the host again with `az vm start --resource-group rg-sre-lab-env --name vm-sre-rancher`."
   type        = string
   default     = "0300"
 

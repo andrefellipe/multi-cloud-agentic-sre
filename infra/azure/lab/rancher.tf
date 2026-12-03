@@ -138,7 +138,7 @@ resource "azurerm_linux_virtual_machine" "rancher" {
 # REQ-131: Azure stops and deallocates the Rancher host every night, so a lab
 # left up does not pay for this machine around the clock. Deallocated, the VM
 # costs only its disk and its public address. Nothing starts it again: you do,
-# with `az vm start --resource-group rg-sre-lab --name vm-sre-rancher`, and K3s
+# with `az vm start --resource-group rg-sre-lab-env --name vm-sre-rancher`, and K3s
 # and Rancher come back as services. The AKS nodes are not covered: AKS has no
 # schedule of its own, so `tools/tf.sh lab destroy` is still what ends the
 # lab's cost.
