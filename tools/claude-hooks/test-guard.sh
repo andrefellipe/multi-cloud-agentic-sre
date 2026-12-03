@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Tests for guard-bash.sh. Runs locally and in CI (methodology-checks).
+# shellcheck disable=SC2016  # the cases are literal command text; nothing in them should expand
 set -u
 here="$(cd "$(dirname "$0")" && pwd)"
 tmp="$(mktemp -d)"
@@ -226,7 +227,8 @@ check 2 "git commit -m 'docs: explain kubectl apply'"
 # It fails closed when it cannot read the command as text
 printf '{"tool_input":{"command":"echo \377\376 ; terraform apply"}}' |
   CLAUDE_PROJECT_DIR="$tmp" LC_ALL=en_US.UTF-8 bash "$here/guard-bash.sh" >/dev/null 2>&1
-if [ "$?" -eq 2 ]; then
+got=$?
+if [ "$got" -eq 2 ]; then
   pass=$((pass + 1))
 else
   fail=$((fail + 1))
@@ -236,7 +238,8 @@ fi
 # Empty input and input with no command are allowed, with exit 0
 for odd in '' '{}' 'not json'; do
   printf '%s' "$odd" | CLAUDE_PROJECT_DIR="$tmp" bash "$here/guard-bash.sh" >/dev/null 2>&1
-  if [ "$?" -eq 0 ]; then
+  got=$?
+  if [ "$got" -eq 0 ]; then
     pass=$((pass + 1))
   else
     fail=$((fail + 1))

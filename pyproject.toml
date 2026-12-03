@@ -69,12 +69,6 @@ default-groups = ["dev", "runtime"]
 target-version = "py312"
 line-length = 100
 
-[tool.ruff.format]
-# tools/ci/check_pr_body.py predates u1 and belongs to u2 (GuardrailCiGate). It
-# passes the lint rules but misses one blank line the formatter wants; u1 does
-# not change it.
-exclude = ["tools/ci/check_pr_body.py"]
-
 [tool.ruff.lint]
 select = [
     "E",   # pycodestyle errors
@@ -100,9 +94,6 @@ python_version = "3.12"
 strict = true
 warn_unreachable = true
 plugins = ["pydantic.mypy"]
-# tools/ci/check_pr_body.py predates u1 and belongs to u2 (GuardrailCiGate),
-# which brings it under these checks. u1 does not change it.
-exclude = ['^tools/ci/check_pr_body\.py$']
 
 [tool.pydantic-mypy]
 init_forbid_extra = true
@@ -118,8 +109,6 @@ xfail_strict = true
 
 [tool.coverage.run]
 source = ["agents", "tools"]
-# Same reason as the mypy exclude above: u2 owns this script and its tests.
-omit = ["tools/ci/check_pr_body.py"]
 
 [tool.coverage.report]
 # The project floor (REQ-150.1). Never lower it to make a build pass.

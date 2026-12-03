@@ -1,19 +1,44 @@
+# Methodology checks: the guard hook's tests and the pull request description.
+#
+# Runs on every pull request, so its check always reports and can be required
+# (the `pr-evidence` status in the `main` ruleset). It runs PR code with no
+# cloud or cluster access and no secrets. `edited` is in the trigger list so
+# that fixing a description re-runs the check.
+#
+# The PR's own copy of the scripts is what runs. That is safe while only the
+# owner opens pull requests; the guardrails unit (u2, REQ-008) moves these
+# checks to `main`'s copy before an agent account opens any.
 name: methodology-checks
 
 on:
   pull_request:
     types: [opened, edited, synchronize, reopened, ready_for_review]
 
-permissions:
-  contents: read
+permissions: {}
+
+concurrency:
+  group: methodology-checks-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
 
 jobs:
   pr-evidence:
-    runs-on: ubuntu-latest
+    name: pr-evidence
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
     steps:
-      - uses: actions/checkout@v5
+      - name: Check out the code
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
       - name: Guardrail hook tests
         run: bash tools/claude-hooks/test-guard.sh
+
       - name: PR description has AI involvement and requirement IDs
         env:
           PR_BODY: ${{ github.event.pull_request.body }}
