@@ -80,5 +80,33 @@ output "rancher_configuration" {
     operator_object_id    = var.operator_object_id
     key_vault_url         = azurerm_key_vault.lab.vault_uri
     rancher_key_vault_url = azurerm_key_vault.rancher.vault_uri
+    # The resource ID of appi-sre-demo, not its connection string: the script
+    # reads the string from Azure with your sign-in at run time (ADR-0016).
+    demo_telemetry_component_id = azurerm_application_insights.demo.id
   }
 }
+
+# --- Telemetry (plan Step 17) ---------------------------------------------------
+# Resource IDs hold the subscription ID, so they are sensitive too.
+
+output "monitor_workspace_id" {
+  description = "The Azure Monitor workspace (managed Prometheus): the lab layer gives Grafana its integration and reader roles on it."
+  value       = azurerm_monitor_workspace.lab.id
+  sensitive   = true
+}
+
+output "prometheus_data_collection_rule_id" {
+  description = "The data collection rule the lab layer associates the AKS cluster with."
+  value       = azurerm_monitor_data_collection_rule.prometheus.id
+  sensitive   = true
+}
+
+output "log_analytics_workspace_id" {
+  description = "The Log Analytics workspace's resource ID: the lab layer gives Grafana its reader role on it."
+  value       = azurerm_log_analytics_workspace.lab.id
+  sensitive   = true
+}
+
+# The connection string of appi-sre-demo is deliberately not an output: the lab
+# layer and CI read this layer's outputs, and neither needs it. The Rancher
+# configuration script reads it from Azure (rancher_configuration, above).

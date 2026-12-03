@@ -1,0 +1,20 @@
+# The cloud=azure overlay: what the root bundle (platform/fleet.yaml) deploys to
+# clusters labelled cloud=azure (REQ-022). It takes the shared base as it is,
+# adds what only an AKS cluster needs, and labels what it deploys with the cloud.
+#
+# The two additions configure the AKS managed Prometheus add-on, which reads
+# them from kube-system by these exact names (REQ-024, REQ-130.2):
+# - prometheus-scrape.yaml: scrape the platform Collector, and keep only the
+#   allow-listed metrics;
+# - prometheus-settings.yaml: scrape none of the add-on's default targets.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - ../../base
+  - prometheus-scrape.yaml
+  - prometheus-settings.yaml
+
+labels:
+  - pairs:
+      cloud: azure

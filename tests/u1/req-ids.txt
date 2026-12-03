@@ -77,3 +77,12 @@ REQ-102.1
 # REQ-130, REQ-152) is checked by terraform validate and the plan in CI, which
 # this pytest-only list does not read.
 REQ-021
+
+# Azure build, PR 3 (feat/REQ-023-demo-telemetry-alerts): tests/u1/platform_bundles/,
+# which reads the Fleet bundles, the alert rules and the dashboard under
+# platform/. They also cite REQ-022 and REQ-030, listed above. The Terraform of
+# the telemetry stores and the rule groups is checked by terraform validate and
+# the plan in CI; the bundles are rendered by the platform-render workflow.
+REQ-023
+REQ-024
+REQ-130.2

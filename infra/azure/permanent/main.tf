@@ -3,11 +3,12 @@
 # never touches it. The lab layer reads this layer's outputs; this layer never
 # refers to the lab layer (SC-5).
 #
-# This PR holds the base: the resource group, the DNS child zone, the two Key
+# It holds the base (the resource group, the DNS child zone, the two Key
 # Vaults, the Rancher host's identity, the Entra app registrations and the
-# budget. Later PRs add to it: the Azure Monitor workspace, rule groups and
-# action groups (PR 3); Service Bus, Cosmos DB and the function apps (PR 4); the
-# Foundry resource, the registry and the tool gateway (PR 5).
+# budget) and the telemetry stores, the demo's alert rules and their action
+# group (monitoring.tf). Later PRs add to it: Service Bus, Cosmos DB, the
+# function apps and the operations alerts (PR 4); the Foundry resource, the
+# registry and the tool gateway (PR 5).
 #
 # infra/azure/bootstrap.sh, not this root, creates the state storage, the App
 # Configuration store and the CI plan identity.

@@ -5,7 +5,9 @@
 # With no Python project yet, every step after the first is skipped.
 #
 # It runs PR code, so it has no cloud access and only reads the repository.
-# Actions are pinned by commit SHA (REQ-112.1).
+# Actions are pinned by commit SHA (REQ-112.1). promtool, which the alert rule
+# tests run, is downloaded from the Prometheus release pinned below and used
+# only after its SHA-256 matches.
 name: python-quality
 
 on:
@@ -61,6 +63,26 @@ jobs:
       - name: Install the locked environment
         if: steps.project.outputs.present == 'true'
         run: uv sync --locked
+
+      # The tests of platform/alerts run promtool on the rule fixtures, and fail
+      # here, where CI is set, when it is missing (REQ-030).
+      - name: Install promtool, pinned and checked (REQ-112.1)
+        if: steps.project.outputs.present == 'true'
+        env:
+          PROMETHEUS_VERSION: "3.16.0"
+          # SHA-256 of prometheus-3.16.0.linux-amd64.tar.gz, from the release's sha256sums.txt.
+          PROMETHEUS_SHA256: "68727009472a2c02e1ff7f062fd5b3e637285bffc8fc2d340c76fb449d6e0f34"
+        run: |
+          archive="prometheus-${PROMETHEUS_VERSION}.linux-amd64.tar.gz"
+          curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
+            --output "$RUNNER_TEMP/$archive" \
+            "https://github.com/prometheus/prometheus/releases/download/v${PROMETHEUS_VERSION}/$archive"
+          echo "${PROMETHEUS_SHA256}  $RUNNER_TEMP/$archive" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/promtool"
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/promtool" --strip-components=1 \
+            "prometheus-${PROMETHEUS_VERSION}.linux-amd64/promtool"
+          echo "$RUNNER_TEMP/promtool" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/promtool/promtool" --version
 
       - name: Ruff lint and format check
         if: steps.project.outputs.present == 'true'

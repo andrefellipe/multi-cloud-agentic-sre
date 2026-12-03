@@ -1,0 +1,64 @@
+# Settings of the AKS managed Prometheus add-on (REQ-130.2, SC-4). The add-on
+# reads the ConfigMap ama-metrics-settings-configmap in kube-system; the layout
+# is schema v2 of Azure's own template (Azure/prometheus-collector,
+# otelcollector/configmaps/ama-metrics-settings-configmap.yaml, read on
+# 2026-12-03).
+#
+# Every default target is off. Left on, the add-on would scrape the kubelet,
+# cAdvisor, kube-state-metrics and the node exporter on its own, and those
+# series would count against the 2,000 the lab allows. The only metrics the
+# cluster sends are those of the scrape job in prometheus-scrape.yaml. u5 turns
+# on what its queries need, with a keep list.
+#
+# cluster_alias stays empty, so the cluster label is the AKS cluster's name.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ama-metrics-settings-configmap
+  namespace: kube-system
+data:
+  schema-version: v2
+  config-version: ver1
+  cluster-metrics: |-
+    default-targets-scrape-enabled: |-
+      kubelet = false
+      coredns = false
+      cadvisor = false
+      kubeproxy = false
+      apiserver = false
+      kubestate = false
+      nodeexporter = false
+      windowsexporter = false
+      windowskubeproxy = false
+      kappiebasic = false
+      networkobservabilityRetina = false
+      networkobservabilityHubble = false
+      networkobservabilityCilium = false
+      acstor-capacity-provisioner = false
+      acstor-metrics-exporter = false
+      local-csi-driver = false
+      ztunnel = false
+      istio-cni = false
+      dcgmexporter = false
+      prometheuscollectorhealth = false
+    pod-annotation-based-scraping: |-
+      podannotationnamespaceregex = ""
+    minimal-ingestion-profile: |-
+      enabled = true
+  controlplane-metrics: |-
+    default-targets-scrape-enabled: |-
+      apiserver = false
+      cluster-autoscaler = false
+      node-auto-provisioning = false
+      kube-scheduler = false
+      kube-controller-manager = false
+      etcd = false
+      istio = false
+    minimal-ingestion-profile: |-
+      enabled = true
+  prometheus-collector-settings: |-
+    cluster_alias = ""
+    debug-mode = false
+    https_config = true
+    secrets_access_namespaces = ""
+    deny_fs_access_through_sms = false

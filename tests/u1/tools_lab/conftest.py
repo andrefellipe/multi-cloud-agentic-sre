@@ -165,6 +165,21 @@ def _error(status: int, code: str) -> httpx.Response:
     return httpx.Response(status, json={"type": "error", "code": code, "message": code.lower()})
 
 
+def _kube_status(status: int, reason: str) -> httpx.Response:
+    """A failure as the Kubernetes API reports it: a Status object."""
+    return httpx.Response(
+        status,
+        json={
+            "kind": "Status",
+            "apiVersion": "v1",
+            "status": "Failure",
+            "reason": reason,
+            "code": status,
+            "message": reason.lower(),
+        },
+    )
+
+
 def _collection(items: list[JSON]) -> httpx.Response:
     return httpx.Response(200, json={"type": "collection", "data": items})
 
@@ -202,6 +217,11 @@ class FakeRancher:
     crtbs: dict[str, JSON] = field(default_factory=dict)
     registration_tokens: dict[str, JSON] = field(default_factory=dict)
     gitrepos: dict[str, JSON] = field(default_factory=dict)
+    # The imported cluster's own Kubernetes API, behind /k8s/clusters/<id>:
+    # how many reads of a namespace answer 404 before Fleet has created it
+    # (None for never), and its Secrets, keyed namespace/name.
+    namespace_polls_until_created: int | None = 0
+    kube_secrets: dict[str, JSON] = field(default_factory=dict)
     calls: list[tuple[str, str]] = field(default_factory=list)
     issued_bearers: list[str] = field(default_factory=list)
     commands_handed_out: int = 0
@@ -303,6 +323,8 @@ class FakeRancher:
             return self._tokens(method, parts, params, body, caller)
         if caller != "user-admin":
             return _error(403, "Forbidden")
+        if parts[:2] == ["k8s", "clusters"]:
+            return self._kubernetes(method, parts, body)
         if parts[:2] == ["v3", "settings"]:
             return self._settings(method, parts[2], body)
         if parts[:2] in (
@@ -494,6 +516,49 @@ class FakeRancher:
             self.gitrepos[key] = body
         return httpx.Response(200, json=self.gitrepos[key])
 
+    def _kubernetes(self, method: str, parts: list[str], body: JSON) -> httpx.Response:
+        """Rancher's proxy to an imported cluster's Kubernetes API, for namespaces and Secrets.
+
+        Paths are /k8s/clusters/<id>/api/v1/namespaces/<namespace>[/secrets[/<name>]].
+        Answers have the Kubernetes shapes: the object itself, or a Status with
+        the HTTP code. As the API server does, a write to a namespace that does
+        not exist is a 404, and an update with a stale resourceVersion is a 409.
+        """
+        if parts[2] not in self.clusters or parts[3:6] != ["api", "v1", "namespaces"]:
+            return _kube_status(404, "NotFound")
+        namespace = parts[6]
+        if len(parts) == 7:
+            if self.namespace_polls_until_created is None:
+                return _kube_status(404, "NotFound")
+            if self.namespace_polls_until_created > 0:
+                self.namespace_polls_until_created -= 1
+                return _kube_status(404, "NotFound")
+            return httpx.Response(
+                200, json={"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": namespace}}
+            )
+        if self.namespace_polls_until_created != 0 or parts[7] != "secrets":
+            return _kube_status(404, "NotFound")
+        if method == "POST":
+            key = f"{namespace}/{body['metadata']['name']}"
+            if key in self.kube_secrets:
+                return _kube_status(409, "AlreadyExists")
+            self.kube_secrets[key] = {
+                **body,
+                "metadata": {**body["metadata"], "uid": self.new_id("uid"), "resourceVersion": "1"},
+            }
+            return httpx.Response(201, json=self.kube_secrets[key])
+        key = f"{namespace}/{parts[8]}"
+        stored = self.kube_secrets.get(key)
+        if stored is None:
+            return _kube_status(404, "NotFound")
+        if method == "PUT":
+            version = stored["metadata"]["resourceVersion"]
+            if body.get("metadata", {}).get("resourceVersion") != version:
+                return _kube_status(409, "Conflict")
+            metadata = {**body["metadata"], "resourceVersion": str(int(version) + 1)}
+            self.kube_secrets[key] = {**body, "metadata": metadata}
+        return httpx.Response(200, json=self.kube_secrets[key])
+
     def _tokens(
         self, method: str, parts: list[str], params: dict[str, str], body: JSON, caller: str
     ) -> httpx.Response:
@@ -581,6 +646,10 @@ AZURE_RANCHER_VAULT = "https://kv-sre-rancher-000000.vault.azure.net"
 AZURE_TENANT_ID = "00000000-0000-0000-0000-000000000001"
 AZURE_APPLICATION_ID = "00000000-0000-0000-0000-000000000002"
 AZURE_OPERATOR_OBJECT_ID = "00000000-0000-0000-0000-000000000003"
+AZURE_DEMO_COMPONENT_ID = (
+    "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-sre-lab"
+    "/providers/Microsoft.Insights/components/appi-sre-demo"
+)
 
 
 @dataclass
@@ -604,12 +673,73 @@ class FakeKeyVault:
 
 
 @dataclass
+class FakeResourceManager:
+    """Azure Resource Manager, for the one read the script makes of it.
+
+    It answers GET on the demo's Application Insights component with the
+    component's ``properties.ConnectionString`` (API version 2020-02-02), and
+    only to the bearer token the test's sign-in hands out. ``status`` other
+    than 200 is answered as an ARM error; ``unreachable`` fails the connection;
+    ``omit_properties`` answers 200 without the component's properties.
+    """
+
+    connection_string: str
+    token: str = field(default_factory=lambda: secrets.token_urlsafe(32))
+    status: int = 200
+    unreachable: bool = False
+    omit_properties: bool = False
+    calls: list[tuple[str, str]] = field(default_factory=list)
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        self.calls.append((request.method, request.url.path))
+        if self.unreachable:
+            raise httpx.ConnectError("no route", request=request)
+        if request.headers.get("authorization") != f"Bearer {self.token}":
+            return httpx.Response(401, json={"error": {"code": "InvalidAuthenticationToken"}})
+        if (
+            request.method != "GET"
+            or request.url.host != "management.azure.com"
+            or request.url.path != AZURE_DEMO_COMPONENT_ID
+            or request.url.params.get("api-version") != "2020-02-02"
+        ):
+            return httpx.Response(400, json={"error": {"code": "InvalidRequest"}})
+        if self.status != 200:
+            # A real ARM error names the resource; the script must not print the body.
+            return httpx.Response(
+                self.status,
+                json={"error": {"code": "Failed", "message": f"about {self.connection_string}"}},
+            )
+        if self.omit_properties:
+            return httpx.Response(200, json={"id": AZURE_DEMO_COMPONENT_ID})
+        return httpx.Response(
+            200,
+            json={
+                "id": AZURE_DEMO_COMPONENT_ID,
+                "name": "appi-sre-demo",
+                "properties": {"ConnectionString": self.connection_string},
+            },
+        )
+
+
+def new_connection_string() -> str:
+    """A connection string of the real form, with a generated key and a synthetic endpoint."""
+    key = secrets.token_hex(16)
+    guid = f"{key[:8]}-{key[8:12]}-{key[12:16]}-{key[16:20]}-{key[20:]}"
+    return (
+        f"InstrumentationKey={guid};"
+        "IngestionEndpoint=https://ingest.example.invalid/;"
+        "LiveEndpoint=https://live.example.invalid/"
+    )
+
+
+@dataclass
 class LabAzure:
     """What infra/azure/permanent, the Rancher host and you leave behind before the script runs."""
 
     vault: FakeKeyVault
     admin_password: str
     client_secret: str
+    arm: FakeResourceManager
 
     def settings_json(self) -> str:
         """The JSON of the Terraform output rancher_configuration."""
@@ -621,11 +751,17 @@ class LabAzure:
                 "operator_object_id": AZURE_OPERATOR_OBJECT_ID,
                 "key_vault_url": f"{AZURE_LAB_VAULT}/",
                 "rancher_key_vault_url": f"{AZURE_RANCHER_VAULT}/",
+                "demo_telemetry_component_id": AZURE_DEMO_COMPONENT_ID,
             }
         )
 
     def agent_token(self) -> str | None:
         return self.vault.get(AZURE_LAB_VAULT, "rancher-agent-token")
+
+    def replace_connection_string(self) -> str:
+        """Give appi-sre-demo a new connection string, as recreating the resource would."""
+        self.arm.connection_string = new_connection_string()
+        return self.arm.connection_string
 
 
 @pytest.fixture(scope="session")
@@ -658,7 +794,9 @@ def lab_azure() -> LabAzure:
             (AZURE_LAB_VAULT, "rancher-entra-client-secret"): client_secret,
         }
     )
-    return LabAzure(vault, admin_password, client_secret)
+    return LabAzure(
+        vault, admin_password, client_secret, FakeResourceManager(new_connection_string())
+    )
 
 
 @pytest.fixture

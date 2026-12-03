@@ -2,17 +2,25 @@
 
 Rancher is the in-memory FakeRancher from conftest.py, with the response shapes
 of Rancher 2.15, and Key Vault is the in-memory FakeKeyVault, so no test reaches
-a network or a cloud. Every secret is generated per test, and each test checks
-the state the script leaves behind, not only its exit status.
+a network or a cloud. The AKS cluster's Kubernetes API is FakeRancher's proxy
+for it, and Azure Resource Manager is the in-memory FakeResourceManager. Every
+secret is generated per test, and each test checks the state the script leaves
+behind, not only its exit status.
 """
 
+import base64
 import io
 import json
 import secrets
+from collections.abc import Callable
 from types import ModuleType
 from typing import Any
 
+import httpx
 import pytest
+from azure.core.exceptions import ClientAuthenticationError
+
+COLLECTOR_SECRET = "observability/otel-collector-azure"  # noqa: S105 (a name, not a value)
 
 LAB_VAULT = "https://kv-sre-lab-000000.vault.azure.net"
 OPERATOR_PRINCIPAL = "azuread_user://00000000-0000-0000-0000-000000000003"
@@ -47,12 +55,17 @@ def run(
     clock: tuple[Any, Any],
     *extra: str,
     settings: str | None = None,
+    token: Callable[[], str] | None = None,
 ) -> int:
-    """Run the script's main() against the fake vaults and the fake Rancher."""
+    """Run the script's main() against the fake vaults, Resource Manager and Rancher."""
     return int(
         script.main(
             ["--settings", "-", *extra],
             store=lab.vault,
+            resource_manager=script.ResourceManager(
+                token=token or (lambda: lab.arm.token),
+                transport=httpx.MockTransport(lab.arm.handle),
+            ),
             clock=clock[1],
             transport=rancher.transport(),
             stdin=io.StringIO(lab.settings_json() if settings is None else settings),
@@ -60,9 +73,26 @@ def run(
     )
 
 
+def encoded(value: str) -> str:
+    """``value`` as a Kubernetes Secret holds it."""
+    return base64.b64encode(value.encode()).decode("ascii")
+
+
+def kube_writes(rancher: Any) -> list[tuple[str, str]]:
+    """Every write the run made to the AKS cluster through Rancher's proxy."""
+    return [(method, path) for method, path in rancher.writes() if path.startswith("/k8s/")]
+
+
 def secrets_in_play(lab: Any, rancher: Any) -> list[str]:
-    """Every secret value the run handled: passwords, the client secret, all bearers and keys."""
+    """Every secret value the run handled: passwords, the client secret, all bearers and keys.
+
+    Also the Collector's connection string, as it is and as a Secret holds it,
+    and the Resource Manager token.
+    """
     values = [lab.admin_password, lab.client_secret, *rancher.passwords.values()]
+    values += [lab.arm.token]
+    if lab.arm.connection_string.strip():
+        values += [lab.arm.connection_string, encoded(lab.arm.connection_string)]
     for bearer in rancher.issued_bearers:
         values += [bearer, bearer.split(":", 1)[1]]
     return values
@@ -437,3 +467,278 @@ def test_req_103_1_admin_session_is_logged_out_when_a_step_fails(
 
     assert ("POST", "/v1-public/login") in azure_rancher.calls
     assert [t for t in azure_rancher.tokens.values() if t["kind"] == "session"] == []
+
+
+# Step 9: the Collector's Secret on the AKS cluster (ADR-0016) -------------------
+
+
+def test_req_022_collector_secret_is_created_once_fleet_has_made_the_namespace(
+    configure_rancher_azure: ModuleType,
+    lab_azure: Any,
+    azure_rancher: Any,
+    azure_clock: Any,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """REQ-022, REQ-024, REQ-103.1: the Collector's connection string reaches the cluster.
+
+    The script reads it from Resource Manager with one GET, waits for the
+    namespace Fleet creates, and writes one Opaque Secret with one key through
+    Rancher's proxy for the imported cluster. It never creates the namespace,
+    and it writes the Secret after the agent's token is in Key Vault.
+    """
+    azure_rancher.namespace_polls_until_created = 2
+    assert run(configure_rancher_azure, lab_azure, azure_rancher, azure_clock) == 0
+
+    (cluster_id,) = azure_rancher.clusters
+    base = f"/k8s/clusters/{cluster_id}/api/v1/namespaces/observability"
+    stored = azure_rancher.kube_secrets[COLLECTOR_SECRET]
+    assert stored["kind"] == "Secret"
+    assert stored["type"] == "Opaque"
+    assert stored["metadata"]["name"] == "otel-collector-azure"
+    assert stored["metadata"]["namespace"] == "observability"
+    assert stored["data"] == {"connection-string": encoded(lab_azure.arm.connection_string)}
+    assert "stringData" not in stored
+
+    assert lab_azure.arm.calls == [
+        (
+            "GET",
+            "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-sre-lab"
+            "/providers/Microsoft.Insights/components/appi-sre-demo",
+        )
+    ]
+    assert kube_writes(azure_rancher) == [("POST", f"{base}/secrets")]
+    # Two reads found no namespace, the third found it; the script waited between them.
+    assert azure_rancher.calls.count(("GET", base)) == 3
+    assert "Waiting for Fleet to create the namespace observability" in capsys.readouterr().out
+    # The Secret is the last step: the agent's token was already stored.
+    assert lab_azure.agent_token()
+    assert azure_rancher.calls.index(("POST", f"{base}/secrets")) > azure_rancher.calls.index(
+        ("POST", "/v1/fleet.cattle.io.gitrepos")
+    )
+
+
+def test_req_022_collector_secret_is_left_alone_when_it_already_holds_the_value(
+    configure_rancher_azure: ModuleType, lab_azure: Any, azure_rancher: Any, azure_clock: Any
+) -> None:
+    """REQ-022, REQ-103.1: a second run reads the Secret and writes nothing to the cluster."""
+    assert run(configure_rancher_azure, lab_azure, azure_rancher, azure_clock) == 0
+    first = len(azure_rancher.calls)
+
+    assert run(configure_rancher_azure, lab_azure, azure_rancher, azure_clock) == 0
+
+    second = [call for call in azure_rancher.calls[first:] if call[0] != "GET"]
+    assert [path for _, path in second if path.startswith("/k8s/")] == []
+    stored = azure_rancher.kube_secrets[COLLECTOR_SECRET]
+    assert stored["metadata"]["resourceVersion"] == "1"
+    assert stored["data"] == {"connection-string": encoded(lab_azure.arm.connection_string)}
+
+
+def test_req_022_collector_secret_is_updated_when_the_value_differs(
+    configure_rancher_azure: ModuleType,
+    lab_azure: Any,
+    azure_rancher: Any,
+    azure_clock: Any,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """REQ-022, REQ-103.1: a Secret with another value, or with extra keys, is replaced in place.
+
+    The update goes back with the object's resourceVersion and keeps its
+    identity; the run says the Collector must restart, and prints neither the
+    old value nor the new one.
+    """
+    assert run(configure_rancher_azure, lab_azure, azure_rancher, azure_clock) == 0
+    old = lab_azure.arm.connection_string
+    uid = azure_rancher.kube_secrets[COLLECTOR_SECRET]["metadata"]["uid"]
+    new = lab_azure.replace_connection_string()
+    capsys.readouterr()
+
+    assert run(configure_rancher_azure, lab_azure, azure_rancher, azure_clock) == 0
+
+    stored = azure_rancher.kube_secrets[COLLECTOR_SECRET]
+    assert stored["data"] == {"connection-string": encoded(new)}
+    assert stored["metadata"]["uid"] == uid
+    assert stored["metadata"]["resourceVersion"] == "2"
+    assert stored["type"] == "Opaque"
+    printed = capsys.readouterr()
+    assert "Secret otel-collector-azure: updated" in printed.out
+    assert "rollout restart" in printed.out
+    for value in (old, new, encoded(old), encoded(new)):
+        assert value not in printed.out + printed.err
+
+    # A key someone added by hand does not survive the next run.
+    left_over = secrets.token_urlsafe(24)
+    stored["data"]["left-over"] = encoded(left_over)
+    assert run(configure_rancher_azure, lab_azure, azure_rancher, azure_clock) == 0
+    assert azure_rancher.kube_secrets[COLLECTOR_SECRET]["data"] == {
+        "connection-string": encoded(new)
+    }
+    printed = capsys.readouterr()
+    assert encoded(left_over) not in printed.out + printed.err
+
+
+def test_req_022_a_missing_namespace_fails_the_run_and_says_to_run_it_again(
+    configure_rancher_azure: ModuleType,
+    lab_azure: Any,
+    azure_rancher: Any,
+    azure_clock: Any,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """REQ-022, REQ-103.1: without the namespace, the script waits a bounded time, then fails.
+
+    It creates neither the namespace nor the Secret, waits 10 minutes and not
+    the 30 of the other waits, and says to run it again once Fleet has
+    deployed. The agent's token was rotated before, and no admin session stays
+    signed in.
+    """
+    azure_rancher.namespace_polls_until_created = None
+    before = azure_clock[0].now
+
+    assert run(configure_rancher_azure, lab_azure, azure_rancher, azure_clock) == 1
+
+    captured = capsys.readouterr()
+    assert "the namespace observability is not on aks-sre-lab yet" in captured.err
+    assert "run this script again once Fleet has deployed" in captured.err
+    assert kube_writes(azure_rancher) == []
+    assert azure_rancher.kube_secrets == {}
+    assert 600 <= azure_clock[0].now - before < 1800
+    assert lab_azure.agent_token()
+    assert [t for t in azure_rancher.tokens.values() if t["kind"] == "session"] == []
+    for value in secrets_in_play(lab_azure, azure_rancher):
+        assert value not in captured.out + captured.err
+
+    # --wait-minutes shortens this wait too.
+    before = azure_clock[0].now
+    status = run(
+        configure_rancher_azure, lab_azure, azure_rancher, azure_clock, "--wait-minutes", "1"
+    )
+    assert status == 1
+    assert 60 <= azure_clock[0].now - before < 600
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "",
+        "appi-sre-demo-is-not-a-connection-string",
+        "InstrumentationKey=not-a-guid;IngestionEndpoint=https://ingest.example.invalid/",
+        "InstrumentationKey=00000000-0000-0000-0000-00000000000a",
+        "InstrumentationKey=00000000-0000-0000-0000-00000000000a;"
+        "IngestionEndpoint=http://ingest.example.invalid/",
+        "InstrumentationKey=00000000-0000-0000-0000-00000000000a;"
+        "IngestionEndpoint=https://ingest.example.invalid/\n",
+    ],
+)
+def test_req_103_1_an_empty_or_malformed_connection_string_is_refused_before_any_change(
+    configure_rancher_azure: ModuleType,
+    lab_azure: Any,
+    azure_rancher: Any,
+    azure_clock: Any,
+    capsys: pytest.CaptureFixture[str],
+    value: str,
+) -> None:
+    """REQ-103.1, REQ-022: a value that is not a connection string is never written.
+
+    Empty, free text, a key that is no GUID, no ingestion endpoint, an endpoint
+    without TLS, and white space in the value: each stops the run before it
+    signs in to Rancher, so nothing is written there, in a vault or on the
+    cluster, and the value is not printed.
+    """
+    lab_azure.arm.connection_string = value
+
+    assert run(configure_rancher_azure, lab_azure, azure_rancher, azure_clock) == 1
+
+    captured = capsys.readouterr()
+    assert "empty or malformed" in captured.err
+    assert "appi-sre-demo" in captured.err
+    if value:
+        assert value.strip() not in captured.out + captured.err
+    assert azure_rancher.writes() == []
+    assert azure_rancher.kube_secrets == {}
+    assert lab_azure.vault.writes == []
+
+
+@pytest.mark.parametrize(
+    ("failure", "message"),
+    [
+        ("missing", "appi-sre-demo does not exist yet"),
+        ("forbidden", "HTTP 403"),
+        ("unreachable", "ConnectError"),
+        ("signed-out", "could not get a Resource Manager token"),
+        ("no-properties", "empty or malformed"),
+    ],
+)
+def test_req_103_1_a_resource_manager_failure_stops_the_run_before_any_change(
+    configure_rancher_azure: ModuleType,
+    lab_azure: Any,
+    azure_rancher: Any,
+    azure_clock: Any,
+    capsys: pytest.CaptureFixture[str],
+    failure: str,
+    message: str,
+) -> None:
+    """REQ-103.1, REQ-022: when Azure does not hand out the connection string, nothing changes.
+
+    The resource does not exist yet (the permanent layer is not applied), the
+    sign-in may not read it, Azure cannot be reached, there is no ``az login``
+    sign-in, or the answer has no properties: each exits 1 with a message that
+    names the cause and quotes neither the response body nor the SDK's message.
+    """
+    token: Callable[[], str] | None = None
+    if failure == "missing":
+        lab_azure.arm.status = 404
+    elif failure == "forbidden":
+        lab_azure.arm.status = 403
+    elif failure == "unreachable":
+        lab_azure.arm.unreachable = True
+    elif failure == "no-properties":
+        lab_azure.arm.status = 200
+        lab_azure.arm.omit_properties = True
+    else:
+        detail = f"az login said {lab_azure.arm.token}"
+
+        def token() -> str:
+            raise ClientAuthenticationError(message=detail)
+
+    status = run(configure_rancher_azure, lab_azure, azure_rancher, azure_clock, token=token)
+
+    assert status == 1
+    captured = capsys.readouterr()
+    assert message in captured.err
+    if failure == "missing":
+        assert "Apply infra/azure/permanent" in captured.err
+    for value in secrets_in_play(lab_azure, azure_rancher):
+        assert value not in captured.out + captured.err
+    assert azure_rancher.writes() == []
+    assert azure_rancher.kube_secrets == {}
+    assert lab_azure.vault.writes == []
+
+
+def test_req_021_1_settings_without_a_well_formed_component_id_are_refused(
+    configure_rancher_azure: ModuleType,
+    lab_azure: Any,
+    azure_rancher: Any,
+    azure_clock: Any,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """REQ-021.1, REQ-103.1: the component's resource ID must be exactly that, or nothing runs.
+
+    A missing ID, an ID of another resource type, and one that carries a query
+    or a second path cannot steer the Resource Manager read elsewhere.
+    """
+    good = json.loads(lab_azure.settings_json())
+    component = good["demo_telemetry_component_id"]
+    without = {key: value for key, value in good.items() if key != "demo_telemetry_component_id"}
+    for bad in (
+        without,
+        {**good, "demo_telemetry_component_id": component.replace("components", "workspaces")},
+        {**good, "demo_telemetry_component_id": f"{component}?api-version=2015-05-01"},
+        {**good, "demo_telemetry_component_id": f"{component}/../../other"},
+        {**good, "demo_telemetry_component_id": f"https://example.invalid{component}"},
+    ):
+        status = run(
+            configure_rancher_azure, lab_azure, azure_rancher, azure_clock, settings=json.dumps(bad)
+        )
+        assert status == 1
+        assert "demo_telemetry_component_id is missing or malformed" in capsys.readouterr().err
+    assert azure_rancher.calls == []
+    assert lab_azure.arm.calls == []

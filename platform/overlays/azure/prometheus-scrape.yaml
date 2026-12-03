@@ -1,0 +1,32 @@
+# The one scrape job of the AKS managed Prometheus add-on (REQ-024, REQ-130.2,
+# monitoring-design.md, "Collector"). The add-on's replica pod reads the key
+# prometheus-config of the ConfigMap ama-metrics-prometheus-config in
+# kube-system and runs the jobs in it. It writes to the Azure Monitor workspace
+# with the cluster's own identity, so this path holds no key.
+#
+# - The target is the platform Collector's Prometheus endpoint
+#   (platform/otel-collector/values-azure.yaml), which exposes the demo's
+#   request, error and duration metrics per service, every 60 s.
+# - metric_relabel_configs keeps the allow-listed metrics only, the same names
+#   the Collector's own filter lets through, so the series count stays well under
+#   2,000 (SC-4). tests/u1/platform_bundles/ checks that the two lists and the alert
+#   rules agree. u5 adds the resource metrics its queries need.
+# - Labels: the add-on puts cluster=<the AKS cluster's name> on every series,
+#   and the Collector puts cloud=azure on what it exposes (BR8.6).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ama-metrics-prometheus-config
+  namespace: kube-system
+data:
+  prometheus-config: |
+    scrape_configs:
+      - job_name: otel-collector
+        scrape_interval: 60s
+        static_configs:
+          - targets:
+              - otel-collector.observability.svc.cluster.local:8889
+        metric_relabel_configs:
+          - source_labels: [__name__]
+            regex: traces_span_metrics_(calls_total|duration_milliseconds_(bucket|sum|count))
+            action: keep

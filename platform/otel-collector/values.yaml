@@ -1,8 +1,8 @@
 # Values for the opentelemetry-collector chart 0.178.3 (Collector contrib
 # 0.163.2): how the platform Collector runs on any cluster (REQ-024). One replica
 # in the observability namespace receives OTLP from the demo. One replica keeps
-# the span metrics to a single writer. What it does on an AWS cluster is in
-# values-aws.yaml.
+# the span metrics to a single writer. What it does on an Azure cluster is in
+# values-azure.yaml.
 mode: deployment
 replicaCount: 1
 fullnameOverride: otel-collector
@@ -14,8 +14,9 @@ image:
   # repository@digest when a digest is set.
   digest: sha256:7f22d2a6748110ffb6a59bc0df448bccbf501cdb667d610ede4c61d3863d5849
 
-# EKS Pod Identity gives this service account the Collector's IAM role
-# (infra/aws/lab/collector.tf), so the Collector holds no AWS key.
+# The Collector's own service account. On Azure it carries no cloud identity:
+# the managed Prometheus add-on, not the Collector, writes the metrics
+# (values-azure.yaml).
 serviceAccount:
   create: true
   name: otel-collector

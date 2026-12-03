@@ -1,0 +1,151 @@
+# What the platform Collector does on a cluster labelled cloud=azure (REQ-024,
+# REQ-130.2, BR8.6, monitoring-design.md). Fleet adds this file to values.yaml
+# for those clusters (fleet.yaml). The Collector:
+# - turns the demo's server and consumer spans into request, error and duration
+#   metrics per service (span metrics), from every span, before any sampling;
+# - exposes only those metrics on a Prometheus endpoint, port 8889, labelled
+#   cloud=azure. The AKS managed Prometheus add-on scrapes it and writes to the
+#   Azure Monitor workspace with the cluster's own identity, adding
+#   cluster=aks-sre-lab, the cluster's name (platform/overlays/azure). No key is
+#   involved. The allow-list keeps the series count well under 2,000 (SC-4); the
+#   resource metrics u5 will read are added in u5;
+# - exports 10% of traces, and logs at warning level and above, to the demo's
+#   Application Insights resource appi-sre-demo, which stores them in the Log
+#   Analytics workspace log-sre-lab (infra/azure/permanent/monitoring.tf). Both
+#   carry cluster=aks-sre-lab and cloud=azure as resource attributes.
+# fleet.yaml sets helm.disablePreProcess, so ${env:...} reaches the Collector as written.
+#
+# The one value that is not in Git (ADR-0016). The azure_monitor exporter signs
+# in with the connection string of appi-sre-demo, which the Collector reads from
+# the Secret otel-collector-azure, key connection-string, in the namespace
+# observability. Nothing in Git creates that Secret, and you do not create it by
+# hand: tools/lab/configure_rancher_azure.py, which you run after every lab
+# rebuild, reads the string from Azure with your sign-in and creates or updates
+# the Secret through Rancher (its step 9). Until it has run, the Collector's pod
+# waits and Fleet shows this bundle as not ready. The string lets its holder
+# write demo telemetry to appi-sre-demo, up to that resource's daily cap, and
+# nothing else. It is never written to a file or a Terraform output.
+#
+# A keyless path exists on paper: the exporter's AUTHENTICATION.md (contrib
+# v0.163.0) shows `auth: { authenticator: azureauth }` with the azureauth
+# extension, which is beta and supports workload identity. It is unproven here:
+# the same document also says the exporter needs a proxy for Entra sign-in, and
+# the pod would need a client ID and the tenant ID delivered from outside Git.
+# So this file keeps the connection string; trying the keyless path on the live
+# lab is a follow-up.
+
+extraEnvs:
+  - name: APPLICATIONINSIGHTS_CONNECTION_STRING
+    valueFrom:
+      secretKeyRef:
+        name: otel-collector-azure
+        key: connection-string
+
+# The endpoint the managed Prometheus add-on scrapes, on the pod and the Service.
+ports:
+  prometheus:
+    enabled: true
+    containerPort: 8889
+    servicePort: 8889
+    protocol: TCP
+
+alternateConfig:
+  extensions:
+    health_check:
+      endpoint: ${env:MY_POD_IP}:13133
+
+  receivers:
+    otlp:
+      protocols:
+        grpc:
+          endpoint: ${env:MY_POD_IP}:4317
+        http:
+          endpoint: ${env:MY_POD_IP}:4318
+
+  connectors:
+    span_metrics:
+      histogram:
+        explicit:
+          buckets: [5ms, 10ms, 25ms, 50ms, 100ms, 250ms, 500ms, 1s, 2500ms, 5s]
+      # Per service, span kind and status only: the span name would multiply the
+      # series, and one replica needs no per-instance ID.
+      exclude_dimensions: [span.name, collector.instance.id]
+      metrics_flush_interval: 60s
+
+  processors:
+    memory_limiter:
+      check_interval: 5s
+      limit_percentage: 80
+      spike_limit_percentage: 25
+    # Each filter below drops what its conditions match.
+    filter/requests_only:
+      trace_conditions:
+        - span.kind != SPAN_KIND_SERVER and span.kind != SPAN_KIND_CONSUMER
+    filter/metric_allow_list:
+      metric_conditions:
+        - metric.name != "traces.span.metrics.calls" and metric.name != "traces.span.metrics.duration"
+    filter/warning_and_above:
+      log_conditions:
+        - log.severity_number < SEVERITY_NUMBER_WARN
+    probabilistic_sampler:
+      sampling_percentage: 10
+    k8s_attributes:
+      passthrough: false
+      pod_association:
+        - sources:
+            - from: resource_attribute
+              name: k8s.pod.ip
+        - sources:
+            - from: connection
+      extract:
+        metadata:
+          - k8s.namespace.name
+          - k8s.pod.name
+          - k8s.deployment.name
+          - k8s.node.name
+    resource/cluster:
+      attributes:
+        - key: cluster
+          value: aks-sre-lab
+          action: upsert
+        - key: cloud
+          value: azure
+          action: upsert
+    batch:
+      send_batch_size: 500
+      send_batch_max_size: 1000
+      timeout: 10s
+
+  exporters:
+    prometheus:
+      endpoint: ${env:MY_POD_IP}:8889
+      # The add-on adds the cluster label itself, from the cluster's name.
+      const_labels:
+        cloud: azure
+      # Series of a service that stopped reporting leave after 5 minutes.
+      metric_expiration: 5m
+      # No otel_scope_* labels: the rules and the dashboard read service_name,
+      # span_kind and status_code only.
+      without_scope_info: true
+    azure_monitor:
+      connection_string: ${env:APPLICATIONINSIGHTS_CONNECTION_STRING}
+
+  service:
+    extensions: [health_check]
+    pipelines:
+      traces/span_metrics:
+        receivers: [otlp]
+        processors: [memory_limiter, filter/requests_only]
+        exporters: [span_metrics]
+      traces:
+        receivers: [otlp]
+        processors: [memory_limiter, probabilistic_sampler, k8s_attributes, resource/cluster, batch]
+        exporters: [azure_monitor]
+      metrics:
+        receivers: [otlp, span_metrics]
+        processors: [memory_limiter, filter/metric_allow_list, batch]
+        exporters: [prometheus]
+      logs:
+        receivers: [otlp]
+        processors: [memory_limiter, filter/warning_and_above, k8s_attributes, resource/cluster, batch]
+        exporters: [azure_monitor]

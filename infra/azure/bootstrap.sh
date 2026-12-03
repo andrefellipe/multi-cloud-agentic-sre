@@ -49,7 +49,7 @@ readonly TOKEN_EXCHANGE_AUDIENCE=api://AzureADTokenExchange
 # Microsoft Graph's application ID, the same in every tenant.
 readonly GRAPH_APP_ID=00000003-0000-0000-c000-000000000000
 readonly TAGS="project=sre-lab layer=permanent teardown-policy=keep unit=u1"
-readonly PROVIDERS="Microsoft.AppConfiguration Microsoft.Compute Microsoft.Consumption
+readonly PROVIDERS="Microsoft.AlertsManagement Microsoft.AppConfiguration Microsoft.Compute Microsoft.Consumption
 Microsoft.ContainerService Microsoft.Dashboard Microsoft.Insights Microsoft.KeyVault
 Microsoft.ManagedIdentity Microsoft.Monitor Microsoft.Network Microsoft.OperationalInsights
 Microsoft.Storage"
