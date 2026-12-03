@@ -3,8 +3,8 @@
 # you create it for a session and destroy it after (REQ-131.1).
 #
 # It reads the permanent layer's outputs and nothing in the permanent layer
-# refers to it (SC-5). Later PRs add to it: the data collection rule association
-# for AKS and Grafana's reader roles (PR 3).
+# refers to it (SC-5). monitoring.tf ties the cluster and Grafana to the
+# permanent layer's telemetry stores.
 
 data "azurerm_client_config" "current" {}
 
