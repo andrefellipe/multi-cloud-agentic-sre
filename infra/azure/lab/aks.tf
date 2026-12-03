@@ -80,6 +80,18 @@ resource "azurerm_kubernetes_cluster" "lab" {
     os_disk_size_gb        = 64
 
     tags = local.tags
+
+    # AKS gives a pool created without upgrade settings a 10% surge, and the
+    # provider reads it back, so without this block every plan tries to remove
+    # it (terraform-provider-azurerm issue 24020). Declared as Azure reports it:
+    # the plan stays clean and Azure is unchanged. On this pool 10% is one extra
+    # node during an upgrade (REQ-020). If a plan ever shows
+    # drain_timeout_in_minutes or undrainable_node_behavior forcing replacement,
+    # AKS has begun reporting a value for it: declare that value here, and do
+    # not apply the replacement.
+    upgrade_settings {
+      max_surge = "10%"
+    }
   }
 
   network_profile {
