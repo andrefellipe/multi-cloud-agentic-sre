@@ -162,10 +162,10 @@ Stories US2.1, US2.2. Requirements: REQ-020, REQ-021, REQ-022, REQ-130, REQ-152.
 
 Story US2.3. Requirements: REQ-022, REQ-023, REQ-024, REQ-130.2.
 
-- [ ] **Step 16. Fleet bundles:** `platform/overlays/azure`, `otel-collector/values-azure.yaml` (managed Prometheus, Log Analytics and Application Insights exporters, the metric allow-list), the demo unchanged; `overlays/aws` and `values-aws.yaml` removed.
-- [ ] **Step 17. Alert rules and dashboard in Terraform (`permanent`):** the Azure Monitor workspace, the Prometheus rule groups with the five labels, the alert action group (secure webhook), and the Managed Grafana dashboard JSON (`monitoring-design.md`).
-- [ ] **Step 18. Tests:** rule-group unit tests (promtool-style fixtures), bundle rendering in CI, 5 tests.
-- [ ] **Step 19. PR boundary.**
+- [x] **Step 16. Fleet bundles:** `platform/overlays/azure`, `otel-collector/values-azure.yaml` (managed Prometheus, Log Analytics and Application Insights exporters, the metric allow-list), the demo unchanged; `overlays/aws` and `values-aws.yaml` removed.
+- [x] **Step 17. Alert rules and dashboard in Terraform (`permanent`):** the Azure Monitor workspace, the Prometheus rule groups with the five labels, the alert action group (secure webhook), and the Managed Grafana dashboard JSON (`monitoring-design.md`).
+- [x] **Step 18. Tests:** rule-group unit tests (promtool-style fixtures), bundle rendering in CI, 5 tests.
+- [x] **Step 19. PR boundary.**
 
 ### PR 4: `feat/REQ-030-intake-ledger`
 
