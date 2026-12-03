@@ -142,21 +142,21 @@ Story US3.11. Requirements: REQ-109, REQ-100, REQ-050, REQ-102. A spike: throwaw
 
 A guardrail change: it touches `.github/`. Requirements: REQ-150, REQ-151, REQ-112, REQ-152.
 
-- [ ] **Step 6. Project structure and production configuration skeleton.** `pyproject.toml`: drop `boto3`, `moto`, `strands-agents` and the AWS Lambda tooling; add `azure-identity`, `azure-cosmos`, `azure-servicebus`, `azure-keyvault-secrets`, `azure-functions`, `azure-monitor-opentelemetry`, `anthropic` and `agent-framework-anthropic` (prerelease, exact pin). `.python-version` becomes 3.12. Regenerate `uv.lock`.
-- [ ] **Step 7. Verify the test runner and record the exact unit-scoped command.** Run `uv run pytest tests/u1 -q`; record it in `unit-test-instructions.md`.
-- [ ] **Step 8. Workflows.** `terraform.yml` plans `infra/azure/permanent` and `lab` in the `terraform-plan` environment (you approve each run), keeps the plan as a 1-day artifact, uses placeholder values for the private Marketplace fields, and runs fmt and validate in a separate job without Azure access (`cicd-pipeline.md`). Actions pinned by SHA.
-- [ ] **Step 9. PR boundary.**
+- [x] **Step 6. Project structure and production configuration skeleton.** `pyproject.toml`: keep `boto3`, `moto`, `strands-agents` and the AWS Lambda tooling until Step 37, because the code that PRs 4 to 6 port or delete still imports them (your decision of 2026-12-02); add `azure-identity`, `azure-cosmos`, `azure-servicebus`, `azure-keyvault-secrets`, `azure-functions`, `azure-monitor-opentelemetry`, `anthropic` and `agent-framework-anthropic` (prerelease, exact pin). `.python-version` becomes 3.12. Regenerate `uv.lock`.
+- [x] **Step 7. Verify the test runner and record the exact unit-scoped command.** Run `uv run pytest tests/u1 -q`; record it in `unit-test-instructions.md`.
+- [x] **Step 8. Workflows.** `terraform.yml` plans `infra/azure/permanent` and `lab` in the `terraform-plan` environment (you approve each run), keeps the plan as a 1-day artifact, uses placeholder values for the private Marketplace fields, and runs fmt and validate in a separate job without Azure access (`cicd-pipeline.md`). Actions pinned by SHA.
+- [x] **Step 9. PR boundary.**
 
 ### PR 2: `feat/REQ-020-lab-vnet-aks-rancher`
 
 Stories US2.1, US2.2. Requirements: REQ-020, REQ-021, REQ-022, REQ-130, REQ-152.
 
-- [ ] **Step 10. `infra/azure/bootstrap/`** (state storage, a one-time script you run) and **`infra/azure/permanent/`** base: providers `azurerm`, `azapi` and `azuread` pinned exactly; tags; the Azure DNS child zone; Key Vaults (`kv-sre-...`, `kv-sre-rancher`); App Configuration for the private values; the Entra app registrations (secure webhooks, Rancher); the CI plan identity and its federated credential; the Azure budget (REQ-130).
-- [ ] **Step 11. `infra/azure/lab/`:** the virtual network and NSGs, AKS free tier (two nodes, no public IPs, Entra-only access, authorized IP ranges), the Rancher VM with its cloud-init (K3s, Rancher and Fleet pinned; the certificate import-once flow), Azure Managed Grafana (lab layer).
-- [ ] **Step 12. `infra/aws/dns/`:** the Route 53 NS record delegating `lab.<your domain>`.
-- [ ] **Step 13. `tools/lab/configure_rancher.py` ported:** Entra ID as the auth provider (client secret read from Key Vault), the `agent-readonly` role and `sre-agent` user, AKS imported with `cloud=azure`.
-- [ ] **Step 14. Tests** for the configuration script, 8 tests; Terraform `fmt` and `validate`; `terraform plan` reviewed in the PR.
-- [ ] **Step 15. PR boundary.** You apply `permanent`, add the NS record, apply `lab`, and run the Rancher script.
+- [x] **Step 10. `infra/azure/bootstrap/`** (state storage, a one-time script you run) and **`infra/azure/permanent/`** base: providers `azurerm`, `azapi` and `azuread` pinned exactly; tags; the Azure DNS child zone; Key Vaults (`kv-sre-...`, `kv-sre-rancher`); App Configuration for the private values; the Entra app registrations (secure webhooks, Rancher); the CI plan identity and its federated credential; the Azure budget (REQ-130).
+- [x] **Step 11. `infra/azure/lab/`:** the virtual network and NSGs, AKS free tier (two nodes, no public IPs, Entra-only access, authorized IP ranges), the Rancher VM with its cloud-init (K3s, Rancher and Fleet pinned; the certificate import-once flow), Azure Managed Grafana (lab layer).
+- [x] **Step 12. `infra/aws/dns/`:** the Route 53 NS record delegating `lab.<your domain>`.
+- [x] **Step 13. `tools/lab/configure_rancher.py` ported:** Entra ID as the auth provider (client secret read from Key Vault), the `agent-readonly` role and `sre-agent` user, AKS imported with `cloud=azure`.
+- [x] **Step 14. Tests** for the configuration script, 8 tests; Terraform `fmt` and `validate`; `terraform plan` reviewed in the PR.
+- [x] **Step 15. PR boundary.** You apply `permanent`, add the NS record, apply `lab`, and run the Rancher script.
 
 ### PR 3: `feat/REQ-023-demo-telemetry-alerts`
 
@@ -196,7 +196,7 @@ Stories US3.1, US3.10. Requirements: REQ-034, REQ-050, REQ-102, REQ-104, REQ-106
 
 ### PR 6: `chore/retire-aws-build`
 
-- [ ] **Step 37. Remove** `infra/aws/bootstrap`, `permanent`, `lab`, `dashboards`, `agents/aws.py`, and the AWS fixtures in `tests/u1/fixtures/{alertmanager,cloudwatch,lambda,sns,gateway}` that no test uses any more; keep `infra/aws/dns`. Update READMEs.
+- [ ] **Step 37. Remove** `infra/aws/bootstrap`, `permanent`, `lab`, `dashboards`, `agents/aws.py`, and the AWS fixtures in `tests/u1/fixtures/{alertmanager,cloudwatch,lambda,sns,gateway}` that no test uses any more; keep `infra/aws/dns`. Remove `tools/spikes/spike-a/` and its tests (your decision of 2026-12-02; ADR-0002 and `docs/evidence/spike-a/` keep its record). Drop `boto3`, `moto`, `strands-agents` and the AWS Lambda tooling from `pyproject.toml` and regenerate `uv.lock` (moved here from Step 6). Update READMEs.
 - [ ] **Step 38. Run the whole suite and the coverage floor;** PR boundary.
 
 ## Skeleton verification command (for your approval)

@@ -29,6 +29,8 @@ Run these from the repository root. Each one is scoped to u1.
 
 The first command is runnable from plan Step 7 onwards.
 
+**Verified at plan Step 7 (2026-12-02).** `uv run pytest tests/u1 -q`, run from the repository root after `uv sync --locked` on Python 3.12, with the pytest settings in `pyproject.toml` unchanged: 164 passed. That is the 152 tests on `main` plus the 12 cases of the terraform workflow's plan guard (`tests/u1/tools_ci/test_check_plan.py`). At that point the lock file held the Azure packages next to the AWS ones, because the AWS code those tests import was still on `main`.
+
 `make lint` and `make typecheck` run the same checks over the whole repository, as CI does, including the spike scripts under `tools/spikes/` and their tests under `tests/spikes/`, which are outside u1.
 
 ## Coverage
