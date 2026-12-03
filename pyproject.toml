@@ -7,6 +7,8 @@ name = "multi-cloud-agentic-sre"
 version = "0.1.0"
 description = "Open SRE agent system on AWS: alert intake, incident ledger and read-only agent sessions."
 requires-python = ">=3.12"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 dependencies = [
     # The AWS build still on main imports these two until it is ported (plan
     # PRs 4 and 5) and removed (PR 6), which drops them too (plan Step 37).
