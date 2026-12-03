@@ -27,7 +27,7 @@
 #      `sre-lab-plan-reader` on the subscription (read actions, and the one
 #      AKS action a plan cannot do without), Storage Blob Data Reader
 #      on the state container, and Microsoft Graph Application.Read.All;
-#   5. prints the four values to set as variables of the `terraform-plan`
+#   5. prints the four values to set as secrets of the `terraform-plan`
 #      environment. They are identifiers, not credentials; all the same, do not
 #      paste them into a file in the repository.
 #
@@ -331,8 +331,8 @@ say "5/5 Done."
 say ""
 say "The environment $PLAN_ENVIRONMENT exists and names you ($github_login) as a required"
 say "reviewer; that was checked before anything was created. Confirm it is still so in the"
-say "repository settings before you set any variable, then set these as the environment's"
-say "variables (not secrets):"
+say "repository settings before you set anything, then set these as the environment's"
+say "secrets (not variables: a variable's value is printed in the public workflow log):"
 say "  AZURE_CLIENT_ID          $plan_client_id"
 say "  AZURE_TENANT_ID          $tenant_id"
 say "  AZURE_SUBSCRIPTION_ID    $subscription_id"

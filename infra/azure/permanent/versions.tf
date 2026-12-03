@@ -8,7 +8,7 @@
 # azapi 2.14.0, azuread 3.10.0.
 #
 # The state account's name is not in Git. tools/tf.sh, and the terraform
-# workflow from the TFSTATE_STORAGE_ACCOUNT variable of its environment, pass it
+# workflow from the TFSTATE_STORAGE_ACCOUNT secret of its environment, pass it
 # at init: -backend-config=storage_account_name=<name>. infra/azure/bootstrap.sh
 # creates the account and its container.
 
