@@ -74,9 +74,25 @@ AWS keeps only the EKS cluster, its VPC and a read-only CI role.
 
 Current phase: **1, Foundation on Azure**. Phase 0 closed on 2026-11-14.
 
-The walking skeleton was built and verified on AWS in November 2026. It is being rebuilt on Azure in seven pull requests, and the tool gateway spike is the first. Until that rebuild lands, the code under `agents/` and `infra/aws` is still the AWS version.
+The walking skeleton (one alert becomes an incident record, an agent session opens, the agent makes one read through Rancher) was built on AWS in November 2026 and is being rebuilt on Azure. It has not yet run end to end with a model on either cloud: on AWS every step passed except the two that call the model, which AWS then declined to provide ([ADR-0013](docs/adr/0013-move-to-azure-with-claude-on-foundry.md)).
 
-Since the move, the phase gates have no fixed dates: each gate is held when its work is done. [docs/plan.md](docs/plan.md) still describes the AWS design and is revised in a later pull request.
+The rebuild on Azure, step by step:
+
+| Step | What it delivers | State on 2026-12-03 |
+| --- | --- | --- |
+| 0 | Tool gateway spike and the gateway decision ([ADR-0014](docs/adr/0014-tool-gateway-choice.md)) | Merged (#39), [evidence](docs/evidence/gateway-spike/) |
+| 1 | Python stack and CI moved to Azure, keyless plan identity | Merged (#42) |
+| 2 | The lab: network, AKS, Rancher on a VM, DNS, Key Vault | Merged (#43 to #45), applied |
+| 3 | The demo, its telemetry and the alert rule | Merged (#48, #49), applied; traces, metrics and the dashboard checked on the live lab |
+| 4 | Alert intake and the incident ledger | Not started |
+| 5 | Keyless agent session and the first read through Rancher | Not started |
+| 6 | Removal of the AWS build | Brought forward ([ADR-0018](docs/adr/0018-harden-the-repository-before-pr-4.md)) |
+
+Until steps 4 and 5 land, the code under `agents/` is still the AWS version.
+
+A review of the whole repository on 2026-12-03 led to a run of hardening pull requests before step 4; [ADR-0018](docs/adr/0018-harden-the-repository-before-pr-4.md) lists what it found and what is still owed.
+
+Since the move, the phase gates have no fixed dates: each gate is held when its work is done. [docs/plan.md](docs/plan.md) and the diagrams in `docs/diagrams/` still describe the AWS design; where they and this README differ, this README and the ADRs are current.
 
 | Phase | Goal |
 | --- | --- |
@@ -98,7 +114,7 @@ The project follows the AI-Driven Development Lifecycle (AI-DLC), run with [awsl
 - Guardrail logs, rulesets, telemetry, spike results and reports in `docs/evidence/`
 - An "AI involvement" section in every pull request, checked by CI
 
-The coding agent works under the same rule as the SRE agent: it plans and proposes, and a human merges and applies.
+The coding agent works under the same rule as the SRE agent: it plans and proposes, and a human merges and applies. It works with read-only cloud credentials; a [command guard hook](tools/claude-hooks/README.md) stops the ordinary forms of a forbidden command as a second line behind that.
 
 ## Repository map
 
@@ -115,4 +131,19 @@ The coding agent works under the same rule as the SRE agent: it plans and propos
 
 ## Getting started
 
-[docs/runbooks/phase-0.md](docs/runbooks/phase-0.md) sets up the repository and its guardrails. The Azure lab runbook arrives with the rebuild.
+[docs/runbooks/phase-0.md](docs/runbooks/phase-0.md) sets up the repository and its guardrails. The Azure lab has no runbook yet; until it does, the steps are in the headers of `infra/azure/bootstrap.sh`, `tools/tf.sh` and `tools/lab/configure_rancher_azure.py`. [docs/runbooks/phase-1-skeleton.md](docs/runbooks/phase-1-skeleton.md) is the AWS runbook and can no longer be run.
+
+To run the checks a pull request is held to (needs [uv](https://docs.astral.sh/uv/)):
+
+```bash
+uv sync
+make check
+```
+
+`make help` lists the other targets.
+
+## Licence and security
+
+The code is under the [Apache License 2.0](LICENSE). The AI-DLC framework files under `.claude/` come from [awslabs/aidlc-workflows](https://github.com/awslabs/aidlc-workflows) and keep their own licence. To report a vulnerability, see [SECURITY.md](SECURITY.md).
+
+This is a solo project: issues are welcome, and pull requests are not expected.

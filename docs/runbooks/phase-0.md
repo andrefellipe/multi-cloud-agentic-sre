@@ -273,3 +273,5 @@ Pass: `docker logs spike-c-collector` shows `claude_code.session.count`. The dat
   - Azure: `sre-lab-azure` (US$50 a month, alerts at 50, 80 and 100%) sits at the billing-account scope, where the portal puts budgets for a Microsoft Customer Agreement, so it covers the subscription.
 
 Phase 1 began before this close-out: u1's pull requests 1 to 3 are merged, and pull request 4, the agent's first read through Rancher, waits for Bedrock access. Continue it with `/aidlc`.
+
+> Added on 2026-12-03: Bedrock access was declined on 2026-11-21, and Phase 1 continues on Azure ([ADR-0013](../adr/0013-move-to-azure-with-claude-on-foundry.md)). The README's Status section says where it stands.

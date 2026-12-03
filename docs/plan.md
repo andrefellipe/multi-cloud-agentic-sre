@@ -2,6 +2,8 @@
 
 Exported from the planning doc on Nov 10, 2026.
 
+> **This plan describes the AWS design and is kept as the starting point.** The system has since moved to Azure ([ADR-0013](adr/0013-move-to-azure-with-claude-on-foundry.md), accepted on 2026-12-01). What still holds: the goal, the design rules, the agent roles, the phases and what each must prove. What does not: every AWS service named below (the Azure equivalents are in the [README](../README.md)), the dated gates, the statement that the repository goes public in Phase 7 (it is public now), and both diagrams. The requirements derived from this plan, revised for Azure, are in `aidlc/spaces/default/intents/261110-agentic-sre-inception/inception/requirements-analysis/requirements.md`.
+
 This project builds an open SRE agent system on AWS that investigates incidents across Amazon EKS and Azure AKS. It fixes problems only through pull requests a person approves, then checks that the fix worked. It is built with AWS's AI-Driven Development Lifecycle (AI-DLC) and Claude Code, and every step leaves evidence in the repository.
 
 ## At a glance

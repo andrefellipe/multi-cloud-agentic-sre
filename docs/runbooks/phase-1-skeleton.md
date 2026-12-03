@@ -1,5 +1,7 @@
 # Phase 1 runbook: the walking skeleton
 
+> **This runbook is for the AWS build and can no longer be run.** AWS declined model access on 2026-11-21 and the system moved to Azure ([ADR-0013](../adr/0013-move-to-azure-with-claude-on-foundry.md)). It is kept as the record of how the AWS lab was built and verified, and as the model for the Azure runbook, which is not written yet.
+
 This runbook covers unit u1 of Phase 1: the lab on AWS, a hardened Rancher, the alert path and the agent's first read. It covers all four feature PRs: `feat/REQ-020-lab-vpc-eks-rancher` (the lab and Rancher), `feat/REQ-023-demo-telemetry-alerts` (the demo, its telemetry and its alert rule, in "PR 2" below), `feat/REQ-030-intake-ledger` (the alert intake, the incident ledger and the dead-letter notice, in "PR 3" below) and `feat/REQ-034-session-rancher-read` (the agent session and its read through Rancher, with the skeleton demo, its verification and the burst test, in "PR 4" below).
 
 Every step marked **(you)** creates, changes or deletes something. Run it yourself, in your admin terminal with the admin profile (`AWS_PROFILE=sre-lab`), on an up-to-date `main`. Never start Claude Code in that terminal (REQ-014). Claude and CI use read-only roles and apply nothing.
