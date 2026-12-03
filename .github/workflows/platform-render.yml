@@ -2,7 +2,7 @@
 #
 # Runs on every pull request, so its check always reports and can be required.
 # It runs PR code with no cloud or cluster access. In order:
-#   1. ShellCheck on the repository's shell scripts, and the pin check's own tests.
+#   1. ShellCheck on every tracked shell script, and the pin check's own tests.
 #   2. The pin check over the MCP configuration, platform/ and the workflows.
 #   3. kustomize build of each cloud's overlay that exists (cloud=azure today;
 #      the steps still look for a cloud=aws overlay, which is gone), and helm
@@ -39,8 +39,9 @@ jobs:
 
       - name: ShellCheck the shell scripts (REQ-150.1)
         run: |
-          # ':(glob)tools/*.sh' is the scripts directly in tools/ (tools/tf.sh), not those in every folder below it.
-          mapfile -t scripts < <(git ls-files -- ':(glob)tools/*.sh' 'tools/ci/*.sh' 'tools/lab/*.sh' 'tools/build/*.sh' 'tools/skeleton/*.sh' 'tools/spikes/*.sh')
+          # Every tracked shell script, wherever it lives: the guard hook and the
+          # bootstrap that runs with owner rights are checked like the rest.
+          mapfile -t scripts < <(git ls-files -- '*.sh')
           if [ "${#scripts[@]}" -eq 0 ]; then
             echo "::notice::No shell scripts to check."
             exit 0
@@ -55,11 +56,6 @@ jobs:
         run: |
           paths=()
           for path in .mcp.json platform .github/workflows/*.yml .github/workflows/*.yaml; do
-            case "$path" in
-              # The Phase 0 workflow is left out until u2 pins it: it still uses a
-              # tag for actions/checkout and the moving ubuntu runner label.
-              .github/workflows/methodology-checks.yml) continue ;;
-            esac
             if [ -e "$path" ]; then
               paths+=("$path")
             fi

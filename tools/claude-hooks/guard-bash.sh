@@ -56,6 +56,7 @@ lines="$(printf '%s' "$lines" | sed -e 's/;;/\
 /g' | tr '[:upper:]' '[:lower:]' | tr -d "\"'\\\\")" || block "guard error"
 
 # Segments: the lines cut again at the shell's separators.
+# shellcheck disable=SC2016  # the sed scripts match a literal "$(" and backtick
 segments="$(printf '%s' "$lines" |
   sed -e 's/&&/;/g' -e 's/||/;/g' -e 's/|/;/g' -e 's/`/;/g' -e 's/\$(/;/g' \
       -e 's/&[[:space:]]/;/g' -e 's/&$/;/g' -e 's/[[:space:]]#/;/g')" || block "guard error"
