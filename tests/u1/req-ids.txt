@@ -69,3 +69,11 @@ REQ-132.1
 # Azure build, PR 1 (chore/REQ-152-azure-ci-and-stack): tests/u1/tools_ci/, the
 # plan guard that the terraform workflow runs on each plan's JSON.
 REQ-102.1
+
+# Azure build, PR 2 (feat/REQ-020-lab-vnet-aks-rancher): tests/u1/tools_lab/, the
+# Rancher configuration script for Azure and the Rancher host's Key Vault helper.
+# They also cite REQ-021.1, REQ-022, REQ-050.1 and REQ-103.1, listed above. The
+# Terraform of infra/azure/permanent, infra/azure/lab and infra/aws/dns (REQ-020,
+# REQ-130, REQ-152) is checked by terraform validate and the plan in CI, which
+# this pytest-only list does not read.
+REQ-021

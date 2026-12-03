@@ -305,7 +305,11 @@ class FakeRancher:
             return _error(403, "Forbidden")
         if parts[:2] == ["v3", "settings"]:
             return self._settings(method, parts[2], body)
-        if parts[:2] in (["v3", "authConfigs"], ["v3", "cognitoConfigs"]):
+        if parts[:2] in (
+            ["v3", "authConfigs"],
+            ["v3", "cognitoConfigs"],
+            ["v3", "azureADConfigs"],
+        ):
             if method == "PUT":
                 self.authconfig.update(body)
             return httpx.Response(200, json=self.authconfig)
@@ -564,3 +568,108 @@ def _as_v1_binding(binding: JSON) -> JSON:
 def rancher(lab_aws: LabAws) -> FakeRancher:
     """A fresh Rancher, as the Rancher host leaves it after its first boot."""
     return FakeRancher(admin_password=lab_aws.admin_password)
+
+
+# The Azure build (plan Steps 13 and 14) ---------------------------------------
+# tools/lab/configure_rancher_azure.py runs against the same FakeRancher; Key
+# Vault is an in-memory fake. Every value is synthetic: example.invalid names,
+# all-zero GUIDs and generated secrets.
+
+AZURE_RANCHER_URL = "https://rancher.lab.example.invalid"
+AZURE_LAB_VAULT = "https://kv-sre-lab-000000.vault.azure.net"
+AZURE_RANCHER_VAULT = "https://kv-sre-rancher-000000.vault.azure.net"
+AZURE_TENANT_ID = "00000000-0000-0000-0000-000000000001"
+AZURE_APPLICATION_ID = "00000000-0000-0000-0000-000000000002"
+AZURE_OPERATOR_OBJECT_ID = "00000000-0000-0000-0000-000000000003"
+
+
+@dataclass
+class FakeKeyVault:
+    """In-memory Key Vault secrets, keyed by vault URL and name, with a record of every write."""
+
+    values: dict[tuple[str, str], str] = field(default_factory=dict)
+    writes: list[tuple[str, str]] = field(default_factory=list)
+    fail_writes: bool = False
+
+    def get(self, vault_url: str, name: str) -> str | None:
+        return self.values.get((vault_url, name))
+
+    def set(self, vault_url: str, name: str, value: str) -> None:
+        if self.fail_writes:
+            from azure.core.exceptions import HttpResponseError
+
+            raise HttpResponseError(message=f"refused while storing {value}")
+        self.writes.append((vault_url, name))
+        self.values[(vault_url, name)] = value
+
+
+@dataclass
+class LabAzure:
+    """What infra/azure/permanent, the Rancher host and you leave behind before the script runs."""
+
+    vault: FakeKeyVault
+    admin_password: str
+    client_secret: str
+
+    def settings_json(self) -> str:
+        """The JSON of the Terraform output rancher_configuration."""
+        return json.dumps(
+            {
+                "rancher_url": AZURE_RANCHER_URL,
+                "tenant_id": AZURE_TENANT_ID,
+                "application_id": AZURE_APPLICATION_ID,
+                "operator_object_id": AZURE_OPERATOR_OBJECT_ID,
+                "key_vault_url": f"{AZURE_LAB_VAULT}/",
+                "rancher_key_vault_url": f"{AZURE_RANCHER_VAULT}/",
+            }
+        )
+
+    def agent_token(self) -> str | None:
+        return self.vault.get(AZURE_LAB_VAULT, "rancher-agent-token")
+
+
+@pytest.fixture(scope="session")
+def configure_rancher_azure() -> ModuleType:
+    """tools/lab/configure_rancher_azure.py."""
+    return load_script(LAB_TOOLS / "configure_rancher_azure.py")
+
+
+@pytest.fixture(scope="session")
+def key_vault_helper() -> ModuleType:
+    """tools/lab/rancher_host/key_vault.py."""
+    return load_script(LAB_TOOLS / "rancher_host" / "key_vault.py")
+
+
+@pytest.fixture
+def azure_clock(configure_rancher_azure: ModuleType) -> tuple[FakeClock, Any]:
+    """A fake clock, and the Azure script's Clock built on it."""
+    fake = FakeClock()
+    return fake, configure_rancher_azure.Clock(sleep=fake.sleep, monotonic=fake.monotonic)
+
+
+@pytest.fixture
+def lab_azure() -> LabAzure:
+    """The two vaults as they are before the first run: the host's password, your client secret."""
+    admin_password = secrets.token_urlsafe(24)
+    client_secret = secrets.token_urlsafe(30)
+    vault = FakeKeyVault(
+        values={
+            (AZURE_RANCHER_VAULT, "rancher-bootstrap-password"): admin_password,
+            (AZURE_LAB_VAULT, "rancher-entra-client-secret"): client_secret,
+        }
+    )
+    return LabAzure(vault, admin_password, client_secret)
+
+
+@pytest.fixture
+def azure_rancher(lab_azure: LabAzure) -> FakeRancher:
+    """A fresh Rancher on the Azure host, with its Entra provider off, as Rancher 2.15 ships it."""
+    fake = FakeRancher(admin_password=lab_azure.admin_password)
+    fake.authconfig = {
+        "id": "azuread",
+        "type": "azureADConfig",
+        "name": "azuread",
+        "enabled": False,
+        "links": {"self": f"{AZURE_RANCHER_URL}/v3/azureADConfigs/azuread"},
+    }
+    return fake
