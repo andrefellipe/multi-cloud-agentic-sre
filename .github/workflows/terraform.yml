@@ -28,15 +28,19 @@
 # above: it passes when there was nothing to plan, and fails when the format
 # check or the plan failed, or when the run was not approved.
 #
-# The plan identity's client, tenant and subscription IDs are variables of the
+# The plan identity's client, tenant and subscription IDs are secrets of the
 # `terraform-plan` environment (AZURE_CLIENT_ID, AZURE_TENANT_ID,
-# AZURE_SUBSCRIPTION_ID). They are not credentials. They are masked in the log
-# all the same. Until they are set, nothing is planned and the job says so.
-# Two more variables of that environment are optional:
-#   TFSTATE_STORAGE_ACCOUNT  the state storage account's name, passed to the
-#                            backend and to the lab's read of the permanent
-#                            layer's state, when the roots do not name it;
-#   PLAN_ARTIFACT            `true` keeps the readable plan as a workflow
+# AZURE_SUBSCRIPTION_ID). They are not credentials, but this repository's logs
+# are public, and a step's log prints its `env:` block before the step's own
+# script can mask anything. Environment secrets are masked from the first
+# line; environment variables are not. Until they are set, nothing is planned
+# and the job says so.
+# Two more settings of that environment are optional:
+#   TFSTATE_STORAGE_ACCOUNT  (secret) the state storage account's name, passed
+#                            to the backend and to the lab's read of the
+#                            permanent layer's state, when the roots do not
+#                            name it;
+#   PLAN_ARTIFACT            (variable) `true` keeps the readable plan as a workflow
 #                            artifact for 1 day. Off by default: in a public
 #                            repository any signed-in GitHub user can download
 #                            an artifact, and a plan shows resource IDs.
@@ -164,10 +168,10 @@ jobs:
       - name: Mask the identity's IDs and see whether it is set up
         id: identity
         env:
-          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
-          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
-          AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-          TFSTATE_STORAGE_ACCOUNT: ${{ vars.TFSTATE_STORAGE_ACCOUNT }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          TFSTATE_STORAGE_ACCOUNT: ${{ secrets.TFSTATE_STORAGE_ACCOUNT }}
         run: |
           ready=true
           for value in "$AZURE_CLIENT_ID" "$AZURE_TENANT_ID" "$AZURE_SUBSCRIPTION_ID"; do
@@ -202,9 +206,9 @@ jobs:
         if: steps.identity.outputs.ready == 'true'
         uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
-          client-id: ${{ vars.AZURE_CLIENT_ID }}
-          tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
 
       - name: terraform plan -lock=false, per root, with placeholder values
         id: plan
@@ -214,10 +218,10 @@ jobs:
           # The providers and the state backend sign in the same keyless way.
           ARM_USE_OIDC: "true"
           ARM_USE_AZUREAD: "true"
-          ARM_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
-          ARM_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
-          ARM_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
-          TFSTATE_STORAGE_ACCOUNT: ${{ vars.TFSTATE_STORAGE_ACCOUNT }}
+          ARM_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          ARM_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          ARM_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          TFSTATE_STORAGE_ACCOUNT: ${{ secrets.TFSTATE_STORAGE_ACCOUNT }}
           # Placeholders for the private values (cicd-pipeline.md, "Values that
           # are private but not secret"). CI never reads the real ones, so this
           # plan shows changes to these fields against state. That is expected.
