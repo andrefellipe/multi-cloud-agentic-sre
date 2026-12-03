@@ -5,7 +5,7 @@
 [project]
 name = "multi-cloud-agentic-sre"
 version = "0.1.0"
-description = "Open SRE agent system on AWS: alert intake, incident ledger and read-only agent sessions."
+description = "Open SRE agent system: alert intake, incident ledger and read-only agent sessions. Moving from AWS to Azure."
 requires-python = ">=3.12"
 license = "Apache-2.0"
 license-files = ["LICENSE"]

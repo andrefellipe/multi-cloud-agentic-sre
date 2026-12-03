@@ -5,4 +5,4 @@ Copy these into `.github/` before the first commit (see `docs/runbooks/phase-0.m
 - `pull_request_template.md` goes to `.github/pull_request_template.md`
 - `methodology-checks.yml` goes to `.github/workflows/methodology-checks.yml`
 
-After copying, this folder can be deleted in a later PR.
+These are the Phase 0 starting copies. The live files under `.github/` have changed since and are the ones to read; this folder is kept only so that `docs/runbooks/phase-0.md` can still be followed from the first commit.

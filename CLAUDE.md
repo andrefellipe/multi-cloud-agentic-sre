@@ -2,7 +2,7 @@
 
 ## What this project is
 
-An open SRE agent system on AWS (Bedrock AgentCore, Strands Agents, Claude on Bedrock). It investigates incidents on Amazon EKS and Azure AKS through Rancher, proposes fixes only as pull requests, and verifies recovery after a human merges. The plan is in `docs/plan.md`; the current phase and its steps are in `README.md` and `docs/runbooks/`.
+An open SRE agent system on Azure (Claude on Microsoft Foundry, Microsoft Agent Framework, API Management as the tool gateway). It investigates incidents on Azure AKS and Amazon EKS through Rancher, proposes fixes only as pull requests, and verifies recovery after a human merges. It was first built on AWS and moved to Azure in ADR-0013. The current phase and its steps are in `README.md`; `docs/plan.md` and `docs/runbooks/phase-1-skeleton.md` still describe the AWS design, and where they differ from the README and the ADRs, the README and the ADRs are current.
 
 ## Method: AI-DLC
 
@@ -13,8 +13,8 @@ An open SRE agent system on AWS (Bedrock AgentCore, Strands Agents, Claude on Be
 
 ## Safety rules
 
-- Never run `terraform apply` or `destroy`, kubectl write commands (`apply`, `create`, `delete`, `patch`, `edit`, `scale`), `helm install`, `upgrade` or `uninstall`, or cloud delete commands. Use `terraform plan`, `kubectl diff`, `kustomize build`, `helm template` or `--dry-run`; the human applies. The hook in `tools/claude-hooks/` enforces this.
-- Never write secrets, tokens, kubeconfigs or account IDs into files, commits, PRs or logs. Use environment variables, AWS Secrets Manager or AgentCore Identity.
+- Never run `terraform apply` or `destroy`, kubectl write commands (`apply`, `create`, `delete`, `patch`, `edit`, `scale`), `helm install`, `upgrade` or `uninstall`, or cloud delete commands. Use `terraform plan`, `kubectl diff`, `kustomize build`, `helm template` or `--dry-run`; the human applies. The hook in `tools/claude-hooks/` stops the ordinary forms of these commands; it is a second line behind read-only credentials, not a reason to try another form.
+- Never write secrets, tokens, kubeconfigs or account IDs into files, commits, PRs or logs. Use environment variables, Azure Key Vault or managed identities.
 - Changes reach clusters only through Git (Fleet) and reach cloud resources only through Terraform PRs.
 - Use read-only credentials by default. Ask before using anything with write access.
 
@@ -22,7 +22,7 @@ An open SRE agent system on AWS (Bedrock AgentCore, Strands Agents, Claude on Be
 
 - Python 3.12+ managed with `uv`, type hints and `pytest` for agents and tools.
 - Terraform: root modules under `infra/aws` and `infra/azure`, pinned provider versions, `terraform fmt` and `terraform validate` before proposing a change.
-- Kubernetes manifests under `platform/` as Fleet bundles, with kustomize overlays per cloud (`cloud=aws`, `cloud=azure`).
+- Kubernetes manifests under `platform/` as Fleet bundles, with kustomize overlays per cloud (`cloud=azure` today).
 - Small changes: one task per PR.
 
 ## Commits and pull requests
