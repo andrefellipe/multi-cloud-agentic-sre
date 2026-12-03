@@ -1,0 +1,433 @@
+#!/bin/bash
+# First boot of the Rancher host (LC17). Terraform renders this file from
+# infra/azure/lab/templates/rancher-host-cloud-init.sh.tftpl, and cloud-init
+# runs it once, as root. It:
+#   0. before anything else, keeps pods away from the instance metadata service,
+#      where the VM's managed identity gets its tokens: a rule that drops pod
+#      traffic to it, put back at every boot before K3s may start;
+#   1. downloads K3s, its images, the K3s install script, the Rancher chart and
+#      the ACME client lego at pinned versions, and stops unless each matches
+#      its pinned SHA-256 (REQ-112.1). Rancher's own image is pinned by digest;
+#   2. signs in to Key Vault as the VM's managed identity and reads the
+#      certificate for Rancher's name. Only when there is none yet, or less than
+#      a third of its lifetime is left, it asks Let's Encrypt for a new one with
+#      a DNS-01 challenge in the Azure DNS zone, and imports it into Key Vault
+#      for the next rebuilds (infrastructure-specification.md, "The certificate
+#      across nightly rebuilds");
+#   3. installs K3s, gives it the certificate and the break-glass admin
+#      password, and lets K3s's bundled Helm controller install Rancher from the
+#      verified chart, so no Helm client is downloaded.
+# No password, key or token is printed, passed as an argument or left on disk:
+# they pass through files in a memory-backed folder that is removed at exit.
+# Output goes to the journal: journalctl -t rancher-bootstrap, through
+# `az vm run-command`. Never add `set -x`: it would print secrets.
+#
+# In this template, a dollar sign with braces in single quotes is a value that
+# Terraform fills in, not a shell expansion.
+# shellcheck disable=SC2016
+set -euo pipefail
+umask 077
+exec > >(logger --tag rancher-bootstrap) 2>&1
+
+readonly K3S_VERSION='${k3s_version}'
+readonly K3S_VERSION_URL='${k3s_version_url}'
+readonly RANCHER_CHART_VERSION='${rancher_chart_version}'
+readonly LEGO_VERSION='${lego_version}'
+readonly RANCHER_HOSTNAME='${rancher_hostname}'
+readonly VAULT_URL='${rancher_key_vault_url}'
+readonly IDENTITY_CLIENT_ID='${identity_client_id}'
+readonly TENANT_ID='${tenant_id}'
+readonly DNS_SUBSCRIPTION_ID='${dns_subscription_id}'
+readonly DNS_RESOURCE_GROUP='${dns_resource_group}'
+readonly DNS_ZONE_NAME='${dns_zone_name}'
+readonly ACME_SERVER='${acme_server}'
+# The pod network: K3s is configured with it below, and the metadata rule
+# matches it. Both come from the one Terraform variable rancher_pod_cidr.
+readonly POD_CIDR='${pod_cidr}'
+readonly METADATA_SERVICE=169.254.169.254
+readonly METADATA_URL="http://$METADATA_SERVICE/metadata/instance?api-version=2021-02-01"
+readonly METADATA_BLOCK=rancher-host-imds-block
+readonly K3S_IMAGES=/var/lib/rancher/k3s/agent/images
+readonly ACME_ACCOUNT=sre-lab
+readonly CERTIFICATE_NAME=rancher-tls
+readonly ACCOUNT_KEY_NAME=acme-account-key
+readonly PASSWORD_NAME=rancher-bootstrap-password
+readonly BOOTSTRAP_DIR=/usr/local/lib/rancher-bootstrap
+readonly MANIFESTS=/var/lib/rancher/k3s/server/manifests
+readonly CHARTS=/var/lib/rancher/k3s/server/static/charts
+# /run is memory-backed: nothing written here reaches the disk.
+readonly WORK=/run/rancher-bootstrap
+readonly LEGO_DIR="$WORK/lego"
+
+cleanup() {
+  rm -rf "$WORK"
+}
+trap cleanup EXIT
+
+# Admin access is `az vm run-command` only (REQ-020.1). The NSG already refuses
+# port 22; the SSH server is stopped as well.
+systemctl disable --now ssh.socket ssh.service >/dev/null 2>&1 || true
+
+# Pods must not reach the instance metadata service: any pod that can would get
+# a token for this VM's identity, which may write to the Rancher host's Key
+# Vault and to the TXT records of the DNS zone. The rule drops packets that
+# come from the pod network and go to the metadata address.
+#   - It sits in the raw table's PREROUTING chain. Packets from a pod enter the
+#     host there before any filter rule. K3s, kube-proxy, flannel and the
+#     network policy controller manage chains in the filter, nat and mangle
+#     tables and never touch raw, so they neither flush this rule nor accept
+#     the packet ahead of it.
+#   - The host's own requests leave through OUTPUT, not PREROUTING, so this
+#     script and the host's tools keep their access.
+#   - A systemd unit puts the rule back at every boot, and K3s is made to
+#     require that unit, so K3s never runs without the rule.
+# A pod that uses the host's network is not a pod address and is not covered;
+# K3s and Rancher start none that runs other people's code.
+command -v iptables >/dev/null 2>&1 || {
+  echo "iptables is not installed, so pods cannot be kept from the metadata service; stopping." >&2
+  exit 1
+}
+cat > "/usr/local/sbin/$METADATA_BLOCK" <<'EOF'
+#!/bin/sh
+# Drop traffic from the K3s pod network to the instance metadata service.
+# Written by the Rancher host's first boot; run by the systemd unit of the same
+# name at every boot, before K3s.
+set -eu
+POD_CIDR='${pod_cidr}'
+METADATA_SERVICE=169.254.169.254/32
+if ! iptables -w 30 -t raw -C PREROUTING -s "$POD_CIDR" -d "$METADATA_SERVICE" -j DROP 2>/dev/null; then
+  iptables -w 30 -t raw -I PREROUTING 1 -s "$POD_CIDR" -d "$METADATA_SERVICE" -j DROP
+fi
+EOF
+chmod 0755 "/usr/local/sbin/$METADATA_BLOCK"
+cat > "/etc/systemd/system/$METADATA_BLOCK.service" <<EOF
+[Unit]
+Description=Keep K3s pods away from the instance metadata service
+Before=k3s.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/$METADATA_BLOCK
+
+[Install]
+WantedBy=multi-user.target
+EOF
+install -d -m 0755 /etc/systemd/system/k3s.service.d
+cat > /etc/systemd/system/k3s.service.d/10-metadata-block.conf <<EOF
+[Unit]
+Requires=$METADATA_BLOCK.service
+After=$METADATA_BLOCK.service
+EOF
+systemctl daemon-reload
+systemctl enable --now "$METADATA_BLOCK.service"
+
+# metadata_block_in_place: true when the rule is in the kernel's table.
+metadata_block_in_place() {
+  iptables -w 30 -t raw -C PREROUTING -s "$POD_CIDR" -d "$METADATA_SERVICE/32" -j DROP
+}
+if ! metadata_block_in_place; then
+  echo "The rule that keeps pods from the metadata service is not in place; stopping." >&2
+  exit 1
+fi
+
+# fetch_verified URL DESTINATION SHA256: fetch over HTTPS and keep the file only
+# if its SHA-256 matches; otherwise remove it and return non-zero.
+fetch_verified() {
+  local url="$1" destination="$2" expected="$3"
+  if ! curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
+    --retry 5 --retry-delay 5 --retry-all-errors --output "$destination.part" "$url"; then
+    rm -f "$destination.part"
+    echo "Could not download $url." >&2
+    return 1
+  fi
+  if ! printf '%s  %s\n' "$expected" "$destination.part" | sha256sum --check --status; then
+    rm -f "$destination.part"
+    echo "SHA-256 mismatch for $url." >&2
+    return 1
+  fi
+  mv "$destination.part" "$destination"
+}
+
+# download URL DESTINATION SHA256: the same, and stop the boot script on failure.
+download() {
+  if ! fetch_verified "$@"; then
+    echo "Stopping: $1 is required." >&2
+    exit 1
+  fi
+}
+
+# wait_until SECONDS DESCRIPTION COMMAND...: run COMMAND every 10 s until it succeeds.
+wait_until() {
+  local deadline=$((SECONDS + $1)) description="$2"
+  shift 2
+  until "$@" >/dev/null 2>&1; do
+    if [ "$SECONDS" -ge "$deadline" ]; then
+      echo "Timed out waiting for $description; stopping." >&2
+      exit 1
+    fi
+    sleep 10
+  done
+}
+
+# kv COMMAND NAME: one Key Vault call as the VM's identity (key_vault.py).
+kv() {
+  python3 "$BOOTSTRAP_DIR/key_vault.py" --vault-url "$VAULT_URL" \
+    --client-id "$IDENTITY_CLIENT_ID" "$@"
+}
+
+# read_optional_secret NAME FILE: write the secret to FILE and return 0, or
+# return 1 when the vault has no such secret. Any other failure is retried for
+# 15 minutes, because a new VM's identity and its roles take a while to work,
+# and then stops the boot script.
+read_optional_secret() {
+  local name="$1" destination="$2" status deadline=$((SECONDS + 900))
+  while true; do
+    status=0
+    kv get-secret "$name" > "$destination" || status=$?
+    if [ "$status" -eq 0 ]; then
+      return 0
+    fi
+    rm -f "$destination"
+    if [ "$status" -eq 3 ]; then
+      return 1
+    fi
+    if [ "$SECONDS" -ge "$deadline" ]; then
+      echo "Could not read $name from Key Vault within 15 minutes; stopping." >&2
+      exit 1
+    fi
+    sleep 15
+  done
+}
+
+# split_bundle FILE: split Key Vault's PEM bundle into $WORK/tls.key and
+# $WORK/tls.crt, with the certificate for Rancher's name first and the rest of
+# the chain after it. Returns 1 when the bundle holds no certificate for it.
+split_bundle() {
+  local bundle="$1" file leaf=""
+  rm -rf "$WORK/chain"
+  install -d -m 0700 "$WORK/chain"
+  openssl pkey -in "$bundle" -out "$WORK/tls.key"
+  awk -v dir="$WORK/chain" '
+    /-----BEGIN CERTIFICATE-----/ { count++; keep = 1 }
+    keep { print > sprintf("%s/%02d.pem", dir, count) }
+    /-----END CERTIFICATE-----/ { keep = 0 }
+  ' "$bundle"
+  for file in "$WORK"/chain/*.pem; do
+    [ -e "$file" ] || continue
+    if openssl x509 -in "$file" -noout -checkhost "$RANCHER_HOSTNAME" | grep -q 'does match'; then
+      leaf="$file"
+      break
+    fi
+  done
+  if [ -z "$leaf" ]; then
+    return 1
+  fi
+  cat "$leaf" > "$WORK/tls.crt"
+  for file in "$WORK"/chain/*.pem; do
+    if [ "$file" != "$leaf" ]; then
+      cat "$file" >> "$WORK/tls.crt"
+    fi
+  done
+}
+
+# certificate_is_fresh FILE: true while at least a third of the first
+# certificate's lifetime is left. The rule holds for any lifetime, so it keeps
+# working as Let's Encrypt shortens its certificates.
+certificate_is_fresh() {
+  local not_before not_after start end now
+  not_before="$(openssl x509 -in "$1" -noout -startdate | cut -d= -f2)"
+  not_after="$(openssl x509 -in "$1" -noout -enddate | cut -d= -f2)"
+  start="$(date --utc --date "$not_before" +%s)"
+  end="$(date --utc --date "$not_after" +%s)"
+  now="$(date --utc +%s)"
+  [ $(((end - now) * 3)) -ge $((end - start)) ]
+}
+
+# issue_certificate: get a certificate from the ACME server with a DNS-01
+# challenge, import it into Key Vault, and keep the account key there so that
+# every later issue uses the same account.
+issue_certificate() {
+  local account_key
+  install -d -m 0700 "$LEGO_DIR"
+  if read_optional_secret "$ACCOUNT_KEY_NAME" "$WORK/account.key"; then
+    if ! lego accounts recover --server "$ACME_SERVER" --account-id "$ACME_ACCOUNT" \
+      --path "$LEGO_DIR" --private-key "$WORK/account.key" --log.format text; then
+      echo "Could not recover the ACME account; a new one is registered." >&2
+    fi
+    rm -f "$WORK/account.key"
+  fi
+  # The DNS provider signs in as the VM's identity, which may only read the
+  # zone and manage its TXT records.
+  AZURE_AUTH_METHOD=msi AZURE_AUTH_MSI_TIMEOUT=60s \
+    AZURE_CLIENT_ID="$IDENTITY_CLIENT_ID" AZURE_TENANT_ID="$TENANT_ID" \
+    AZURE_SUBSCRIPTION_ID="$DNS_SUBSCRIPTION_ID" AZURE_RESOURCE_GROUP="$DNS_RESOURCE_GROUP" \
+    AZURE_ZONE_NAME="$DNS_ZONE_NAME" \
+    lego run --accept-tos --server "$ACME_SERVER" --account-id "$ACME_ACCOUNT" \
+    --path "$LEGO_DIR" --dns azuredns --domains "$RANCHER_HOSTNAME" \
+    --key-type RSA2048 --no-random-sleep --log.format text
+  # Key Vault imports a PEM private key only in PKCS#8 form.
+  openssl pkcs8 -topk8 -nocrypt -in "$LEGO_DIR/certificates/$RANCHER_HOSTNAME.key" \
+    -out "$WORK/tls.key"
+  cat "$LEGO_DIR/certificates/$RANCHER_HOSTNAME.crt" > "$WORK/tls.crt"
+  # If the import fails the script stops here: a certificate that is not kept
+  # would be issued again at every rebuild, up to Let's Encrypt's weekly limit.
+  cat "$WORK/tls.key" "$WORK/tls.crt" | kv import-certificate "$CERTIFICATE_NAME"
+  echo "A new certificate for $RANCHER_HOSTNAME is in Key Vault as $CERTIFICATE_NAME."
+  account_key="$(find "$LEGO_DIR/accounts" -type f -name '*.key' | head -n 1)"
+  if [ -n "$account_key" ] && kv set-secret "$ACCOUNT_KEY_NAME" < "$account_key"; then
+    echo "The ACME account key is in Key Vault as $ACCOUNT_KEY_NAME."
+  else
+    echo "Could not keep the ACME account key; the next issue registers a new account." >&2
+  fi
+}
+
+echo "Installing K3s $K3S_VERSION, the Rancher chart $RANCHER_CHART_VERSION and lego $LEGO_VERSION."
+install -d -m 0755 /etc/rancher/k3s "$MANIFESTS" "$CHARTS" "$BOOTSTRAP_DIR" "$K3S_IMAGES"
+install -d -m 0700 "$WORK"
+
+cat > /etc/rancher/k3s/config.yaml <<EOF
+write-kubeconfig-mode: "0600"
+secrets-encryption: true
+cluster-cidr: "$POD_CIDR"
+EOF
+
+download "https://github.com/k3s-io/k3s/releases/download/$K3S_VERSION_URL/k3s" \
+  /usr/local/bin/k3s '${k3s_sha256}'
+chmod 0755 /usr/local/bin/k3s
+# The images K3s itself runs (CoreDNS, Traefik, the Helm controller's job and
+# the rest), from the same release: K3s loads this file at start instead of
+# pulling each image by tag.
+download "https://github.com/k3s-io/k3s/releases/download/$K3S_VERSION_URL/k3s-airgap-images-amd64.tar.zst" \
+  "$K3S_IMAGES/k3s-airgap-images-amd64.tar.zst" '${k3s_images_sha256}'
+chmod 0644 "$K3S_IMAGES/k3s-airgap-images-amd64.tar.zst"
+download "https://raw.githubusercontent.com/k3s-io/k3s/$K3S_VERSION_URL/install.sh" \
+  "$BOOTSTRAP_DIR/k3s-install.sh" '${k3s_install_sha256}'
+download "https://releases.rancher.com/server-charts/stable/rancher-$RANCHER_CHART_VERSION.tgz" \
+  "$CHARTS/rancher-$RANCHER_CHART_VERSION.tgz" '${rancher_chart_sha256}'
+chmod 0644 "$CHARTS/rancher-$RANCHER_CHART_VERSION.tgz"
+download "https://github.com/go-acme/lego/releases/download/$LEGO_VERSION/lego_$${LEGO_VERSION}_linux_amd64.tar.gz" \
+  "$BOOTSTRAP_DIR/lego.tar.gz" '${lego_sha256}'
+tar --extract --gzip --file "$BOOTSTRAP_DIR/lego.tar.gz" --directory /usr/local/bin lego
+chmod 0755 /usr/local/bin/lego
+printf '%s' '${key_vault_helper_b64}' | base64 --decode > "$BOOTSTRAP_DIR/key_vault.py"
+
+# The certificate: reuse the one in Key Vault while it is fresh.
+issue=true
+if read_optional_secret "$CERTIFICATE_NAME" "$WORK/bundle.pem"; then
+  if split_bundle "$WORK/bundle.pem" && certificate_is_fresh "$WORK/tls.crt"; then
+    issue=false
+    echo "Reusing the certificate in Key Vault for $RANCHER_HOSTNAME."
+  else
+    echo "The certificate in Key Vault is due for renewal."
+  fi
+  rm -f "$WORK/bundle.pem"
+else
+  echo "Key Vault has no certificate for $RANCHER_HOSTNAME yet."
+fi
+if [ "$issue" = true ]; then
+  issue_certificate
+fi
+
+# The break-glass admin password (REQ-021.1): the one you stored, or a random
+# one stored now if there is none.
+if read_optional_secret "$PASSWORD_NAME" "$WORK/bootstrap-password"; then
+  echo "Using the admin password in Key Vault."
+else
+  openssl rand -base64 36 | tr -d '\n' > "$WORK/bootstrap-password"
+  kv set-secret "$PASSWORD_NAME" < "$WORK/bootstrap-password"
+  echo "A new admin password is in Key Vault as $PASSWORD_NAME."
+fi
+
+INSTALL_K3S_SKIP_DOWNLOAD=true INSTALL_K3S_VERSION="$K3S_VERSION" \
+  sh "$BOOTSTRAP_DIR/k3s-install.sh" server
+export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
+wait_until 600 "the Kubernetes API" k3s kubectl get --raw /readyz
+
+# Rancher finds both Secrets when it starts: the certificate its ingress serves,
+# and the admin password, which it would otherwise generate.
+k3s kubectl create namespace cattle-system
+k3s kubectl --namespace cattle-system create secret tls tls-rancher-ingress \
+  --cert "$WORK/tls.crt" --key "$WORK/tls.key"
+k3s kubectl --namespace cattle-system create secret generic bootstrap-secret \
+  --from-file "bootstrapPassword=$WORK/bootstrap-password"
+
+# Traefik, K3s's ingress, ends TLS with the certificate above and refuses
+# anything older than TLS 1.2 (REQ-021.1).
+cat > "$MANIFESTS/traefik-tls.yaml" <<'EOF'
+apiVersion: traefik.io/v1alpha1
+kind: TLSOption
+metadata:
+  name: default
+  namespace: default
+spec:
+  minVersion: VersionTLS12
+EOF
+
+# Rancher, installed by K3s's Helm controller from the verified chart. The
+# certificate is public, so Rancher publishes no CA of its own and its cluster
+# agents trust it through the system store.
+#   - image.tag carries the digest: the chart renders "rancher/rancher:<tag>",
+#     so the image is "rancher/rancher:v<version>@sha256:<digest>" and
+#     containerd pulls exactly that content.
+#   - useBundledSystemChart makes Rancher use the system charts packed in its
+#     image (CATTLE_SYSTEM_CATALOG=bundled) instead of fetching them from Git
+#     at start.
+# The images Rancher deploys afterwards (Fleet, its webhook and the like) are
+# named by tag in that pinned Rancher image, and are pulled by tag.
+cat > "$MANIFESTS/rancher.yaml" <<'EOF'
+apiVersion: helm.cattle.io/v1
+kind: HelmChart
+metadata:
+  name: rancher
+  namespace: kube-system
+spec:
+  chart: https://%%{KUBERNETES_API}%/static/charts/rancher-${rancher_chart_version}.tgz
+  targetNamespace: cattle-system
+  valuesContent: |-
+    hostname: ${rancher_hostname}
+    replicas: 1
+    image:
+      tag: "${rancher_image_tag}"
+    useBundledSystemChart: true
+    ingress:
+      tls:
+        source: secret
+    agentTLSMode: system-store
+EOF
+
+rancher_answers() {
+  [ "$(curl --fail --silent --max-time 10 --resolve "$RANCHER_HOSTNAME:443:127.0.0.1" \
+    "https://$RANCHER_HOSTNAME/ping")" = pong ]
+}
+
+echo "Waiting for Rancher to answer on https://$RANCHER_HOSTNAME."
+wait_until 1800 "Rancher" rancher_answers
+
+# Last, check again that pods are kept from the metadata service, now that K3s
+# has set up its own rules: the rule is present, K3s depends on the unit that
+# restores it, and a request from inside a pod's network namespace gets no
+# answer while the host's own request does.
+if ! metadata_block_in_place; then
+  echo "FAILED: the rule that keeps pods from the metadata service is gone." >&2
+  exit 1
+fi
+if ! systemctl show k3s.service --property=Requires | grep -q "$METADATA_BLOCK.service"; then
+  echo "FAILED: K3s does not require $METADATA_BLOCK.service, so a reboot could start it without the rule." >&2
+  exit 1
+fi
+if ! curl --silent --output /dev/null --max-time 10 --header 'Metadata: true' "$METADATA_URL"; then
+  echo "FAILED: the host itself cannot reach the metadata service." >&2
+  exit 1
+fi
+pod_namespace="$(ip netns list | awk '/^cni-/ && !found { print $1; found = 1 }')"
+if [ -z "$pod_namespace" ]; then
+  echo "No pod network namespace found, so the request from a pod was not tried."
+elif ip netns exec "$pod_namespace" curl --silent --output /dev/null --max-time 5 \
+  --header 'Metadata: true' "$METADATA_URL"; then
+  echo "FAILED: a pod can reach the metadata service." >&2
+  exit 1
+else
+  echo "Checked: a pod gets no answer from the metadata service."
+fi
+echo "Done: Rancher answers with its certificate."
