@@ -38,6 +38,13 @@ agent a fresh token, so the token is replaced on every rebuild, well within its
    for it and never creates it; if it does not appear, run the script again
    once Fleet has deployed.
 
+The waits of steps 1, 6 and 9 last up to 30 minutes (step 9 up to 10). In them a
+connection error, a timeout or a 5xx answer from Rancher means "not ready yet",
+and the wait goes on until its deadline; a 4xx answer stops the run at once,
+except in step 1, where K3s's ingress can answer 404 while Rancher starts.
+Outside the waits, any failed request stops the run. A body that is not JSON
+stops it with the request's method and path, never its token.
+
 It never prints a password, the Entra client secret, the connection string, a
 session token or the agent's token. It does print one thing that is sensitive:
 the cluster registration command of step 6, which you have to run. That command
@@ -129,6 +136,14 @@ class ConfigureError(Exception):
 
 class RancherError(ConfigureError):
     """A Rancher API call failed."""
+
+
+class RancherNotReadyError(RancherError):
+    """Rancher did not answer this time: a connection error, a timeout or a 5xx.
+
+    A polling loop counts it as "not ready yet" until its deadline; anywhere
+    else it fails the step like any other RancherError.
+    """
 
 
 @dataclass(frozen=True)
@@ -375,6 +390,8 @@ class RancherAPI:
     ) -> httpx.Response:
         try:
             return self._client.request(method, path, json=body, params=params)
+        except httpx.TransportError as error:
+            raise RancherNotReadyError(f"{method} {path} failed: {type(error).__name__}") from error
         except httpx.HTTPError as error:
             raise RancherError(f"{method} {path} failed: {type(error).__name__}") from error
 
@@ -387,12 +404,18 @@ class RancherAPI:
                     detail = f" {payload.get('code', '')}: {str(payload.get('message', ''))[:200]}"
             except ValueError:
                 pass
-            raise RancherError(
+            failure = RancherNotReadyError if response.status_code >= 500 else RancherError
+            raise failure(
                 self._console.redact(f"{method} {path} failed: HTTP {response.status_code}{detail}")
             )
         if not response.content:
             return {}
-        payload = response.json()
+        try:
+            payload = response.json()
+        except ValueError as error:
+            raise RancherError(
+                f"{method} {path} returned a body that is not JSON (HTTP {response.status_code})"
+            ) from error
         if not isinstance(payload, dict):
             raise RancherError(f"{method} {path} returned something other than an object")
         return payload
@@ -425,10 +448,52 @@ def read_secret(store: SecretStore, vault_url: str, name: str, how_to_create: st
     return value
 
 
+def poll[T](
+    read: Callable[[], T | None],
+    clock: Clock,
+    wait_seconds: float,
+    poll_seconds: float,
+    timeout_message: str,
+    on_first_wait: Callable[[], None] | None = None,
+) -> T:
+    """Call ``read`` until it returns something other than None, and return that.
+
+    A ``RancherNotReadyError`` from ``read`` (a connection error, a timeout or a
+    5xx) counts as "not ready yet", like None; any other error, a 4xx among
+    them, stops the wait at once. When ``wait_seconds`` have passed, it raises
+    ``ConfigureError`` with ``timeout_message`` and, when the last attempt
+    failed, that failure. ``on_first_wait`` runs once, before the first sleep.
+    """
+    deadline = clock.monotonic() + wait_seconds
+    waiting = False
+    while True:
+        last = ""
+        try:
+            value = read()
+        except RancherNotReadyError as error:
+            value = None
+            last = str(error)
+        if value is not None:
+            return value
+        if clock.monotonic() >= deadline:
+            raise ConfigureError(
+                f"{timeout_message} (last error: {last})" if last else timeout_message
+            )
+        if on_first_wait is not None and not waiting:
+            on_first_wait()
+            waiting = True
+        clock.sleep(poll_seconds)
+
+
 def wait_for_rancher(
     rancher_url: str, settings: Settings, clock: Clock, transport: httpx.BaseTransport | None
 ) -> None:
-    """Return once Rancher answers ``/ping`` with ``pong``."""
+    """Return once Rancher answers ``/ping`` with ``pong``.
+
+    Unlike the other waits, every answer but ``pong`` means "not ready yet",
+    4xx included: while Rancher starts, K3s's ingress can answer ``/ping`` with a
+    404 until Rancher's own route exists.
+    """
     deadline = clock.monotonic() + settings.wait_seconds
     with httpx.Client(base_url=rancher_url, transport=transport, timeout=10.0) as client:
         while True:
@@ -468,7 +533,15 @@ def login(
         raise ConfigureError(
             f"Rancher refused the sign-in as {username} (HTTP {response.status_code})"
         )
-    return _text(response.json(), "token")
+    try:
+        payload = response.json()
+    except ValueError as error:
+        raise ConfigureError(
+            f"POST /v1-public/login returned a body that is not JSON (HTTP {response.status_code})"
+        ) from error
+    if not isinstance(payload, dict):
+        raise ConfigureError("POST /v1-public/login returned something other than an object")
+    return _text(payload, "token")
 
 
 def end_session(api: RancherAPI, token: str, console: Console) -> None:
@@ -707,23 +780,27 @@ def ensure_cluster_binding(
 
 def registration_command(api: RancherAPI, cluster_id: str, settings: Settings, clock: Clock) -> str:
     """Return the cluster's ``kubectl apply`` registration command, creating a token if needed."""
-    deadline = clock.monotonic() + settings.wait_seconds
     query = {"clusterId": cluster_id}
     if not _items(api.get("/v3/clusterregistrationtokens", query)):
         api.post(
             "/v3/clusterregistrationtokens",
             {"type": "clusterRegistrationToken", "clusterId": cluster_id},
         )
-    while True:
+
+    def first_command() -> str | None:
         commands = [
             t.get("command") for t in _items(api.get("/v3/clusterregistrationtokens", query))
         ]
         ready = [command for command in commands if isinstance(command, str) and command]
-        if ready:
-            return ready[0]
-        if clock.monotonic() >= deadline:
-            raise ConfigureError("Rancher has not produced a registration command for the cluster")
-        clock.sleep(settings.poll_seconds)
+        return ready[0] if ready else None
+
+    return poll(
+        first_command,
+        clock,
+        settings.wait_seconds,
+        settings.poll_seconds,
+        "Rancher has not produced a registration command for the cluster",
+    )
 
 
 def _cluster_ready(cluster: JSON) -> bool:
@@ -757,14 +834,14 @@ def ensure_cluster_active(
         "Run it; do not paste it into a chat, an issue, a pull request or a file.\n"
         "Waiting for Rancher to report the cluster Ready..."
     )
-    deadline = clock.monotonic() + settings.wait_seconds
-    while not _cluster_ready(api.get(f"/v3/clusters/{cluster_id}")):
-        if clock.monotonic() >= deadline:
-            raise ConfigureError(
-                f"the cluster {settings.cluster_name} did not turn Ready. Check that the "
-                "registration command ran, and the cattle-system pods on AKS"
-            )
-        clock.sleep(settings.poll_seconds)
+    poll(
+        lambda: True if _cluster_ready(api.get(f"/v3/clusters/{cluster_id}")) else None,
+        clock,
+        settings.wait_seconds,
+        settings.poll_seconds,
+        f"the cluster {settings.cluster_name} did not turn Ready. Check that the "
+        "registration command ran, and the cattle-system pods on AKS",
+    )
     console.say(f"Cluster {settings.cluster_name}: ready, with the Rancher ID {cluster_id}.")
 
 
@@ -819,20 +896,19 @@ def ensure_collector_secret(
     one key and is written only when it is missing or differs.
     """
     namespace = f"/k8s/clusters/{cluster_id}/api/v1/namespaces/{COLLECTOR_NAMESPACE}"
-    deadline = clock.monotonic() + min(settings.wait_seconds, settings.namespace_wait_seconds)
-    waiting = False
-    while api.get_optional(namespace) is None:
-        if clock.monotonic() >= deadline:
-            raise ConfigureError(
-                f"the namespace {COLLECTOR_NAMESPACE} is not on {settings.cluster_name} yet, so "
-                f"the Secret {COLLECTOR_SECRET_NAME} was not written. Fleet creates the namespace "
-                "when it deploys the Collector's bundle; run this script again once Fleet has "
-                "deployed"
-            )
-        if not waiting:
-            console.say(f"Waiting for Fleet to create the namespace {COLLECTOR_NAMESPACE} ...")
-            waiting = True
-        clock.sleep(settings.poll_seconds)
+    poll(
+        lambda: api.get_optional(namespace),
+        clock,
+        min(settings.wait_seconds, settings.namespace_wait_seconds),
+        settings.poll_seconds,
+        f"the namespace {COLLECTOR_NAMESPACE} is not on {settings.cluster_name} yet, so "
+        f"the Secret {COLLECTOR_SECRET_NAME} was not written. Fleet creates the namespace "
+        "when it deploys the Collector's bundle; run this script again once Fleet has "
+        "deployed",
+        on_first_wait=lambda: console.say(
+            f"Waiting for Fleet to create the namespace {COLLECTOR_NAMESPACE} ..."
+        ),
+    )
 
     encoded = console.secret(base64.b64encode(connection_string.encode()).decode("ascii"))
     wanted = {COLLECTOR_SECRET_KEY: encoded}
