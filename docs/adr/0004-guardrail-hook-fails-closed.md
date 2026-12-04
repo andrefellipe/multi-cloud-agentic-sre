@@ -1,6 +1,6 @@
 # ADR-0004: The guardrail hook fails closed, and a human installs it
 
-- Status: Proposed
+- Status: Accepted (approved 2026-11-10; the hook was rewritten under ADR-0018 on 2026-12-03 and still fails closed)
 - Date: 2026-11-10
 - Requirements: n/a (precedes Inception)
 

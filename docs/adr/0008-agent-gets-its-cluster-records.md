@@ -1,6 +1,6 @@
 # ADR-0008: The agent may get its cluster records in Rancher's own cluster
 
-- Status: Accepted
+- Status: Accepted, not yet carried to Azure. `tools/lab/configure_rancher_azure.py` does not create the `agent-cluster-lookup` role; PR 5 of the Azure rebuild decides whether its read server needs it.
 - Date: 2026-11-15
 - Requirements: REQ-050 (REQ-050.1)
 

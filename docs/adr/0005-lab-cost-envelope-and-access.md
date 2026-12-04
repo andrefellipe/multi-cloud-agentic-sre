@@ -1,6 +1,6 @@
 # ADR-0005: The lab's cost envelope, and how Rancher is reached
 
-- Status: Accepted
+- Status: Superseded by ADR-0013. On Azure, Rancher runs on a VM with its own Let's Encrypt certificate kept in Key Vault and no load balancer, you sign in through Microsoft Entra ID, and your private values live in App Configuration (#43, #44); the machine sizes are in ADR-0015. Point 7, no deploy key for Fleet, still holds. The cost envelope is to be redrawn across the Azure and AWS budgets (ADR-0013).
 - Date: 2026-11-12
 - Requirements: REQ-130 (REQ-130.1), REQ-021 (REQ-021.1), REQ-022, REQ-024, REQ-152 (REQ-152.1), REQ-013 (REQ-013.1)
 
