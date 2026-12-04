@@ -1,6 +1,6 @@
 # ADR-0007: The Kubernetes read server runs in K3s on the Rancher host, behind its own internal load balancer
 
-- Status: Accepted
+- Status: Superseded by ADR-0013 and ADR-0014. AgentCore Gateway, ECR and the AWS load balancers are gone. Where the read server runs on Azure is decided in PR 5 of the Azure rebuild.
 - Date: 2026-11-14
 - Requirements: REQ-050 (REQ-050.1), REQ-102, REQ-103 (REQ-103.1), REQ-110 (REQ-110.1), REQ-111 (REQ-111.1)
 

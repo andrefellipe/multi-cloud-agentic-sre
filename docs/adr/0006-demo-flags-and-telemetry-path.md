@@ -1,6 +1,6 @@
 # ADR-0006: The demo's flags in Git, and the path of its telemetry and alerts
 
-- Status: Accepted
+- Status: Partly superseded by ADR-0013. Points 1 (the base flags as a Fleet-managed ConfigMap) and 5 (one alert rule, checked with promtool) still hold. Points 2, 3, 4 and 6 (the AWS telemetry path, the workspace ID in Git, the plan order and the SNS body) are replaced by the Azure telemetry path of #48 and #49, ADR-0016 and ADR-0017.
 - Date: 2026-11-12
 - Requirements: REQ-022, REQ-023, REQ-024 (REQ-024.1), REQ-030 (REQ-030.1), REQ-112 (REQ-112.1), REQ-130 (REQ-130.2)
 

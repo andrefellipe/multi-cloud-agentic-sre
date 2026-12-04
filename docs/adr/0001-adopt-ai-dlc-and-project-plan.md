@@ -1,6 +1,6 @@
 # ADR-0001: Adopt AI-DLC with Claude Code, on the project plan baseline
 
-- Status: Accepted
+- Status: Accepted. The architecture in docs/plan.md was later overtaken by ADR-0013; this decision is unaffected.
 - Date: 2026-11-09
 - Requirements: n/a (precedes Inception)
 

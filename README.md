@@ -109,8 +109,8 @@ Since the move, the phase gates have no fixed dates: each gate is held when its 
 
 The project follows the AI-Driven Development Lifecycle (AI-DLC), run with [awslabs/aidlc-workflows](https://github.com/awslabs/aidlc-workflows) in Claude Code. Every step leaves evidence:
 
-- AI-DLC records (requirements, designs, approvals, audit trail) in `aidlc/`
-- Architecture decisions in `docs/adr/`
+- AI-DLC records (requirements, designs, approvals, audit trail) in `aidlc/`; [aidlc/README.md](aidlc/README.md) explains how to read them
+- Architecture decisions in `docs/adr/`, listed with their current status in [docs/adr/README.md](docs/adr/README.md)
 - Guardrail logs, rulesets, telemetry, spike results and reports in `docs/evidence/`
 - An "AI involvement" section in every pull request, checked by CI
 
@@ -131,7 +131,7 @@ The coding agent works under the same rule as the SRE agent: it plans and propos
 
 ## Getting started
 
-[docs/runbooks/phase-0.md](docs/runbooks/phase-0.md) sets up the repository and its guardrails. The Azure lab has no runbook yet; until it does, the steps are in the headers of `infra/azure/bootstrap.sh`, `tools/tf.sh` and `tools/lab/configure_rancher_azure.py`. [docs/runbooks/phase-1-skeleton.md](docs/runbooks/phase-1-skeleton.md) is the AWS runbook and can no longer be run.
+[docs/runbooks/phase-0.md](docs/runbooks/phase-0.md) sets up the repository and its guardrails. [docs/runbooks/azure-lab.md](docs/runbooks/azure-lab.md) builds, checks and tears down the Azure lab. [docs/runbooks/phase-1-skeleton.md](docs/runbooks/phase-1-skeleton.md) is the AWS runbook and can no longer be run.
 
 To run the checks a pull request is held to (needs [uv](https://docs.astral.sh/uv/)):
 

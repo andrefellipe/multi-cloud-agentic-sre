@@ -1,6 +1,6 @@
 # ADR-0002: The agent reads Rancher through rancher-ai-mcp, behind AgentCore Gateway, privately
 
-- Status: Accepted
+- Status: Superseded by ADR-0013 and ADR-0014. The gateway is Azure API Management, not AgentCore Gateway. Point 2, the `sre-agent` user with the `agent-readonly` role, still holds and is built by `tools/lab/configure_rancher_azure.py`. The read server and its placement are chosen again in PR 5 of the Azure rebuild.
 - Date: 2026-11-14
 - Requirements: REQ-050 (REQ-050.1), REQ-102, REQ-103 (REQ-103.1)
 

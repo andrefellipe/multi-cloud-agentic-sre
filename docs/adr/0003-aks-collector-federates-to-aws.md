@@ -1,6 +1,6 @@
 # ADR-0003: The AKS collector reaches AWS with its service-account token, through IAM's OIDC federation
 
-- Status: Accepted
+- Status: Superseded by ADR-0013. On Azure the AKS Collector sends to Azure Monitor with a connection string (ADR-0016), so it needs no AWS role. The reverse path, the EKS collector reaching Azure without keys, is a spike owed under ADR-0013.
 - Date: 2026-11-14
 - Requirements: REQ-152, REQ-024
 
