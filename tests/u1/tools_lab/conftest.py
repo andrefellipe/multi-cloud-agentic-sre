@@ -1,7 +1,8 @@
-"""Fixtures for the tests of the lab scripts in tools/lab/ (plan Step 11).
+"""Fixtures for the tests of the lab scripts in tools/lab/ (plan Steps 11, 13 and 14).
 
-AWS is moto, in-process. Rancher is ``FakeRancher``: an in-memory stand-in that
-answers the API calls tools/lab/configure_rancher.py makes, with the response
+Rancher is ``FakeRancher``: an in-memory stand-in that answers the API calls
+tools/lab/configure_rancher_azure.py makes (and, until ADR-0019, those of the AWS
+script it was ported from, which is why it still knows Cognito), with the response
 shapes of Rancher 2.15's v1-public login, v3 (Norman) and v1 (Steve) APIs. Every
 address and value here is synthetic: example.com names and generated secrets.
 """
@@ -10,24 +11,17 @@ import importlib.util
 import json
 import secrets
 import sys
-from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import ModuleType
 from typing import Any
 
-import boto3
 import httpx
 import pytest
-from moto import mock_aws
 
 LAB_TOOLS = Path(__file__).resolve().parents[3] / "tools" / "lab"
-REGION = "us-east-1"
 DOMAIN = "example.com"
 RANCHER_HOST = f"rancher.{DOMAIN}"
-ADMIN_CREDENTIAL = "sre-lab/rancher-admin-password"
-AGENT_CREDENTIAL = "sre-lab/rancher-agent-token"
-CLUSTER_ID_PARAMETER = "/sre-lab/rancher-cluster-id"
 
 JSON = dict[str, Any]
 
@@ -41,18 +35,6 @@ def load_script(path: Path) -> ModuleType:
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
-
-
-@pytest.fixture(scope="session")
-def configure_rancher() -> ModuleType:
-    """tools/lab/configure_rancher.py."""
-    return load_script(LAB_TOOLS / "configure_rancher.py")
-
-
-@pytest.fixture(scope="session")
-def put_secret_value() -> ModuleType:
-    """tools/lab/rancher_host/put_secret_value.py."""
-    return load_script(LAB_TOOLS / "rancher_host" / "put_secret_value.py")
 
 
 @pytest.fixture(scope="session")
@@ -74,91 +56,6 @@ class FakeClock:
 
     def monotonic(self) -> float:
         return self.now
-
-
-@pytest.fixture
-def clock(configure_rancher: ModuleType) -> tuple[FakeClock, Any]:
-    """A fake clock, and the script's Clock built on it."""
-    fake = FakeClock()
-    return fake, configure_rancher.Clock(sleep=fake.sleep, monotonic=fake.monotonic)
-
-
-@dataclass
-class LabAws:
-    """The moto-backed account: what infra/aws/permanent and infra/aws/lab create."""
-
-    session: boto3.Session
-    admin_password: str
-    user_pool_id: str
-    client_secret: str
-    operator_sub: str
-
-    def secret_value(self, name: str) -> str | None:
-        client = self.session.client("secretsmanager")
-        try:
-            return client.get_secret_value(SecretId=name)["SecretString"]
-        except client.exceptions.ResourceNotFoundException:
-            return None
-
-    def agent_token(self) -> str | None:
-        """The sre-agent token, from the JSON the Gateway's credential provider reads."""
-        stored = self.secret_value(AGENT_CREDENTIAL)
-        if stored is None:
-            return None
-        value = json.loads(stored)
-        assert list(value) == ["token"], "the secret holds one key, token"
-        return str(value["token"])
-
-    def cluster_id(self) -> str:
-        """What the cluster ID parameter, created by infra/aws/lab, holds now."""
-        parameter = self.session.client("ssm").get_parameter(Name=CLUSTER_ID_PARAMETER)
-        return parameter["Parameter"]["Value"]
-
-    def set_mfa(self, configuration: str) -> None:
-        self.session.client("cognito-idp").set_user_pool_mfa_config(
-            UserPoolId=self.user_pool_id,
-            SoftwareTokenMfaConfiguration={"Enabled": True},
-            MfaConfiguration=configuration,
-        )
-
-
-@pytest.fixture
-def lab_aws(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[LabAws]:
-    """A fake account holding the SSM parameters, both secrets and the Cognito pool."""
-    for name in ("AWS_PROFILE", "AWS_DEFAULT_PROFILE"):
-        monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("AWS_CONFIG_FILE", str(tmp_path / "no-config"))
-    monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", str(tmp_path / "no-credentials"))
-    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "testing")
-    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "testing")
-    monkeypatch.setenv("AWS_SESSION_TOKEN", "testing")
-    monkeypatch.setenv("AWS_DEFAULT_REGION", REGION)
-    with mock_aws():
-        session = boto3.Session(region_name=REGION)
-        ssm = session.client("ssm")
-        ssm.put_parameter(Name="/sre-lab/domain-name", Value=DOMAIN, Type="String")
-        ssm.put_parameter(Name=CLUSTER_ID_PARAMETER, Value="unset", Type="String")
-        admin_password = secrets.token_urlsafe(40)
-        sm = session.client("secretsmanager")
-        sm.create_secret(Name=ADMIN_CREDENTIAL, SecretString=admin_password)
-        sm.create_secret(Name=AGENT_CREDENTIAL)
-        cognito = session.client("cognito-idp")
-        pool_id = cognito.create_user_pool(PoolName="sre-lab")["UserPool"]["Id"]
-        cognito.set_user_pool_mfa_config(
-            UserPoolId=pool_id,
-            SoftwareTokenMfaConfiguration={"Enabled": True},
-            MfaConfiguration="ON",
-        )
-        client = cognito.create_user_pool_client(
-            UserPoolId=pool_id, ClientName="rancher", GenerateSecret=True
-        )["UserPoolClient"]
-        user = cognito.admin_create_user(
-            UserPoolId=pool_id,
-            Username="operator",
-            UserAttributes=[{"Name": "email", "Value": "operator@example.com"}],
-        )["User"]
-        sub = next(a["Value"] for a in user["Attributes"] if a["Name"] == "sub")
-        yield LabAws(session, admin_password, pool_id, client["ClientSecret"], sub)
 
 
 def _error(status: int, code: str) -> httpx.Response:
@@ -627,12 +524,6 @@ def _as_v1_binding(binding: JSON) -> JSON:
         "metadata": {"name": binding["id"]},
         **{key: value for key, value in fields.items() if value is not None},
     }
-
-
-@pytest.fixture
-def rancher(lab_aws: LabAws) -> FakeRancher:
-    """A fresh Rancher, as the Rancher host leaves it after its first boot."""
-    return FakeRancher(admin_password=lab_aws.admin_password)
 
 
 # The Azure build (plan Steps 13 and 14) ---------------------------------------

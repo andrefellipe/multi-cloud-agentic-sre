@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Configure the lab's Rancher after you apply ``infra/azure/lab`` (plan Step 13).
 
-The Azure port of ``configure_rancher.py``, which stays beside it for the AWS
-build until plan Step 37 removes that one. You run this from your own terminal,
+The Azure port of ``configure_rancher.py``, the AWS build's script, which Git
+history keeps (ADR-0019). You run this from your own terminal,
 signed in with ``az login``, after each lab rebuild. It is idempotent: a second
 run finds everything in place and changes nothing, except that it issues the
 agent a fresh token, so the token is replaced on every rebuild, well within its

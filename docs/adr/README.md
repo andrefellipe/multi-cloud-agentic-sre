@@ -23,6 +23,7 @@ The system was first designed for AWS and moved to Azure on 2026-12-01 ([ADR-001
 | [0015](0015-lab-vm-size-d2s-v4.md) | The lab's machines use Standard_D2s_v4 | 2026-12-03 | Accepted |
 | [0016](0016-collector-connection-string-through-the-rancher-script.md) | The Collector's connection string reaches the cluster through the Rancher script | 2026-12-03 | Accepted |
 | [0017](0017-demo-telemetry-keeps-30-days.md) | The demo's telemetry keeps 30 days, not 4 | 2026-12-03 | Accepted |
-| [0018](0018-harden-the-repository-before-pr-4.md) | Harden the repository before PR 4, and remove the AWS build early | 2026-12-03 | Accepted |
+| [0018](0018-harden-the-repository-before-pr-4.md) | Harden the repository before PR 4, and remove the AWS build early | 2026-12-03 | Accepted; point 4 amended by ADR-0019 |
+| [0019](0019-remove-the-aws-infrastructure-now-and-the-aws-agents-as-they-are-ported.md) | Remove the AWS infrastructure now, and the AWS agent code as each part is ported | 2026-12-07 | Accepted |
 
 The full status of each record, with what replaced it, is on its `Status:` line.
