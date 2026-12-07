@@ -1,6 +1,6 @@
 # ADR-0018: Harden the repository before PR 4, and remove the AWS build early
 
-- Status: Accepted
+- Status: Accepted; point 4 amended by ADR-0019 (only the AWS infrastructure and spikes are removed before PR 4; the AWS agent code leaves as each part is ported)
 - Date: 2026-12-03
 - Requirements: n/a
 

@@ -120,7 +120,7 @@ The coding agent works under the same rule as the SRE agent: it plans and propos
 
 | Path | Contents |
 | --- | --- |
-| `infra/` | Terraform: `infra/azure` for the system, `infra/aws` for the EKS cluster |
+| `infra/` | Terraform: `infra/azure` for the system; `infra/aws` holds the DNS delegation today and will hold the EKS cluster |
 | `platform/` | Fleet bundles: demo app, flag settings, collectors (agent PRs land here) |
 | `agents/` | Agents, prompts, tools, and the alert intake functions |
 | `evals/` | Scenarios, replays, evaluators, scorecards |

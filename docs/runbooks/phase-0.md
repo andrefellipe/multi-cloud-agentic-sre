@@ -138,7 +138,7 @@ Answer the stage questions. Use Request Changes when something is off, and Appro
 
 **Question:** can an agent use `rancher-ai-mcp` with a read-only Rancher token, through AgentCore Gateway?
 
-**Result (2026-11-14): yes, privately.** ADR-0002 records the decision, and `docs/evidence/spike-a/` the checks. The steps below are what ran. The scripts they name ran from the git-ignored `build/spike-a/` and land in a follow-up pull request under `tools/spikes/spike-a/`.
+**Result (2026-11-14): yes, privately.** ADR-0002 records the decision, and `docs/evidence/spike-a/` the checks. The steps below are what ran. The scripts they name ran from the git-ignored `build/spike-a/` and land in a follow-up pull request under `tools/spikes/spike-a/`. Those scripts, and spike B's two files under `tools/spikes/`, were removed from the tree on 2026-12-07 ([ADR-0019](../adr/0019-remove-the-aws-infrastructure-now-and-the-aws-agents-as-they-are-ported.md)); the commit `ecb06d2` is the last one that holds them.
 
 Everything runs on one temporary x86 EC2 instance, plus an internal load balancer and AgentCore resources for A5; A6 removes them all. Claude's AWS credentials stay read-only. You run every step that creates, changes or deletes something, from your admin terminal, and the passwords and the agent's token go only to your Keychain.
 
