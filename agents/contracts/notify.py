@@ -6,9 +6,11 @@ fixed template with no text from any message, and ``body`` must stay empty
 (ADR-006, BR6.3).
 
 The dead-letter notice carries only the queue label, the item count and the
-oldest item's age. Either number is None when the notifier could not read it:
-the notice is sent anyway, saying the value is unknown, so a failed read never
-stops it (BR6.5).
+oldest item's age. Either number is None when the notifier could not read it,
+and the notice is sent anyway, so a failed read never stops it (BR6.5): a count
+that is None is stated as unknown, and an age that is None is left out. On
+Azure the age is always None, because the metric alert the notice comes from
+carries no age.
 """
 
 from __future__ import annotations

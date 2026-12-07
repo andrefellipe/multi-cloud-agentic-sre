@@ -1,0 +1,26 @@
+{
+  "schemaId": "azureMonitorCommonAlertSchema",
+  "data": {
+    "essentials": {
+      "alertId": "/subscriptions/00000000-0000-0000-0000-000000000000/providers/Microsoft.AlertsManagement/alerts/33333333-3333-3333-3333-333333333333",
+      "alertRule": "PaymentErrorRatioHigh",
+      "severity": "Sev1",
+      "signalType": "Metric",
+      "monitorCondition": "Fired",
+      "monitoringService": "Prometheus",
+      "firedDateTime": "2026-12-07T10:00:00.1234567Z",
+      "essentialsVersion": "1.0",
+      "alertContextVersion": "1.0"
+    },
+    "alertContext": {
+      "interval": "PT1M",
+      "labels": {
+        "alertname": "PaymentErrorRatioHigh",
+        "severity": "critical",
+        "service": "",
+        "cluster": "aks-sre-lab"
+      },
+      "ruleGroup": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-example/providers/Microsoft.AlertsManagement/prometheusRuleGroups/demo-fault"
+    }
+  }
+}

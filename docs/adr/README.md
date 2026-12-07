@@ -25,5 +25,7 @@ The system was first designed for AWS and moved to Azure on 2026-12-01 ([ADR-001
 | [0017](0017-demo-telemetry-keeps-30-days.md) | The demo's telemetry keeps 30 days, not 4 | 2026-12-03 | Accepted |
 | [0018](0018-harden-the-repository-before-pr-4.md) | Harden the repository before PR 4, and remove the AWS build early | 2026-12-03 | Accepted; point 4 amended by ADR-0019 |
 | [0019](0019-remove-the-aws-infrastructure-now-and-the-aws-agents-as-they-are-ported.md) | Remove the AWS infrastructure now, and the AWS agent code as each part is ported | 2026-12-07 | Accepted |
+| [0020](0020-let-the-queue-dead-letter-and-space-session-start-retries-in-the-function.md) | Let the queue dead-letter, and space session-start retries in the function | 2026-12-07 | Accepted |
+| [0021](0021-pipeline-infrastructure-where-the-build-departs-from-the-design.md) | Pipeline infrastructure: where the build departs from the design | 2026-12-07 | Accepted |
 
 The full status of each record, with what replaced it, is on its `Status:` line.

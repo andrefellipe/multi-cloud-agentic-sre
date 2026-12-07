@@ -1,7 +1,8 @@
 """Contracts C4 (session start) and C5 (agent result envelope).
 
-C4 is the message the intake puts on the session-start queue (PD-1); the session
-starter hands it to the agent runtime (u1's last pull request). C5 is the
+C4 is the message the intake puts on the session-start queue (PD-1), with the
+incident's ID and its ``service`` partition key; the session starter hands it to
+the agent runtime. C5 is the
 envelope every agent role returns to AgentSession: u1 owns the envelope, and each
 role's unit owns its payload, so the payload is kept as plain JSON here.
 """
@@ -35,10 +36,18 @@ class SessionKind(StrEnum):
 
 
 class SessionStartRequest(ContractModel):
-    """C4: asks the agent runtime to start a session for an incident."""
+    """C4: asks the agent runtime to start a session for an incident.
+
+    ``service`` is the incident's partition key in the incident store (PD-1): with
+    it the starter and the session read the incident with a point read. The ledger
+    sets it on every request it records. It stays optional in the model until the
+    AWS session and replay tool, which build requests without it, are ported; the
+    Azure starter refuses a request that lacks it.
+    """
 
     schema_version: Literal[1]
     incident_id: NonEmptyStr
+    service: NonEmptyStr | None = None
     kind: SessionKind
     requested_at: Instant
     attempt: int = Field(default=1, ge=1, le=3)

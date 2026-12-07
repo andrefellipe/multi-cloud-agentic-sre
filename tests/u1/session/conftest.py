@@ -19,6 +19,7 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from agents.investigator.gateway import GatewayError, ToolReply
 from agents.investigator.k8s_read import K8sRead
 from agents.investigator.skeleton import SkeletonInvestigator
+from agents.ledger.dynamodb import DynamoLedgerStore
 from agents.ledger.ledger import IncidentLedger
 from agents.session.session import SkeletonSession
 from agents.telemetry import Telemetry
@@ -112,7 +113,9 @@ def make_session(pipeline: Any, fake_clock: Any) -> Callable[..., SessionUnderTe
             )
 
         ledger = IncidentLedger(
-            pipeline.dynamodb, pipeline.table_name, clock=fake_clock.now, sleep=lambda _: None
+            DynamoLedgerStore(pipeline.dynamodb, pipeline.table_name),
+            clock=fake_clock.now,
+            sleep=lambda _: None,
         )
         investigator = SkeletonInvestigator(model=lambda: model, read=read or new_read, step_cap=3)
         metrics = RecordingMetrics()

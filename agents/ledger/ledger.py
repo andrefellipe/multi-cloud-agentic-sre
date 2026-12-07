@@ -1,11 +1,13 @@
-"""The incident ledger (IncidentLedger, contract C3): the only code that writes the incident table.
+"""The incident ledger (IncidentLedger, contract C3): the only code that writes the incident store.
 
-It runs as a library in the intake (LC2) and, from u1's last pull request, in
-the agent runtime (LC6) (ADR-002, ADR-007). Each change is one all-or-nothing
-transaction, conditional on what was read (BR3.8). When a condition fails, the
-ledger reads again and applies the change again; after ``ledger_write_attempts``
-failed attempts, with jittered backoff between them, it raises StoreUnavailable
-and the caller dead-letters the work (BR6.1).
+It runs as a library in the intake consumer and the recovery sweep (LC2b, LC20),
+the session starter (LC5) and the session (LC6) (ADR-002, ADR-007). It holds the
+state machine and the rules; a :class:`~agents.ledger.store.LedgerStore` holds
+the items: Cosmos DB on Azure (:mod:`agents.ledger.cosmos`). Each change is one
+all-or-nothing write, conditional on what was read (BR3.8). When a condition
+fails, the ledger reads again and applies the change again; after
+``ledger_write_attempts`` failed attempts, with jittered backoff between them, it
+raises StoreUnavailable and the caller keeps the work for a retry (BR6.1).
 
 ``apply_alert`` is C3's ``create_or_attach``, together with the duplicate and
 resolved cases that share its one write:
@@ -20,6 +22,14 @@ resolved cases that share its one write:
 - the inbound event is stored in the same write, with its expiry (BR2.2, BR2.3);
 - when the incident now needs a session, the same write records the request,
   and the result carries the SessionStartRequest to hand off (BR4.2, PD-1).
+
+``recover`` runs the recovery checks of BR2.5 on one incident, for the recovery
+sweep: Azure Monitor sends a firing alert once, so no repeat may ever come.
+
+Every item of one write has the same ``service``, so a store partitioned by
+service writes them in one transaction. A caller that knows an incident's service
+passes it, and the store reads the incident directly; without it the store has
+to search for the incident.
 """
 
 from __future__ import annotations
@@ -30,9 +40,8 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import StrEnum
-from typing import TYPE_CHECKING, Any, Final
+from typing import Any, Final
 
-from botocore.exceptions import BotoCoreError, ClientError
 from ulid import ULID
 
 from agents.contracts.alert import AlertRecord, AlertStatus, idempotency_key
@@ -52,19 +61,24 @@ from agents.contracts.incident import (
 )
 from agents.contracts.session import SessionKind, SessionStartRequest
 from agents.contracts.settings import SkeletonSettings
-from agents.ledger import items
 from agents.ledger.errors import IncidentNotFoundError, StoreUnavailable, TransitionNotAllowed
+from agents.ledger.store import (
+    ClearMarker,
+    LedgerStore,
+    PutEvent,
+    PutIncident,
+    SetMarker,
+    StoreAttempt,
+    StoreConflictError,
+    StoreFailureError,
+    Write,
+)
 from agents.telemetry import MetricSink
-
-if TYPE_CHECKING:
-    from mypy_boto3_dynamodb.client import DynamoDBClient
-    from mypy_boto3_dynamodb.type_defs import TransactWriteItemTypeDef
 
 BACKOFF_BASE_SECONDS: Final = 0.1
 BACKOFF_CAP_SECONDS: Final = 1.0
 """RD-1: jittered backoff between ledger attempts, base 100 ms, cap 1 s."""
 
-_CONFLICT_REASONS: Final = frozenset({"ConditionalCheckFailed", "TransactionConflict"})
 _RANDOM: Final = random.SystemRandom()
 
 
@@ -99,28 +113,25 @@ class SessionStartVerdict(StrEnum):
     SESSION_ALREADY_STARTED = "session_already_started"
 
 
+class RecoveryOutcome(StrEnum):
+    UNCHANGED = "unchanged"
+    RELEASED = "released"
+    SESSION_REQUESTED = "session_requested"
+
+
+@dataclass(frozen=True)
+class Recovery:
+    """What the recovery checks did to one incident (BR2.5)."""
+
+    outcome: RecoveryOutcome
+    incident_id: str
+    session_start: SessionStartRequest | None = None
+
+
 @dataclass(frozen=True)
 class _Plan:
-    writes: tuple[TransactWriteItemTypeDef, ...]
+    writes: tuple[Write, ...]
     result: AppliedAlert
-
-
-class _ConflictError(Exception):
-    """A conditional write found an item changed since it was read (BR3.8)."""
-
-
-class _StoreFailureError(Exception):
-    """A call to the incident table failed."""
-
-    def __init__(self, error_class: str) -> None:
-        super().__init__(error_class)
-        self.error_class = error_class
-
-
-def _error_class(error: ClientError | BotoCoreError) -> str:
-    if isinstance(error, ClientError):
-        return str(error.response.get("Error", {}).get("Code", "ClientError"))
-    return type(error).__name__
 
 
 def _evolve(incident: Incident, **changes: Any) -> Incident:
@@ -128,13 +139,17 @@ def _evolve(incident: Incident, **changes: Any) -> Incident:
     return Incident.model_validate({**dict(incident), **changes})
 
 
+def _replace(updated: Incident, read: Incident) -> PutIncident:
+    """Write ``updated`` over the incident that was ``read``, one version on (BR3.8)."""
+    return PutIncident(_evolve(updated, version=read.version + 1), read.version)
+
+
 class IncidentLedger:
     """Reads and conditional writes of incidents, markers and inbound events (contract C3)."""
 
     def __init__(
         self,
-        client: DynamoDBClient,
-        table_name: str,
+        store: LedgerStore,
         settings: SkeletonSettings | None = None,
         *,
         metrics: MetricSink | None = None,
@@ -142,8 +157,7 @@ class IncidentLedger:
         sleep: Callable[[float], None] = time.sleep,
         new_id: Callable[[datetime], str] = new_incident_id,
     ) -> None:
-        self._client = client
-        self._table = table_name
+        self._store = store
         self._settings = settings or SkeletonSettings()
         self._metrics = metrics
         self._clock = clock
@@ -152,16 +166,25 @@ class IncidentLedger:
 
     # Reads -----------------------------------------------------------------
 
-    def get_incident(self, incident_id: str) -> Incident | None:
+    def get_incident(self, incident_id: str, service: str | None = None) -> Incident | None:
         """Return the incident, or None when there is none, with a consistent read."""
         try:
-            return self._read_incident(incident_id)
-        except _StoreFailureError as failure:
+            return self._store.attempt().read_incident(incident_id, service)
+        except StoreFailureError as failure:
             raise StoreUnavailable(1, failure.error_class) from failure
 
-    def session_start_check(self, incident_id: str) -> SessionStartVerdict:
+    def active_incidents(self) -> tuple[Incident, ...]:
+        """BR2.5: every open or investigating incident, for the recovery sweep."""
+        try:
+            return tuple(self._store.active_incidents())
+        except StoreFailureError as failure:
+            raise StoreUnavailable(1, failure.error_class) from failure
+
+    def session_start_check(
+        self, incident_id: str, service: str | None = None
+    ) -> SessionStartVerdict:
         """BR4.4, BR6.6: whether a session may start for this incident now."""
-        incident = self.get_incident(incident_id)
+        incident = self.get_incident(incident_id, service)
         if incident is None:
             return SessionStartVerdict.INCIDENT_NOT_FOUND
         if incident.is_terminal:
@@ -177,10 +200,15 @@ class IncidentLedger:
 
         Raises StoreUnavailable after ``ledger_write_attempts`` failed attempts.
         """
-        return self._run(lambda: self._apply_once(alert, received_at))
+        return self._run(lambda store: self._apply_once(store, alert, received_at))
 
     def advance(
-        self, incident_id: str, to_status: IncidentStatus, patch: IncidentPatch | None = None
+        self,
+        incident_id: str,
+        to_status: IncidentStatus,
+        patch: IncidentPatch | None = None,
+        *,
+        service: str | None = None,
     ) -> Incident:
         """Change an incident's status along the state machine, with the patch, in one write.
 
@@ -190,21 +218,34 @@ class IncidentLedger:
         ``timestamps.escalated`` (BR5.7).
         """
         return self._run(
-            lambda: self._advance_once(incident_id, to_status, patch or IncidentPatch())
+            lambda store: self._advance_once(
+                store, incident_id, service, to_status, patch or IncidentPatch()
+            )
         )
+
+    def recover(self, incident_id: str, service: str | None = None) -> Recovery:
+        """BR2.5: free the incident if its session is lost, or ask again for its session.
+
+        A stale incident (BR3.10) is escalated with ``session_lost`` and its marker
+        freed. An open one at a session severity, with no session started and no
+        request in the last ``session_start_deadline_seconds``, gets a new request,
+        which the result carries to hand off (BR4.2). Anything else is left alone.
+        Raises StoreUnavailable after ``ledger_write_attempts`` failed attempts.
+        """
+        return self._run(lambda store: self._recover_once(store, incident_id, service))
 
     # Attempts --------------------------------------------------------------
 
-    def _run[T](self, attempt_once: Callable[[], T]) -> T:
+    def _run[T](self, attempt_once: Callable[[StoreAttempt], T]) -> T:
         attempts = self._settings.ledger_write_attempts
         last_error = "unknown"
         for attempt in range(1, attempts + 1):
             try:
-                return attempt_once()
-            except _ConflictError:
+                return attempt_once(self._store.attempt())
+            except StoreConflictError:
                 self._count("LedgerConflicts")
                 last_error = "ConditionalCheckFailed"
-            except _StoreFailureError as failure:
+            except StoreFailureError as failure:
                 last_error = failure.error_class
             if attempt < attempts:
                 ceiling = min(BACKOFF_CAP_SECONDS, BACKOFF_BASE_SECONDS * 2 ** (attempt - 1))
@@ -212,24 +253,35 @@ class IncidentLedger:
         self._count("LedgerWriteFailures")
         raise StoreUnavailable(attempts, last_error)
 
-    def _apply_once(self, alert: AlertRecord, received_at: datetime) -> AppliedAlert:
+    def _commit(self, store: StoreAttempt, writes: Sequence[Write]) -> None:
+        if writes:
+            store.commit(writes)
+            self._count("LedgerWrites")
+
+    def _apply_once(
+        self, store: StoreAttempt, alert: AlertRecord, received_at: datetime
+    ) -> AppliedAlert:
         now = self._clock()
-        event = self._read_event(alert.idempotency_key)
+        event = store.read_event(alert.service, alert.idempotency_key)
         if event is not None:
-            plan = self._plan_duplicate(event, now)
+            plan = self._plan_duplicate(store, event, alert.service, now)
         elif alert.status is AlertStatus.RESOLVED:
-            plan = self._plan_resolved(alert, received_at, now)
+            plan = self._plan_resolved(store, alert, received_at, now)
         else:
-            plan = self._plan_firing(alert, received_at, now)
-        if plan.writes:
-            self._transact(plan.writes)
+            plan = self._plan_firing(store, alert, received_at, now)
+        self._commit(store, plan.writes)
         return plan.result
 
     def _advance_once(
-        self, incident_id: str, to_status: IncidentStatus, patch: IncidentPatch
+        self,
+        store: StoreAttempt,
+        incident_id: str,
+        service: str | None,
+        to_status: IncidentStatus,
+        patch: IncidentPatch,
     ) -> Incident:
         now = self._clock()
-        current = self._read_incident(incident_id)
+        current = store.read_incident(incident_id, service)
         if current is None:
             raise IncidentNotFoundError(incident_id)
         if not is_transition_allowed(current.status, to_status):
@@ -240,26 +292,46 @@ class IncidentLedger:
         if to_status is IncidentStatus.ESCALATED:
             timestamps = timestamps.model_copy(update={"escalated": now})
         changes = patch.model_dump(exclude_none=True, exclude={"session_started"})
-        updated = _evolve(
-            current, **changes, status=to_status, timestamps=timestamps, version=current.version + 1
+        put = _replace(
+            _evolve(current, **changes, status=to_status, timestamps=timestamps), current
         )
-        writes = [self._put_incident(updated, current.version)]
-        if updated.is_terminal:
-            writes.append(self._release_marker(current.service, current.incident_id))
-        self._transact(writes)
-        return updated
+        writes: list[Write] = [put]
+        if put.incident.is_terminal:
+            writes.append(ClearMarker(current.service, current.incident_id))
+        self._commit(store, writes)
+        return put.incident
+
+    def _recover_once(self, store: StoreAttempt, incident_id: str, service: str | None) -> Recovery:
+        now = self._clock()
+        incident = store.read_incident(incident_id, service)
+        if incident is None:
+            return Recovery(RecoveryOutcome.UNCHANGED, incident_id)
+        if self._is_stale(incident, now):
+            writes: tuple[Write, ...] = (
+                _replace(self._released(incident, now), incident),
+                ClearMarker(incident.service, incident.incident_id),
+            )
+            self._commit(store, writes)
+            return Recovery(RecoveryOutcome.RELEASED, incident_id)
+        updated, start = self._with_session_request(incident, now)
+        if start is None:
+            return Recovery(RecoveryOutcome.UNCHANGED, incident_id)
+        self._commit(store, (_replace(updated, incident),))
+        return Recovery(RecoveryOutcome.SESSION_REQUESTED, incident_id, start)
 
     # Plans -----------------------------------------------------------------
 
-    def _plan_firing(self, alert: AlertRecord, received_at: datetime, now: datetime) -> _Plan:
-        marked_id = self._read_marker(alert.service)
-        current = self._read_incident(marked_id) if marked_id else None
+    def _plan_firing(
+        self, store: StoreAttempt, alert: AlertRecord, received_at: datetime, now: datetime
+    ) -> _Plan:
+        marked_id = store.read_marker(alert.service)
+        current = store.read_incident(marked_id, alert.service) if marked_id else None
         if current is not None and not current.is_terminal and not self._is_stale(current, now):
             updated = self._with_alert(current, alert, now)
             updated, start = self._with_session_request(updated, now)
             trigger_changed = updated.timestamps.record_created != current.timestamps.record_created
-            writes = (
-                self._put_incident(updated, current.version),
+            writes: tuple[Write, ...] = (
+                _replace(updated, current),
                 self._put_event(alert, received_at, InboundOutcome.ATTACHED, current.incident_id),
             )
             latency = _record_latency(updated) if trigger_changed else None
@@ -268,15 +340,12 @@ class IncidentLedger:
                 AppliedAlert(ApplyOutcome.ATTACHED, current.incident_id, start, None, latency),
             )
         created, start = self._with_session_request(self._new_incident(alert, now), now)
-        new_writes = [self._create_incident(created)]
+        new_writes: list[Write] = [PutIncident(created, None)]
         released_id = None
-        if marked_id is None:
-            new_writes.append(self._claim_marker(alert.service, created.incident_id))
-        else:
-            if current is not None and self._is_stale(current, now):
-                new_writes.append(self._put_incident(self._released(current, now), current.version))
-                released_id = current.incident_id
-            new_writes.append(self._move_marker(alert.service, marked_id, created.incident_id))
+        if current is not None and self._is_stale(current, now):
+            new_writes.append(_replace(self._released(current, now), current))
+            released_id = current.incident_id
+        new_writes.append(SetMarker(alert.service, created.incident_id, marked_id))
         new_writes.append(
             self._put_event(alert, received_at, InboundOutcome.CREATED, created.incident_id)
         )
@@ -285,16 +354,18 @@ class IncidentLedger:
         )
         return _Plan(tuple(new_writes), result)
 
-    def _plan_duplicate(self, event: InboundEvent, now: datetime) -> _Plan:
+    def _plan_duplicate(
+        self, store: StoreAttempt, event: InboundEvent, service: str, now: datetime
+    ) -> _Plan:
         """BR2.2, BR2.5: a repeat adds nothing, but may free a stale incident or retry its start."""
-        incident = self._read_incident(event.incident_id) if event.incident_id else None
+        incident = store.read_incident(event.incident_id, service) if event.incident_id else None
         if incident is None:
             return _Plan((), AppliedAlert(ApplyOutcome.DUPLICATE, event.incident_id))
-        writes: tuple[TransactWriteItemTypeDef, ...]
+        writes: tuple[Write, ...]
         if self._is_stale(incident, now):
             writes = (
-                self._put_incident(self._released(incident, now), incident.version),
-                self._release_marker(incident.service, incident.incident_id),
+                _replace(self._released(incident, now), incident),
+                ClearMarker(incident.service, incident.incident_id),
             )
             result = AppliedAlert(
                 ApplyOutcome.DUPLICATE,
@@ -305,28 +376,32 @@ class IncidentLedger:
         updated, start = self._with_session_request(incident, now)
         if start is None:
             return _Plan((), AppliedAlert(ApplyOutcome.DUPLICATE, incident.incident_id))
-        writes = (self._put_incident(updated, incident.version),)
+        writes = (_replace(updated, incident),)
         return _Plan(writes, AppliedAlert(ApplyOutcome.DUPLICATE, incident.incident_id, start))
 
-    def _plan_resolved(self, alert: AlertRecord, received_at: datetime, now: datetime) -> _Plan:
+    def _plan_resolved(
+        self, store: StoreAttempt, alert: AlertRecord, received_at: datetime, now: datetime
+    ) -> _Plan:
         """BR3.5: record the resolution on the incident of the firing alert, if it is known."""
         firing_key = idempotency_key(alert.fingerprint, alert.starts_at, AlertStatus.FIRING)
-        firing = self._read_event(firing_key)
+        firing = store.read_event(alert.service, firing_key)
         incident = (
-            self._read_incident(firing.incident_id) if firing and firing.incident_id else None
+            store.read_incident(firing.incident_id, alert.service)
+            if firing and firing.incident_id
+            else None
         )
         if incident is None:
             event = self._put_event(alert, received_at, InboundOutcome.RESOLVED_UNMATCHED, None)
             return _Plan((event,), AppliedAlert(ApplyOutcome.RESOLVED_UNMATCHED))
         updated = self._with_resolution(incident, firing_key, now)
-        writes: list[TransactWriteItemTypeDef] = []
+        writes: list[Write] = []
         released_id = None
         if self._is_stale(updated, now):
             updated = self._released(updated, now)
             released_id = incident.incident_id
-            writes.append(self._release_marker(incident.service, incident.incident_id))
+            writes.append(ClearMarker(incident.service, incident.incident_id))
         if updated != incident:
-            writes.insert(0, self._put_incident(updated, incident.version))
+            writes.insert(0, _replace(updated, incident))
         writes.append(
             self._put_event(
                 alert, received_at, InboundOutcome.RESOLVED_RECORDED, incident.incident_id
@@ -409,6 +484,7 @@ class IncidentLedger:
         request = SessionStartRequest(
             schema_version=SCHEMA_VERSION,
             incident_id=incident.incident_id,
+            service=incident.service,
             kind=SessionKind.INCIDENT,
             requested_at=now,
             attempt=1,
@@ -457,94 +533,24 @@ class IncidentLedger:
                 return _evolve(incident, alerts=tuple(listed))
         return incident
 
-    # Items -----------------------------------------------------------------
-
-    def _read(self, key: items.Key) -> dict[str, Any] | None:
-        try:
-            answer = self._client.get_item(TableName=self._table, Key=key, ConsistentRead=True)
-        except (ClientError, BotoCoreError) as error:
-            raise _StoreFailureError(_error_class(error)) from error
-        item = answer.get("Item")
-        return items.from_item(item) if item else None
-
-    def _read_incident(self, incident_id: str) -> Incident | None:
-        document = self._read(items.incident_key(incident_id))
-        return Incident.model_validate(document) if document else None
-
-    def _read_event(self, key: str) -> InboundEvent | None:
-        document = self._read(items.event_key(key))
-        return InboundEvent.model_validate(document) if document else None
-
-    def _read_marker(self, service: str) -> str | None:
-        document = self._read(items.marker_key(service))
-        marked = document.get(items.MARKER_INCIDENT) if document else None
-        return str(marked) if marked else None
-
-    def _transact(self, writes: Sequence[TransactWriteItemTypeDef]) -> None:
-        try:
-            self._client.transact_write_items(TransactItems=list(writes))
-        except ClientError as error:
-            reasons = {
-                reason.get("Code") for reason in error.response.get("CancellationReasons", [])
-            }
-            if reasons & _CONFLICT_REASONS:
-                raise _ConflictError from error
-            raise _StoreFailureError(_error_class(error)) from error
-        except BotoCoreError as error:
-            raise _StoreFailureError(_error_class(error)) from error
-        self._count("LedgerWrites")
-
-    def _create_incident(self, incident: Incident) -> TransactWriteItemTypeDef:
-        fields = incident.model_dump(mode="json")
-        fields.update({items.ITEM_TYPE: items.INCIDENT_ITEM, "version": 1})
-        key = items.incident_key(incident.incident_id)
-        return items.update(self._table, key, items.ITEM_IS_NEW, fields)
-
-    def _put_incident(self, incident: Incident, read_version: int) -> TransactWriteItemTypeDef:
-        """Write every field of ``incident``, if its version is still ``read_version`` (BR3.8)."""
-        fields = incident.model_dump(mode="json")
-        fields.update({items.ITEM_TYPE: items.INCIDENT_ITEM, "version": read_version + 1})
-        key = items.incident_key(incident.incident_id)
-        return items.update(self._table, key, items.version_is(read_version), fields)
-
     def _put_event(
         self,
         alert: AlertRecord,
         received_at: datetime,
         outcome: InboundOutcome,
         incident_id: str | None,
-    ) -> TransactWriteItemTypeDef:
+    ) -> PutEvent:
         """BR2.2, BR2.3: the inbound event, kept ``idempotency_ttl_days`` after receipt."""
-        event = InboundEvent(
-            idempotency_key=alert.idempotency_key,
-            received_at=received_at,
-            outcome=outcome,
-            incident_id=incident_id,
-            expires_at=received_at + timedelta(days=self._settings.idempotency_ttl_days),
+        return PutEvent(
+            InboundEvent(
+                idempotency_key=alert.idempotency_key,
+                service=alert.service,
+                received_at=received_at,
+                outcome=outcome,
+                incident_id=incident_id,
+                expires_at=received_at + timedelta(days=self._settings.idempotency_ttl_days),
+            )
         )
-        fields = event.model_dump(mode="json")
-        fields[items.ITEM_TYPE] = items.EVENT_ITEM
-        fields[items.TTL_ATTRIBUTE] = int(event.expires_at.timestamp())
-        key = items.event_key(alert.idempotency_key)
-        return items.update(self._table, key, items.ITEM_IS_NEW, fields)
-
-    def _claim_marker(self, service: str, incident_id: str) -> TransactWriteItemTypeDef:
-        fields = {
-            items.ITEM_TYPE: items.MARKER_ITEM,
-            "service": service,
-            items.MARKER_INCIDENT: incident_id,
-        }
-        return items.update(self._table, items.marker_key(service), items.MARKER_IS_FREE, fields)
-
-    def _move_marker(self, service: str, old_id: str, new_id: str) -> TransactWriteItemTypeDef:
-        condition = items.marker_points_to(old_id)
-        fields = {items.MARKER_INCIDENT: new_id}
-        return items.update(self._table, items.marker_key(service), condition, fields)
-
-    def _release_marker(self, service: str, incident_id: str) -> TransactWriteItemTypeDef:
-        condition = items.marker_points_to(incident_id)
-        key = items.marker_key(service)
-        return items.update(self._table, key, condition, {}, remove_fields=(items.MARKER_INCIDENT,))
 
     def _count(self, metric: str) -> None:
         if self._metrics is not None:

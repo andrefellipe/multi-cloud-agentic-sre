@@ -86,3 +86,13 @@ REQ-021
 REQ-023
 REQ-024
 REQ-130.2
+
+# Azure build, PR 4 (feat/REQ-030-intake-ledger-azure): tests/u1/contracts/,
+# ledger/, intake/, starter/, notifier/, functions/ and test_azure_clients.py,
+# on in-memory fakes of Cosmos DB, Service Bus and Key Vault. They cite the
+# intake, ledger and notifier IDs listed above for the AWS build's PR 3 and
+# PR 4, and add the concurrency caps the host.json files carry. tests/u1/infra/
+# reads infra/azure/permanent as text and pins its queues, container, app
+# settings and caps to the code's own (REQ-130.3, REQ-102.1); tools_build/ and
+# tools_lab/test_replay_dead_letters.py cover the packages and the replay tool.
+REQ-130.3

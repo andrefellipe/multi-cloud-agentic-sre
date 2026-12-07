@@ -1,0 +1,22 @@
+{
+  "description": "The 200-alert burst (REQ-120.5): 200 alerts across 15 services, each sent by Azure Monitor as its own common-schema notification built from alert-fired.json. Synthetic: no notification from the lab has been recorded yet (assumption A-01).",
+  "started_at": "2026-12-07T10:00:00.000Z",
+  "services": [
+    {"service": "payment", "alerts": 20, "severity": "critical"},
+    {"service": "checkout", "alerts": 20, "severity": "critical"},
+    {"service": "cart", "alerts": 20, "severity": "warning"},
+    {"service": "frontend", "alerts": 20, "severity": "warning"},
+    {"service": "shipping", "alerts": 20, "severity": "critical"},
+    {"service": "currency", "alerts": 16, "severity": "warning"},
+    {"service": "email", "alerts": 14, "severity": "info"},
+    {"service": "recommendation", "alerts": 12, "severity": "warning"},
+    {"service": "ad", "alerts": 12, "severity": "info"},
+    {"service": "product-catalog", "alerts": 12, "severity": "critical"},
+    {"service": "quote", "alerts": 10, "severity": "warning"},
+    {"service": "accounting", "alerts": 10, "severity": "info"},
+    {"service": "fraud-detection", "alerts": 8, "severity": "critical"},
+    {"service": "image-provider", "alerts": 4, "severity": "warning"},
+    {"service": "flagd", "alerts": 1, "severity": "warning"}
+  ],
+  "late_joiner": {"service": "flagd", "severity": "critical", "minutes_after_start": 6}
+}

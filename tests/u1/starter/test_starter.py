@@ -1,311 +1,256 @@
-"""Tests of the session starter (plan Step 33): agents/starter/.
+"""Tests of the session starter (plan Steps 24 and 25).
 
-The incident table and both queues are moto, the agent runtime is FakeRuntime
-(conftest.py). Each test checks what the starter leaves behind: the runtime's
-calls, the queue's messages, the logs and the metrics.
+The queue ``session-starts`` and the incident container are the in-memory fakes;
+the hosted agent is a stub behind the ``SessionRuntime`` port that accepts,
+ignores, refuses or times out, as scripted.
 """
 
 import json
-from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import timedelta
 from typing import Any
 
-import boto3
-import pytest
+from azure.cosmos.exceptions import CosmosHttpResponseError
 
-from agents.contracts.incident import IncidentPatch, IncidentStatus
-from agents.contracts.settings import SettingsError
-from agents.starter.handler import build_starter
-from agents.starter.starter import runtime_session_id
-from tools.lab import replay_dead_letters
-
-LAB_TOPIC_ARN = "arn:aws:sns:us-east-1:123456789012:sre-lab-alerts"
-ALLOWED_LOG_FIELDS = {
-    "level",
-    "location",
-    "message",
-    "timestamp",
-    "service",
-    "component",
-    "incident_id",
-    "key_prefix",
-    "session_id",
-    "outcome",
-    "reason",
-    "error_class",
-    "duration_ms",
-    "attempt",
-}
+from agents.contracts.incident import EscalationReason, IncidentPatch, IncidentStatus
+from agents.contracts.session import SessionStartRequest
+from agents.starter.hosted_agent import NOT_CONNECTED, HostedAgentRuntime
+from agents.starter.starter import (
+    SessionRuntimeError,
+    SessionStarter,
+    SessionStartNotDoneError,
+    StartAnswer,
+    StarterSettings,
+    StartOutcome,
+)
+from tests.u1.fakes import notifications
+from tests.u1.fakes.service_bus import FakeMessage
 
 
-def starter_logs(telemetry: Any) -> list[dict[str, Any]]:
-    return [line for line in telemetry.logs() if line.get("component") == "starter"]
+@dataclass
+class StubRuntime:
+    """The hosted agent, scripted: each start takes the next answer, or raises it."""
+
+    answers: list[StartAnswer | Exception] = field(default_factory=list)
+    calls: list[tuple[SessionStartRequest, str]] = field(default_factory=list)
+
+    def start_session(self, request: SessionStartRequest, session_id: str) -> StartAnswer:
+        self.calls.append((request, session_id))
+        answer = self.answers.pop(0) if self.answers else StartAnswer("accepted")
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
 
 
-def test_req_034_start_goes_to_the_incidents_own_runtime_session(
-    pipeline: Any,
-    open_incident: Callable[..., Any],
-    make_starter: Callable[..., Any],
-    enqueue: Callable[..., None],
-    receive: Callable[..., Any],
-    runtime_arn: str,
-    telemetry: Any,
-) -> None:
-    """REQ-034, REQ-120.3: the starter hands the intake's request to the agent runtime.
+@dataclass
+class StarterUnderTest:
+    starter: SessionStarter
+    runtime: StubRuntime
+    sleeps: list[float]
 
-    The request goes to the incident's own runtime session, so a repeated start
-    reaches the same session; it carries attempt 1, the message's first receive.
-    The message is deleted, and the logs hold only OD-2's fields, no request body.
-    """
-    incident = open_incident()
-    enqueue(incident.request)
-    under = make_starter()
-
-    answer = under.starter.handle(receive())
-
-    assert answer == {"batchItemFailures": []}
-    (start,) = under.runtime.starts
-    assert start["agentRuntimeArn"] == runtime_arn
-    assert start["runtimeSessionId"] == runtime_session_id(incident.incident_id)
-    assert len(start["runtimeSessionId"]) >= 33
-    assert start["qualifier"] == "DEFAULT"
-    assert under.runtime.payloads() == [
-        json.loads(incident.request.model_copy(update={"attempt": 1}).model_dump_json())
-    ]
-    (log,) = [line for line in starter_logs(telemetry) if line["message"] == "session started"]
-    assert (log["outcome"], log["incident_id"], log["attempt"]) == (
-        "started",
-        incident.incident_id,
-        1,
-    )
-    assert all(set(line) <= ALLOWED_LOG_FIELDS for line in telemetry.logs())
-    assert incident.service not in telemetry.raw
-    assert telemetry.metrics("SessionStartFailures") == []
-    assert pipeline.session_starts() == []
+    def function(self, message: FakeMessage) -> StartOutcome:
+        """The starter app's Service Bus function, for :meth:`FakeQueue.run`."""
+        return self.starter.handle(message.get_body(), delivery_count=message.delivery_count)
 
 
-def test_req_034_a_second_start_for_one_incident_is_ignored(
-    pipeline: Any,
-    open_incident: Callable[..., Any],
-    make_starter: Callable[..., Any],
-    enqueue: Callable[..., None],
-    receive: Callable[..., Any],
-    fake_clock: Any,
-    telemetry: Any,
-) -> None:
-    """REQ-034, BR4.4: an incident gets at most one session.
-
-    Once its session has started, a start for it is dropped without calling the
-    runtime. When two starts race, the runtime refuses the second ("ignored"),
-    and the starter leaves it at that: no retry, and the message is deleted.
-    """
-    started = open_incident("payment")
-    racing = open_incident("checkout", fingerprint="b1c2d3e4f5a60718")
-    under = make_starter()
-    under.ledger.advance(
-        started.incident_id,
-        IncidentStatus.INVESTIGATING,
-        IncidentPatch(session_started=fake_clock.now()),
-    )
-    enqueue(started.request)
-
-    assert under.starter.handle(receive()) == {"batchItemFailures": []}
-    assert under.runtime.starts == []
-    (dropped,) = [line for line in starter_logs(telemetry) if line.get("outcome") == "dropped"]
-    assert (dropped["incident_id"], dropped["reason"]) == (
-        started.incident_id,
-        "session_already_started",
-    )
-
-    under.runtime.answer = {"status": "ignored", "reason": "session_already_started"}
-    enqueue(racing.request)
-
-    assert under.starter.handle(receive()) == {"batchItemFailures": []}
-    assert [start["runtimeSessionId"] for start in under.runtime.starts] == [
-        runtime_session_id(racing.incident_id)
-    ]
-    (ignored,) = [line for line in starter_logs(telemetry) if line.get("outcome") == "ignored"]
-    assert ignored["reason"] == "session_already_started"
-    assert pipeline.session_starts() == []
+def make_starter(pipeline: Any, runtime: Any = None) -> StarterUnderTest:
+    runtime = runtime or StubRuntime()
+    sleeps: list[float] = []
+    starter = SessionStarter(StarterSettings(), pipeline.ledger, runtime, sleep=sleeps.append)
+    return StarterUnderTest(starter, runtime, sleeps)
 
 
-def test_req_034_terminal_or_missing_incident_gets_no_session(
-    pipeline: Any,
-    open_incident: Callable[..., Any],
-    make_starter: Callable[..., Any],
-    enqueue: Callable[..., None],
-    receive: Callable[..., Any],
-    fake_clock: Any,
-    telemetry: Any,
-) -> None:
-    """REQ-034, BR4.4, BR3.6: a start for a finished or unknown incident is dropped.
-
-    An escalated incident is terminal, and an incident that does not exist has
-    nothing to investigate: neither reaches the runtime, and both messages are
-    deleted, each logged with its reason.
-    """
-    finished = open_incident()
-    under = make_starter()
-    under.ledger.advance(
-        finished.incident_id,
-        IncidentStatus.INVESTIGATING,
-        IncidentPatch(session_started=fake_clock.now()),
-    )
-    under.ledger.advance(finished.incident_id, IncidentStatus.ESCALATED)
-    enqueue(finished.request)
-    enqueue(finished.request.model_copy(update={"incident_id": "01JZZZZZZZZZZZZZZZZZZZZZZZ"}))
-
-    assert under.starter.handle(receive()) == {"batchItemFailures": []}
-
-    assert under.runtime.starts == []
-    reasons = sorted(
-        line["reason"] for line in starter_logs(telemetry) if line.get("outcome") == "dropped"
-    )
-    assert reasons == ["incident_not_found", "incident_terminal"]
-    assert pipeline.session_starts() == []
-
-
-def test_req_140_refused_start_is_left_to_the_queue_and_counted(
-    pipeline: Any,
-    open_incident: Callable[..., Any],
-    make_starter: Callable[..., Any],
-    refusing_runtime: Callable[[str], Any],
-    enqueue: Callable[..., None],
-    receive: Callable[..., Any],
-    telemetry: Any,
-) -> None:
-    """REQ-140.1, BR4.5: a start the runtime refuses is retried by the queue, not lost.
-
-    The message is reported back as failed, so the queue shows it again; the
-    refusal counts one SessionStartFailures and logs its error class and attempt.
-    A message that is not a session start is kept the same way, never dropped.
-    """
-    incident = open_incident()
-    enqueue(incident.request)
-    pipeline.sqs.send_message(QueueUrl=pipeline.session_start_queue_url, MessageBody="{not json")
-    under = make_starter(refusing_runtime("ThrottlingException"))
-
-    event = receive()
-    answer = under.starter.handle(event)
-
-    assert sorted(f["itemIdentifier"] for f in answer["batchItemFailures"]) == sorted(
-        record["messageId"] for record in event["Records"]
-    )
-    assert len(under.runtime.starts) == 1
-    assert telemetry.metrics("SessionStartFailures", component="starter") == [1.0]
-    (refused,) = [
-        line for line in starter_logs(telemetry) if line.get("reason") == "runtime_refused"
-    ]
-    assert (refused["error_class"], refused["attempt"], refused["incident_id"]) == (
-        "ThrottlingException",
-        1,
-        incident.incident_id,
-    )
-    assert [line for line in starter_logs(telemetry) if line.get("reason") == "invalid_request"]
-
-
-def test_req_140_third_refusal_redrives_the_unchanged_start_as_a_replayable_item(
-    pipeline: Any,
-    open_incident: Callable[..., Any],
-    make_starter: Callable[..., Any],
-    refusing_runtime: Callable[[str], Any],
-    enqueue: Callable[..., None],
-    receive: Callable[..., Any],
-    telemetry: Any,
-) -> None:
-    """REQ-140.1, BR4.5, BR6.6: after 3 refused receives the start is in the dead-letter queue.
-
-    The queue redrives the message unchanged, and the replay tool recognises it
-    as a session start for its incident. The third refusal says so in its log.
-    """
-    incident = open_incident()
-    enqueue(incident.request)
-    under = make_starter(refusing_runtime("ServiceQuotaExceededException"))
-
-    for _ in range(3):
-        event = receive()
-        assert len(event["Records"]) == 1
-        assert under.starter.handle(event)["batchItemFailures"]
-        pipeline.sqs.change_message_visibility(
-            QueueUrl=pipeline.session_start_queue_url,
-            ReceiptHandle=event["Records"][0]["receiptHandle"],
-            VisibilityTimeout=0,
+def open_incident(pipeline: Any, service: str = "payment") -> str:
+    """Record a critical alert through the consumer; its session start is now on the queue."""
+    pipeline.deliver(
+        notifications.notification(
+            service=service, fired_at=pipeline.clock() - timedelta(seconds=25)
         )
-
-    assert receive() == {"Records": []}
-    (redriven,) = pipeline.drain(pipeline.dead_letter_queue_url)
-    assert redriven == json.loads(incident.request.model_dump_json())
-    plan = replay_dead_letters.recognise(json.dumps(redriven), LAB_TOPIC_ARN)
-    assert plan.shape is replay_dead_letters.Shape.SESSION_START
-    assert plan.session_start is not None
-    assert plan.session_start.incident_id == incident.incident_id
-    assert [start["payload"] for start in under.runtime.starts] == [
-        incident.request.model_copy(update={"attempt": n}).model_dump_json().encode()
-        for n in (1, 2, 3)
-    ]
-    last = starter_logs(telemetry)[-1]
-    assert (last["reason"], last["attempt"]) == ("session_start_failed", 3)
+    )
+    (incident_id,) = [i.incident_id for i in pipeline.incidents() if i.service == service]
+    return incident_id
 
 
-def test_req_141_replayed_start_reaches_the_runtime_once(
-    pipeline: Any,
-    open_incident: Callable[..., Any],
-    make_starter: Callable[..., Any],
-    enqueue: Callable[..., None],
-    receive: Callable[..., Any],
-    capsys: pytest.CaptureFixture[str],
+def test_req_034_start_goes_to_the_incidents_own_session(
+    azure_pipeline: Any, telemetry: Any
 ) -> None:
-    """REQ-141.1, BR6.6: a dead-lettered start, replayed, starts its session once.
+    """REQ-034, REQ-120.3: the starter hands the consumer's request to the hosted agent.
 
-    The replay tool puts the start back on the session-start queue, and the
-    starter hands it to the runtime. A second replay finds nothing to do.
+    The start goes to the session named after the incident, with the attempt
+    number and the partition key (PD-1). The message completes, and the starter
+    writes nothing to the incident store (SD-1).
     """
-    incident = open_incident()
-    enqueue(incident.request, pipeline.dead_letter_queue_url)
-    under = make_starter()
-    target = replay_dead_letters.Target(
-        dead_letter_queue_url=pipeline.dead_letter_queue_url,
-        session_start_queue_url=pipeline.session_start_queue_url,
-        lab_topic_arn=LAB_TOPIC_ARN,
+    incident_id = open_incident(azure_pipeline)
+    writes = len(azure_pipeline.container.batches)
+    under = make_starter(azure_pipeline)
+
+    results = azure_pipeline.session_starts.run(under.function)
+
+    assert results == [None]
+    assert azure_pipeline.session_starts.messages == []
+    ((request, session_id),) = under.runtime.calls
+    assert (request.incident_id, request.service, request.attempt) == (incident_id, "payment", 1)
+    assert session_id == f"sre-lab-incident-{incident_id}"
+    assert len(azure_pipeline.container.batches) == writes
+    assert under.sleeps == []
+    started = [line for line in telemetry.logs() if line["message"] == "session started"]
+    assert [(line["incident_id"], line["session_id"], line["attempt"]) for line in started] == [
+        (incident_id, session_id, 1)
+    ]
+
+
+def test_req_034_incident_that_needs_no_session_gets_none_and_a_second_start_is_ignored(
+    azure_pipeline: Any, telemetry: Any
+) -> None:
+    """REQ-034, REQ-141: one session per incident, whatever the queue delivers (BR4.4, BR6.6).
+
+    A start for a missing incident, a terminal one, or one whose session already
+    started is dropped and its message completed, without calling the hosted
+    agent. A repeated start for an open incident reaches the same session, and
+    the agent's ``ignored`` answer completes the message too.
+    """
+    open_id = open_incident(azure_pipeline, "payment")
+    started_id = open_incident(azure_pipeline, "checkout")
+    ended_id = open_incident(azure_pipeline, "cart")
+    azure_pipeline.ledger.advance(
+        started_id,
+        IncidentStatus.INVESTIGATING,
+        IncidentPatch(session_started=azure_pipeline.clock()),
+        service="checkout",
+    )
+    azure_pipeline.ledger.advance(
+        ended_id,
+        IncidentStatus.ESCALATED,
+        IncidentPatch(escalation_reason=EscalationReason.SESSION_ERROR),
+        service="cart",
+    )
+    missing = SessionStartRequest.model_validate(
+        {**azure_pipeline.requests()[0], "incident_id": "01JUNKNOWNINCIDENT000000000"}
+    )
+    azure_pipeline.session_starts.send(missing.model_dump_json())
+    azure_pipeline.session_starts.send(azure_pipeline.session_starts.bodies()[0])
+    under = make_starter(
+        azure_pipeline,
+        StubRuntime([StartAnswer("accepted"), StartAnswer("ignored", "session_already_started")]),
     )
 
-    def replay() -> int:
-        return replay_dead_letters.Replayer(
-            replay_dead_letters.Settings(),
-            pipeline.sqs,
-            under.ledger,
-            lambda _: replay_dead_letters.Delivery(False, "not used"),
-            target,
-            replay_dead_letters.Console(),
-        ).run()
+    results = azure_pipeline.session_starts.run(under.function)
 
-    assert replay() == 0
-    assert under.starter.handle(receive()) == {"batchItemFailures": []}
-    assert replay() == 0
-
-    assert [start["runtimeSessionId"] for start in under.runtime.starts] == [
-        runtime_session_id(incident.incident_id)
-    ]
-    out = capsys.readouterr().out
-    assert "session start: incident " in out
-    assert "sent back to the session-start queue" in out
-    assert out.strip().endswith("0 item(s) read; 0 replayed or dropped; 0 left in the queue.")
+    assert results == [None] * 5
+    assert azure_pipeline.session_starts.dead_letters == []
+    assert [request.incident_id for request, _ in under.runtime.calls] == [open_id, open_id]
+    assert len({session_id for _, session_id in under.runtime.calls}) == 1
+    dropped = {
+        line["incident_id"]: line["reason"]
+        for line in telemetry.logs()
+        if line.get("outcome") == "dropped"
+    }
+    assert dropped == {
+        started_id: "session_already_started",
+        ended_id: "incident_terminal",
+        "01JUNKNOWNINCIDENT000000000": "incident_not_found",
+    }
+    ignored = [line for line in telemetry.logs() if line.get("outcome") == "ignored"]
+    assert [line["reason"] for line in ignored] == ["session_already_started"]
 
 
-def test_req_034_handler_builds_the_starter_from_its_environment(
-    pipeline: Any, runtime_arn: str
+def test_req_140_refused_start_is_retried_30_seconds_apart_then_dead_lettered_unchanged(
+    azure_pipeline: Any, fake_clock: Any, telemetry: Any
 ) -> None:
-    """REQ-034: the function is wired from its environment, and a missing setting is named.
+    """REQ-140, REQ-140.1, REQ-034: a start the agent refuses is kept, never lost (BR4.5).
 
-    As for every component, start-up stops with an error that names the missing
-    variable; a queue record without a message ID fails the whole batch rather
-    than vanish.
+    The host abandons the message at once when the function raises, so the
+    starter itself waits 30 seconds after the first and the second refusal, and
+    not after the last. The third refusal leaves the request, unchanged, in the
+    dead-letter sub-queue; the incident stays open, and the recovery sweep asks
+    again (BR2.5). The adapter that is not connected yet refuses the same way.
     """
-    environ = {"INCIDENT_TABLE_NAME": pipeline.table_name, "AGENT_RUNTIME_ARN": runtime_arn}
+    incident_id = open_incident(azure_pipeline)
+    (body,) = azure_pipeline.session_starts.bodies()
+    under = make_starter(
+        azure_pipeline,
+        StubRuntime(
+            [
+                SessionRuntimeError("HTTP503"),
+                TimeoutError("no answer in 20 s"),
+                SessionRuntimeError("HTTP503"),
+            ]
+        ),
+    )
 
-    starter = build_starter(environ, session=boto3.Session(region_name="us-east-1"))
+    results = azure_pipeline.session_starts.run(under.function)
 
-    assert starter.handle({"Records": []}) == {"batchItemFailures": []}
-    with pytest.raises(SettingsError, match="AGENT_RUNTIME_ARN"):
-        build_starter({"INCIDENT_TABLE_NAME": pipeline.table_name})
-    with pytest.raises(ValueError, match="no message ID"):
-        starter.handle({"Records": [{"body": "{}"}]})
+    assert [type(result) for result in results] == [SessionStartNotDoneError] * 3
+    assert [result.last_delivery for result in results if result] == [False, False, True]
+    assert under.sleeps == [30.0, 30.0]
+    assert [request.attempt for request, _ in under.runtime.calls] == [1, 2, 3]
+    assert [(m.body, m.delivery_count) for m, _ in azure_pipeline.session_starts.dead_letters] == [
+        (body, 3)
+    ]
+    assert telemetry.metrics("SessionStartFailures", component="starter") == [1.0, 1.0, 1.0]
+    refusals = [line for line in telemetry.logs() if line.get("outcome") == "retry"]
+    assert [(line["reason"], line["error_class"]) for line in refusals] == [
+        ("runtime_refused", "HTTP503"),
+        ("runtime_refused", "TimeoutError"),
+        ("session_start_failed", "HTTP503"),
+    ]
+    assert "no answer in 20 s" not in telemetry.raw
+    (incident,) = azure_pipeline.incidents()
+    assert (incident.incident_id, incident.status) == (incident_id, IncidentStatus.OPEN)
+
+    fake_clock.advance(seconds=121)
+    assert azure_pipeline.sweep.run() == {"checked": 1, "session_requested": 1}
+    unconnected = make_starter(azure_pipeline, HostedAgentRuntime())
+    again = azure_pipeline.session_starts.run(unconnected.function)
+
+    assert [type(result) for result in again] == [SessionStartNotDoneError] * 3
+    assert len(azure_pipeline.session_starts.dead_letters) == 2
+    refused = [line for line in telemetry.logs() if line.get("error_class") == NOT_CONNECTED]
+    assert len(refused) == 3
+
+
+def test_req_140_unreadable_start_and_a_store_outage_stay_with_the_queue(
+    azure_pipeline: Any, telemetry: Any
+) -> None:
+    """REQ-140, REQ-103.2: a start the starter cannot read or check is kept by the queue (BR4.5).
+
+    A request that is not JSON, or lacks the incident's ``service``, is not
+    worth waiting for: it is abandoned at once, three times, and dead-lettered.
+    When the incident cannot be read, the start is retried after the pause, and
+    succeeds once the store answers. No request body reaches a log.
+    """
+    under = make_starter(azure_pipeline)
+    request = {
+        "schema_version": 1,
+        "incident_id": "01JCX8Z3T6Q4M2N7P5R9S1V3W5",
+        "kind": "incident",
+        "requested_at": "2026-12-07T10:00:00.000Z",
+    }
+    for body in ("not json {", json.dumps(request)):
+        azure_pipeline.session_starts.send(body)
+
+    results = azure_pipeline.session_starts.run(under.function)
+
+    assert [type(result) for result in results] == [SessionStartNotDoneError] * 6
+    assert {result.reason for result in results if result} == {"invalid_request"}
+    assert under.sleeps == []
+    assert under.runtime.calls == []
+    assert len(azure_pipeline.session_starts.dead_letters) == 2
+    unreadable = [line for line in telemetry.logs() if line.get("reason") == "invalid_request"]
+    assert len(unreadable) == 6
+    assert "not json" not in telemetry.raw
+    assert "01JCX8Z3T6Q4M2N7P5R9S1V3W5" not in telemetry.raw
+
+    incident_id = open_incident(azure_pipeline)
+    azure_pipeline.container.failures.append(
+        CosmosHttpResponseError(status_code=503, message="unavailable")
+    )
+    retried = azure_pipeline.session_starts.run(under.function)
+
+    assert [type(result) for result in retried] == [SessionStartNotDoneError, type(None)]
+    assert under.sleeps == [30.0]
+    assert [request.incident_id for request, _ in under.runtime.calls] == [incident_id]
+    unread = [line for line in telemetry.logs() if line.get("reason") == "store_unavailable"]
+    assert [(line["incident_id"], line["error_class"]) for line in unread] == [
+        (incident_id, "Cosmos503")
+    ]

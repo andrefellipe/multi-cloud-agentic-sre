@@ -23,6 +23,9 @@ dependencies = [
     "azure-servicebus>=7.15.0",
     "httpx>=0.28.1",
     "pydantic>=2.14.3",
+    # Validates the Entra token on the two secure webhooks (SD-2). Already in
+    # the lock through azure-identity's msal; pinned exactly as a security path.
+    "pyjwt[crypto]==2.15.1",
     "python-ulid>=3",
 ]
 
@@ -58,11 +61,12 @@ runtime = [
 ]
 
 [tool.uv]
-# Not built as a wheel: Lambda and runtime packages are assembled by tools/build/.
+# Not built as a wheel: the function apps' and the runtime's packages are
+# assembled by tools/build/.
 package = false
 # `uv sync` installs the agent runtime's group too, so its code is linted, typed and
 # tested with the rest. tools/build/package.py leaves both groups out of the
-# functions' package, and puts only `runtime` in the agent runtime's.
+# function apps' requirements, and puts only `runtime` in the agent runtime's.
 default-groups = ["dev", "runtime"]
 
 [tool.ruff]

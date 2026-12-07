@@ -62,10 +62,10 @@ shell-test:
 shellcheck:
 	shellcheck $(SHELL_SCRIPTS)
 
-# Reproducible function and runtime packages with a SHA-256 manifest (plan Step 29).
+# Reproducible function and runtime packages with a SHA-256 manifest (plan Step 28).
 package:
 	@if [ -f tools/build/package.py ]; then \
 		uv run python tools/build/package.py; \
 	else \
-		echo "package: tools/build/package.py is not here yet (plan Step 29); nothing to build."; \
+		echo "package: tools/build/package.py is not here; nothing to build."; \
 	fi

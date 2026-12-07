@@ -4,9 +4,14 @@
 # data collection rule and gives Grafana its reader roles; nothing here refers
 # to the lab layer (SC-5).
 #
-# Still to come, with the resources they watch: Application Insights
-# appi-sre-lab, the operations action group ag-ops and its alert rules,
-# including "Too many series" and "Demo log volume" (plan Step 28).
+# The pipeline's own evidence goes to appi-sre-lab, and its operations alerts
+# to ag-ops (plan Step 28). Of those alerts only "Dead letters waiting" exists
+# so far. Still to come, with what they watch: Failed alert deliveries, once
+# the intake's request telemetry has been seen on the live app; the alerts on
+# the pipeline's own metrics (Intake errors, Ledger failures, Start failures,
+# Slow record), which need the telemetry port of PR 5; Model call failures and
+# Slow session, with the agent session of PR 5; and the two guards "Too many
+# series" and "Demo log volume".
 
 # --- Logs and traces (REQ-024, REQ-130.2) ---------------------------------------
 
@@ -56,6 +61,24 @@ resource "azurerm_application_insights" "demo" {
   daily_data_cap_in_gb = 0.3
 
   local_authentication_enabled = true
+
+  tags = local.tags
+}
+
+# The pipeline's own logs and traces: the four function apps today, the agent
+# session and the tool gateway from PR 5 (LC12). Entra ID only: the connection
+# string is an address, not a credential, and each writer's identity holds
+# Monitoring Metrics Publisher on this one resource (functions.tf). It has no
+# cap of its own: the workspace's 0.5 GB a day bounds it.
+resource "azurerm_application_insights" "lab" {
+  name                = "appi-sre-lab"
+  resource_group_name = azurerm_resource_group.permanent.name
+  location            = local.location
+  workspace_id        = azurerm_log_analytics_workspace.lab.id
+  application_type    = "other"
+  retention_in_days   = 30
+
+  local_authentication_enabled = false
 
   tags = local.tags
 }
@@ -121,12 +144,16 @@ resource "azurerm_monitor_data_collection_rule" "prometheus" {
 # --- The pipeline's input (LC13, contract C1, BR8.7) -------------------------------
 
 locals {
-  # The receivers of ag-lab-alerts: a name and the URL Azure Monitor calls.
-  # Empty until the intake function app exists. Plan Step 28 adds
-  #   intake = "https://<the intake app's host name>/api/alerts"
-  # from the function app resource itself, and the block below then declares
-  # the secure webhook with no other change.
-  lab_alert_webhooks = {}
+  # The receivers of ag-lab-alerts: a name and the URL Azure Monitor calls. The
+  # name is also the key of the receiver's app registration (entra.tf). The
+  # route is the intake function's own (agents/functions/intake).
+  lab_alert_webhooks = {
+    intake = "https://${module.function_app["intake"].host_name}/api/alerts"
+  }
+
+  # The name the notifier knows the dead-letter alert by: it reads the queue
+  # counts from that alert's notification only (DEAD_LETTER_ALERT_RULE).
+  dead_letter_alert_name = "Dead letters waiting"
 
   # The demo's alert rules, kept in Git beside the bundles and read here,
   # because Azure Monitor evaluates Prometheus rules in the workspace, not in
@@ -151,8 +178,8 @@ locals {
 }
 
 # Called by the demo's Prometheus rule groups only. It carries no email, so a
-# demo alert never pages you. With no receiver yet, a firing rule is recorded
-# in Azure Monitor and calls nothing.
+# demo alert never pages you: it goes to the intake function, and so to the
+# agent.
 resource "azurerm_monitor_action_group" "lab_alerts" {
   name                = "ag-lab-alerts"
   resource_group_name = azurerm_resource_group.permanent.name
@@ -237,4 +264,74 @@ resource "azurerm_monitor_alert_prometheus_rule_group" "demo" {
       error_message = "In platform/alerts/demo-fault.yaml, a rule's severity label is one of critical, error, warning and info."
     }
   }
+}
+
+# --- The pipeline's own health (LC10, REQ-140.2; monitoring-design.md) --------------
+
+# Called by the operations alert rules only: the notifier turns the alert into
+# a Slack notice, and you get an email, so a notice that Slack loses still
+# reaches you. Your address comes from the App Configuration store when you
+# plan; it is never in Git.
+resource "azurerm_monitor_action_group" "ops" {
+  name                = "ag-ops"
+  resource_group_name = azurerm_resource_group.permanent.name
+  short_name          = "ops"
+
+  # A secure webhook, as on ag-lab-alerts, with the notifier's registration.
+  webhook_receiver {
+    name                    = "notifier"
+    service_uri             = "https://${module.function_app["notifier"].host_name}/api/notify"
+    use_common_alert_schema = true
+
+    aad_auth {
+      object_id      = azuread_application.webhook["notifier"].object_id
+      identifier_uri = azuread_application_identifier_uri.webhook["notifier"].identifier_uri
+      tenant_id      = data.azurerm_client_config.current.tenant_id
+    }
+  }
+
+  email_receiver {
+    name                    = "operator"
+    email_address           = var.operator_email
+    use_common_alert_schema = true
+  }
+
+  tags = local.tags
+}
+
+# A message that used its three deliveries, or outlived its day, waits in a
+# dead-letter sub-queue until you replay it (tools/lab/replay_dead_letters.py).
+# Split by entity, so the notification says which queue and how many. Checked
+# every minute over one minute; no data means no dead letter and does not
+# fire; the alert resolves by itself once the sub-queues are empty again.
+resource "azurerm_monitor_metric_alert" "dead_letters_waiting" {
+  name                = local.dead_letter_alert_name
+  resource_group_name = azurerm_resource_group.permanent.name
+  description         = "A message is waiting in a dead-letter sub-queue of alerts or session-starts (REQ-140.2)."
+  scopes              = [azurerm_servicebus_namespace.lab.id]
+  severity            = 1
+  enabled             = true
+  frequency           = "PT1M"
+  window_size         = "PT1M"
+  auto_mitigate       = true
+
+  criteria {
+    metric_namespace = "Microsoft.ServiceBus/namespaces"
+    metric_name      = "DeadletteredMessages"
+    aggregation      = "Maximum"
+    operator         = "GreaterThanOrEqual"
+    threshold        = 1
+
+    dimension {
+      name     = "EntityName"
+      operator = "Include"
+      values   = ["*"]
+    }
+  }
+
+  action {
+    action_group_id = azurerm_monitor_action_group.ops.id
+  }
+
+  tags = local.tags
 }
