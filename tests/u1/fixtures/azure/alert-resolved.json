@@ -1,0 +1,44 @@
+{
+  "schemaId": "azureMonitorCommonAlertSchema",
+  "data": {
+    "essentials": {
+      "alertId": "/subscriptions/00000000-0000-0000-0000-000000000000/providers/Microsoft.AlertsManagement/alerts/11111111-1111-1111-1111-111111111111",
+      "alertRule": "PaymentErrorRatioHigh",
+      "severity": "Sev1",
+      "signalType": "Metric",
+      "monitorCondition": "Resolved",
+      "monitoringService": "Prometheus",
+      "alertTargetIDs": [
+        "/subscriptions/00000000-0000-0000-0000-000000000000/resourcegroups/rg-example/providers/microsoft.monitor/accounts/amw-example"
+      ],
+      "configurationItems": [
+        "amw-example"
+      ],
+      "originAlertId": "22222222-2222-2222-2222-222222222222",
+      "firedDateTime": "2026-12-07T10:00:00.1234567Z",
+      "resolvedDateTime": "2026-12-07T10:09:00.7654321Z",
+      "description": "Synthetic fixture written from the documented common alert schema.",
+      "essentialsVersion": "1.0",
+      "alertContextVersion": "1.0"
+    },
+    "alertContext": {
+      "interval": "PT1M",
+      "expression": "synthetic_expression > 0.05",
+      "expressionValue": "0.01",
+      "for": "PT2M",
+      "labels": {
+        "alertname": "PaymentErrorRatioHigh",
+        "severity": "critical",
+        "service": "payment",
+        "cluster": "aks-sre-lab",
+        "cloud": "azure",
+        "namespace": "otel-demo"
+      },
+      "annotations": {
+        "summary": "Synthetic annotation that the intake must never keep or log."
+      },
+      "ruleGroup": "/subscriptions/00000000-0000-0000-0000-000000000000/resourcegroups/rg-example/providers/microsoft.alertsmanagement/prometheusrulegroups/demo-fault"
+    },
+    "customProperties": null
+  }
+}

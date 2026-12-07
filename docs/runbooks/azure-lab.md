@@ -11,7 +11,7 @@ Run each block on its own and read its result before you run the next one. No bl
 | Layer | Resource group | What it holds | Created by | Removed by teardown |
 | --- | --- | --- | --- | --- |
 | Bootstrap | `rg-sre-lab-state` | Terraform state storage, the App Configuration store with your private values, the CI plan identity `sre-lab-ci-plan` | `infra/azure/bootstrap.sh`, once | No |
-| Permanent | `rg-sre-lab` | DNS zone, two Key Vaults, the Rancher host's identity, Entra app registrations, the budget, the log and metrics stores, the alert rule groups, the action group | `infra/azure/permanent` | No |
+| Permanent | `rg-sre-lab` | DNS zone, two Key Vaults, the Rancher host's identity, Entra app registrations, the budget, the log and metrics stores, the alert rule groups, the two action groups, and the alert pipeline: Service Bus, the Cosmos DB ledger and four function apps | `infra/azure/permanent` | No |
 | DNS delegation | Route 53, in AWS | One NS record that delegates `lab.<your domain>` to the Azure zone | `infra/aws/dns`, once | No |
 | Lab | `rg-sre-lab-env` (and `rg-sre-lab-aks-nodes`, which AKS manages) | Virtual network, AKS cluster `aks-sre-lab`, Rancher host `vm-sre-rancher`, Managed Grafana `amg-sre-lab`, the nightly shutdown | `infra/azure/lab` | Yes |
 
@@ -123,6 +123,16 @@ az keyvault secret set --vault-name "$(tools/tf.sh permanent output -raw key_vau
 ```
 
 It must print `client secret stored`. The secret expires after one year; run the same command again before then.
+
+## Deploy the alert pipeline
+
+The permanent layer also holds the alert pipeline: a Service Bus namespace with the queues `alerts` and `session-starts`, the incident ledger in Cosmos DB, and four function apps (intake, pipeline, starter, notifier). Terraform creates the apps empty. This section has not been run against the real lab yet; see [What has not been tested](#what-has-not-been-tested).
+
+If your permanent layer was applied before the pipeline was added, run the bootstrap again first (step 2): it registers three more resource providers and lets the CI plan identity read the ledger's account. Then run `init` for `permanent` again (step 4), because the root gained a local module, and plan and apply it (step 5).
+
+Then follow [tools/deploy/functions.md](../../tools/deploy/functions.md). It stores the Slack webhook in the workload Key Vault, builds the four packages, deploys them, and checks the apps with read-only commands.
+
+The pipeline costs nothing while idle and is not removed by a teardown. Until step 5 of the rebuild connects the hosted agent, the starter refuses every session start: the request is kept, dead-lettered after three deliveries, and the notifier tells you in Slack.
 
 ## Build the lab
 
@@ -289,7 +299,7 @@ It must print `rg-sre-lab` and `rg-sre-lab-state`, and neither `rg-sre-lab-env` 
 ### What survives a teardown
 
 - the bootstrap's resources: the state storage and its state files, the App Configuration store with your private values, the CI plan identity;
-- the permanent layer: the DNS zone, both Key Vaults with the Rancher host's certificate and keys and the Rancher sign-in secret, the identities and app registrations, the budget, the log and metrics stores with the telemetry already collected, the alert rules and the action group;
+- the permanent layer: the DNS zone, both Key Vaults with the Rancher host's certificate and keys and the Rancher sign-in secret, the identities and app registrations, the budget, the log and metrics stores with the telemetry already collected, the alert rules and the action groups, and the alert pipeline with the incidents already recorded;
 - the NS record in Route 53.
 
 So a rebuild starts at [step 8](#8-choose-the-rancher-hosts-image-version-you). It needs no bootstrap, no `init` and no new sign-in secret. The Rancher script issues the agent a fresh token on each run.
@@ -298,7 +308,8 @@ What goes with the lab layer: the AKS cluster and everything Fleet deployed on i
 
 ## What has not been tested
 
-- **The alert firing end to end.** The alert rule's cases pass in CI, but no fault has been injected in the demo on the Azure lab, and the action group has no receiver until the alert intake lands (step 4 of the rebuild in the [README](../../README.md#status)). A firing alert is recorded and calls nothing.
+- **The alert firing end to end.** The alert rule's cases pass in CI, but no fault has been injected in the demo on the Azure lab. Once the alert pipeline is applied and deployed, a firing alert calls the intake; no real notification has reached it yet, so how Azure Monitor writes the alert rule's ID in one is still an assumption of the code.
+- **The alert pipeline on Azure.** Its Terraform validates and its code is unit-tested, but nothing of it has been applied or deployed. The first apply must show that a serverless Cosmos DB account accepts strong consistency and the 30-day continuous backup, and that the function apps accept their publishing settings; the comments in `infra/azure/permanent/cosmos.tf` and `modules/function_app/main.tf` name each fallback. The first deployment must show the three points listed at the end of [tools/deploy/functions.md](../../tools/deploy/functions.md), that the ledger's container-scoped roles are enough for the apps to start, and that an app wakes within a minute of a message arriving.
 - **A lab rebuild from zero since #57.** #57 declared the AKS node pool's upgrade settings so that the lab plan stays clean. The first apply from an empty lab layer after it has not happened yet. When it does, the plan right after it must say `No changes.`
 - **The Rancher script's retries on the live lab.** Since #59 its waits treat a connection error, a timeout or a 5xx answer as "not ready yet". That was tested with unit tests only.
 

@@ -78,13 +78,13 @@ The walking skeleton (one alert becomes an incident record, an agent session ope
 
 The rebuild on Azure, step by step:
 
-| Step | What it delivers | State on 2026-12-03 |
+| Step | What it delivers | State on 2026-12-07 |
 | --- | --- | --- |
 | 0 | Tool gateway spike and the gateway decision ([ADR-0014](docs/adr/0014-tool-gateway-choice.md)) | Merged (#39), [evidence](docs/evidence/gateway-spike/) |
 | 1 | Python stack and CI moved to Azure, keyless plan identity | Merged (#42) |
 | 2 | The lab: network, AKS, Rancher on a VM, DNS, Key Vault | Merged (#43 to #45), applied |
 | 3 | The demo, its telemetry and the alert rule | Merged (#48, #49), applied; traces, metrics and the dashboard checked on the live lab |
-| 4 | Alert intake and the incident ledger | Not started |
+| 4 | Alert intake and the incident ledger | Merged (#63); not yet applied or deployed |
 | 5 | Keyless agent session and the first read through Rancher | Not started |
 | 6 | Removal of the AWS build | Brought forward ([ADR-0018](docs/adr/0018-harden-the-repository-before-pr-4.md)) |
 

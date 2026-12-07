@@ -50,9 +50,9 @@ readonly TOKEN_EXCHANGE_AUDIENCE=api://AzureADTokenExchange
 readonly GRAPH_APP_ID=00000003-0000-0000-c000-000000000000
 readonly TAGS="project=sre-lab layer=permanent teardown-policy=keep unit=u1"
 readonly PROVIDERS="Microsoft.AlertsManagement Microsoft.AppConfiguration Microsoft.Compute Microsoft.Consumption
-Microsoft.ContainerService Microsoft.Dashboard Microsoft.Insights Microsoft.KeyVault
+Microsoft.ContainerService Microsoft.Dashboard Microsoft.DocumentDB Microsoft.Insights Microsoft.KeyVault
 Microsoft.ManagedIdentity Microsoft.Monitor Microsoft.Network Microsoft.OperationalInsights
-Microsoft.Storage"
+Microsoft.ServiceBus Microsoft.Storage Microsoft.Web"
 
 say() {
   printf '%s\n' "$*"
@@ -306,10 +306,25 @@ fi
 # API server's address and CA; using the cluster still takes an Entra sign-in
 # with a Kubernetes data role, and this role has no data action; and the API
 # server answers only the allow-listed addresses.
-# No listKeys action: nothing the first two layers plan needs one. A later PR
+# The same holds for the three key-listing actions of Cosmos DB:
+#   Microsoft.DocumentDB/databaseAccounts/listKeys/action
+#   Microsoft.DocumentDB/databaseAccounts/readonlykeys/action
+#   Microsoft.DocumentDB/databaseAccounts/listConnectionStrings/action
+# The pinned azurerm provider calls all three every time it refreshes the
+# ledger's account, and fails the read on a refusal (cosmos/
+# cosmosdb_account_resource.go at v5.15.0: DatabaseAccountsListKeys,
+# ListReadOnlyKeys, ListConnectionStrings, each "return fmt.Errorf"), so
+# without them every plan fails once the account exists. They are inert here:
+# the account has local authentication off, so its data plane refuses a key,
+# and key-based metadata writes off, so a key changes nothing either
+# (infra/azure/permanent/cosmos.tf). The keys are in Terraform state for the
+# same reason, where this identity could already read them.
+# No other listKeys action: the provider's reads of a storage account and of a
+# Service Bus namespace go on without one (storage_account_resource.go
+# tolerates the refusal, servicebus_namespace_resource.go logs it). A later PR
 # adds an action only when its plan fails without it
 # (infrastructure-specification.md, "Open points").
-readonly role_definition="{\"Name\":\"$PLAN_ROLE_NAME\",\"Description\":\"Read-only access for terraform plan in CI (REQ-152.1).\",\"Actions\":[\"*/read\",\"Microsoft.ContainerService/managedClusters/listClusterUserCredential/action\"],\"NotActions\":[],\"DataActions\":[],\"NotDataActions\":[],\"AssignableScopes\":[\"$subscription_scope\"]}"
+readonly role_definition="{\"Name\":\"$PLAN_ROLE_NAME\",\"Description\":\"Read-only access for terraform plan in CI (REQ-152.1).\",\"Actions\":[\"*/read\",\"Microsoft.ContainerService/managedClusters/listClusterUserCredential/action\",\"Microsoft.DocumentDB/databaseAccounts/listKeys/action\",\"Microsoft.DocumentDB/databaseAccounts/readonlykeys/action\",\"Microsoft.DocumentDB/databaseAccounts/listConnectionStrings/action\"],\"NotActions\":[],\"DataActions\":[],\"NotDataActions\":[],\"AssignableScopes\":[\"$subscription_scope\"]}"
 existing_role="$(az role definition list --name "$PLAN_ROLE_NAME" --scope "$subscription_scope" \
   --query "[].roleName" --output tsv)"
 one_name "role definition named $PLAN_ROLE_NAME" "$existing_role"

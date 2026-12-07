@@ -108,6 +108,7 @@ class EscalationReason(StrEnum):
     STEP_CAP_REACHED = "step_cap_reached"
     SESSION_ERROR = "session_error"
     SESSION_LOST = "session_lost"
+    MODEL_UNAVAILABLE = "model_unavailable"
 
 
 class SessionEndReason(StrEnum):
@@ -117,6 +118,7 @@ class SessionEndReason(StrEnum):
     STEP_CAP_REACHED = "step_cap_reached"
     SESSION_ERROR = "session_error"
     SESSION_LOST = "session_lost"
+    MODEL_UNAVAILABLE = "model_unavailable"
 
 
 class TriageDecision(StrEnum):
@@ -280,6 +282,7 @@ class InboundEvent(ContractModel):
     """
 
     idempotency_key: NonEmptyStr
+    service: NonEmptyStr | None = None
     source: Literal["alert"] = "alert"
     received_at: Instant
     outcome: InboundOutcome

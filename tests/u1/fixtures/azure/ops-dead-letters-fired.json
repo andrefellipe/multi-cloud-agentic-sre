@@ -1,0 +1,52 @@
+{
+  "schemaId": "azureMonitorCommonAlertSchema",
+  "data": {
+    "essentials": {
+      "alertId": "/subscriptions/00000000-0000-0000-0000-000000000000/providers/Microsoft.AlertsManagement/alerts/44444444-4444-4444-4444-444444444444",
+      "alertRule": "Dead letters waiting",
+      "alertRuleID": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-example/providers/microsoft.insights/metricAlerts/Dead letters waiting",
+      "severity": "Sev1",
+      "signalType": "Metric",
+      "monitorCondition": "Fired",
+      "monitoringService": "Platform",
+      "alertTargetIDs": [
+        "/subscriptions/00000000-0000-0000-0000-000000000000/resourcegroups/rg-example/providers/microsoft.servicebus/namespaces/sbns-example"
+      ],
+      "configurationItems": [
+        "sbns-example"
+      ],
+      "originAlertId": "55555555-5555-5555-5555-555555555555",
+      "firedDateTime": "2026-12-07T10:05:12.3456789Z",
+      "description": "Synthetic description that the notifier must never post.",
+      "essentialsVersion": "1.0",
+      "alertContextVersion": "1.0"
+    },
+    "alertContext": {
+      "properties": null,
+      "conditionType": "MultipleResourceMultipleMetricCriteria",
+      "condition": {
+        "windowSize": "PT1M",
+        "allOf": [
+          {
+            "metricName": "DeadletteredMessages",
+            "metricNamespace": "Microsoft.ServiceBus/namespaces",
+            "operator": "GreaterThanOrEqual",
+            "threshold": "1",
+            "timeAggregation": "Maximum",
+            "dimensions": [
+              {
+                "name": "EntityName",
+                "value": "alerts"
+              }
+            ],
+            "metricValue": 3.0,
+            "webTestName": null
+          }
+        ],
+        "windowStartTime": "2026-12-07T10:02:12.345Z",
+        "windowEndTime": "2026-12-07T10:03:12.345Z"
+      }
+    },
+    "customProperties": null
+  }
+}

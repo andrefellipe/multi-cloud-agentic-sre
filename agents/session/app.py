@@ -33,6 +33,7 @@ from agents.aws import LEDGER_CLIENT_CONFIG, MODEL_CLIENT_CONFIG, READ_CLIENT_CO
 from agents.investigator.gateway import GatewayClient, SigV4Auth, session_credentials
 from agents.investigator.k8s_read import K8sRead
 from agents.investigator.skeleton import SkeletonInvestigator
+from agents.ledger.dynamodb import DynamoLedgerStore
 from agents.ledger.ledger import IncidentLedger
 from agents.session.metrics import CloudWatchMetrics
 from agents.session.session import Background, SkeletonSession
@@ -88,8 +89,9 @@ def build_session(
     cloudwatch = aws.client("cloudwatch", config=READ_CLIENT_CONFIG)
     ssm = aws.client("ssm", config=READ_CLIENT_CONFIG)
     ledger = IncidentLedger(
-        aws.client("dynamodb", config=LEDGER_CLIENT_CONFIG),
-        settings.incident_table_name,
+        DynamoLedgerStore(
+            aws.client("dynamodb", config=LEDGER_CLIENT_CONFIG), settings.incident_table_name
+        ),
         settings.skeleton,
         metrics=CloudWatchMetrics(cloudwatch, "ledger"),
     )

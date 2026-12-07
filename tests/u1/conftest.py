@@ -28,8 +28,11 @@ from moto import mock_aws
 from agents.contracts.alert import AlertPayload, AlertRecord, AlertStatus
 from agents.contracts.incident import Incident
 from agents.contracts.session import SessionStartRequest
+from agents.ledger.dynamodb import DynamoLedgerStore
 from agents.ledger.items import from_item
 from agents.ledger.ledger import IncidentLedger
+from tests.u1.fakes.pipeline import AzurePipeline
+from tests.u1.fakes.pipeline import build as build_azure_pipeline
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 REGION = "us-east-1"
@@ -288,7 +291,9 @@ def open_incident(pipeline: Pipeline, fake_clock: FakeClock) -> Callable[..., Op
         fingerprint: str = "a3f9c2e17b4d6085",
     ) -> OpenedIncident:
         ledger = IncidentLedger(
-            pipeline.dynamodb, pipeline.table_name, clock=fake_clock.now, sleep=lambda _: None
+            DynamoLedgerStore(pipeline.dynamodb, pipeline.table_name),
+            clock=fake_clock.now,
+            sleep=lambda _: None,
         )
         labels = {**DEMO_LABELS, "alertname": alertname, "severity": severity, "service": service}
         payload = AlertPayload.model_validate(
@@ -391,3 +396,9 @@ class TelemetryCapture:
 def telemetry(capsys: pytest.CaptureFixture[str]) -> TelemetryCapture:
     """What the components under test print to standard output, parsed."""
     return TelemetryCapture(read=lambda: capsys.readouterr().out)
+
+
+@pytest.fixture
+def azure_pipeline(fake_clock: FakeClock) -> AzurePipeline:
+    """The Azure pipeline on in-memory fakes of Cosmos DB and Service Bus."""
+    return build_azure_pipeline(fake_clock.now)

@@ -14,8 +14,9 @@ provider "azurerm" {
 
 provider "azuread" {}
 
-# azapi is pinned here with the other two (plan Step 10). Its first resources
-# are the Foundry resource and the Claude deployments (plan Step 33).
+# azapi is pinned here with the other two (plan Step 10). It declares the
+# function apps (modules/function_app says why) and, from plan Step 33, the
+# Foundry resource and the Claude deployments.
 provider "azapi" {}
 
 locals {

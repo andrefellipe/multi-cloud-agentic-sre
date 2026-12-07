@@ -110,3 +110,46 @@ output "log_analytics_workspace_id" {
 # The connection string of appi-sre-demo is deliberately not an output: the lab
 # layer and CI read this layer's outputs, and neither needs it. The Rancher
 # configuration script reads it from Azure (rancher_configuration, above).
+
+output "application_insights_id" {
+  description = "appi-sre-lab's resource ID: the lab layer gives Grafana its reader role on it."
+  value       = azurerm_application_insights.lab.id
+  sensitive   = true
+}
+
+# --- The pipeline (plan Step 28) -------------------------------------------------
+
+output "service_bus_namespace_id" {
+  description = "The Service Bus namespace's resource ID: the lab layer gives Grafana its reader role on it."
+  value       = azurerm_servicebus_namespace.lab.id
+  sensitive   = true
+}
+
+output "service_bus_host_name" {
+  description = "The Service Bus namespace's host name: tools/lab/replay_dead_letters.py reads the dead-letter sub-queues there."
+  value       = local.service_bus_host_name
+}
+
+output "ledger_endpoint" {
+  description = "The incident ledger's Cosmos DB endpoint."
+  value       = azurerm_cosmosdb_account.ledger.endpoint
+}
+
+output "function_apps" {
+  description = "The four function apps, by short name: the app a package is deployed to, and its host storage account (tools/deploy/functions.md)."
+  value = {
+    for key, app in module.function_app : key => {
+      name            = app.name
+      host_name       = app.host_name
+      storage_account = app.storage_account_name
+    }
+  }
+}
+
+output "alert_webhook_urls" {
+  description = "The two secure webhooks Azure Monitor calls: the alert intake and the notifier."
+  value = {
+    intake   = local.lab_alert_webhooks["intake"]
+    notifier = "https://${module.function_app["notifier"].host_name}/api/notify"
+  }
+}

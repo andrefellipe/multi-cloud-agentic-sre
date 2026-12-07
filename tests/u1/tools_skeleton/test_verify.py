@@ -29,6 +29,7 @@ from agents.contracts.incident import (
     ToolDecision,
 )
 from agents.investigator.gateway import GatewayError, ToolReply
+from agents.ledger.dynamodb import DynamoLedgerStore
 from agents.ledger.ledger import IncidentLedger
 from tests.u1.tools_skeleton.conftest import (
     INCIDENT_ID,
@@ -475,7 +476,9 @@ def record_skeleton_incident(pipeline: Any, base: datetime, service: str) -> str
     """Record an alert and its session through the ledger, as the intake and the session do."""
     now = {"value": base + timedelta(seconds=7)}
     ledger = IncidentLedger(
-        pipeline.dynamodb, pipeline.table_name, clock=lambda: now["value"], sleep=lambda _: None
+        DynamoLedgerStore(pipeline.dynamodb, pipeline.table_name),
+        clock=lambda: now["value"],
+        sleep=lambda _: None,
     )
     payload = AlertPayload.model_validate(
         {

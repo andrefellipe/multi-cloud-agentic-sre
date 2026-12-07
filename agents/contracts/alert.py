@@ -1,8 +1,24 @@
-"""Contract C1: the alert notification the alert manager publishes to the lab topic.
+"""Contract C1: the alert notification that reaches the lab topic.
 
-The message is the JSON that ``infra/aws/permanent/templates/alertmanager.yaml.tftpl``
-renders. The intake reads it in two steps, so that one bad alert never blocks
-the others:
+On Azure the action group ``ag-lab-alerts`` sends each alert as one notification
+in Azure Monitor's common alert schema. The intake reads it in two steps, so the
+dead-letter record says what was wrong:
+
+1. :class:`CommonAlertNotification`: the schema marker and the two objects every
+   notification carries, still unread (BR1.2);
+2. :class:`CommonAlert`: the rule, the condition, the start time and the
+   Prometheus labels (BR1.3).
+
+:meth:`AlertRecord.from_common_alert` then normalizes it to what the skeleton
+keeps. The common alert schema carries no Prometheus fingerprint, so
+:func:`derive_fingerprint` builds one from the alert rule's resource ID and the
+alert's labels (BR2.1); the firing and the resolved notification of one alert
+therefore share it. The mapping follows the documented schema; assumption A-01
+stays open until a real notification from the lab is recorded as a fixture.
+
+The Alertmanager shape of the AWS build is kept below until the last AWS module
+that reads it is removed (plan Step 37). The legacy intake reads it in two steps,
+so that one bad alert never blocks the others:
 
 1. :class:`NotificationEnvelope`: the notification's status and its non-empty
    list of alerts, still unread (BR1.2);
@@ -20,11 +36,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
-from typing import Annotated, Final
+from typing import Annotated, Final, Literal, Self
 
-from pydantic import Field, JsonValue
+from pydantic import AliasChoices, Field, JsonValue, model_validator
 
 from agents.contracts.common import ContractModel, Instant, NonEmptyStr, format_instant
 
@@ -93,6 +110,114 @@ class NotificationEnvelope(ContractModel):
     alerts: tuple[JsonValue, ...] = Field(min_length=1)
 
 
+class MonitorCondition(StrEnum):
+    """``essentials.monitorCondition`` of the common alert schema."""
+
+    FIRED = "Fired"
+    RESOLVED = "Resolved"
+
+    @property
+    def status(self) -> AlertStatus:
+        return AlertStatus.FIRING if self is MonitorCondition.FIRED else AlertStatus.RESOLVED
+
+
+class CommonAlertData(ContractModel):
+    """The two objects of a common-schema notification, still unread."""
+
+    essentials: dict[str, JsonValue]
+    alert_context: dict[str, JsonValue] = Field(alias="alertContext")
+
+
+class CommonAlertNotification(ContractModel):
+    """The first step of reading an Azure Monitor notification (BR1.2).
+
+    A message that is not JSON, is not in the common alert schema, or lacks its
+    essentials or its alert context fails here and is dead-lettered whole.
+    """
+
+    schema_id: Literal["azureMonitorCommonAlertSchema"] = Field(alias="schemaId")
+    data: CommonAlertData
+
+
+class CommonAlertEssentials(ContractModel):
+    """The essentials the skeleton reads; every other field is ignored (BR1.4)."""
+
+    alert_rule: NonEmptyStr = Field(alias="alertRule")
+    monitor_condition: MonitorCondition = Field(alias="monitorCondition")
+    fired_date_time: Instant = Field(alias="firedDateTime")
+    alert_rule_id: NonEmptyStr | None = Field(
+        default=None, validation_alias=AliasChoices("alertRuleId", "alertRuleID")
+    )
+
+
+class PrometheusAlertContext(ContractModel):
+    """The alert context of a managed Prometheus alert: its labels and its rule group."""
+
+    labels: dict[str, str]
+    rule_group: NonEmptyStr | None = Field(default=None, alias="ruleGroup")
+
+
+class CommonAlert(ContractModel):
+    """One Azure Monitor alert, read from a :class:`CommonAlertNotification` (BR1.3)."""
+
+    essentials: CommonAlertEssentials
+    context: PrometheusAlertContext
+    labels: AlertLabels
+
+    @classmethod
+    def from_notification(cls, notification: CommonAlertNotification) -> CommonAlert:
+        """Read the alert; raises ``pydantic.ValidationError`` when a needed value is missing.
+
+        That covers the start time, the rule's resource ID (without it there is no
+        fingerprint) and the five labels of BR8.7.
+        """
+        context = PrometheusAlertContext.model_validate(notification.data.alert_context)
+        return cls(
+            essentials=CommonAlertEssentials.model_validate(notification.data.essentials),
+            context=context,
+            labels=AlertLabels.model_validate(context.labels),
+        )
+
+    @model_validator(mode="after")
+    def _rule_is_identified(self) -> Self:
+        if self.context.rule_group is None and self.essentials.alert_rule_id is None:
+            raise ValueError("the notification names neither its rule group nor its alert rule ID")
+        return self
+
+    @property
+    def rule_resource_id(self) -> str:
+        """The resource ID of the alert's rule, in lower case.
+
+        A managed Prometheus alert names its rule group in the alert context; any
+        other alert carries ``alertRuleId``. Azure resource IDs do not depend on
+        case, and Azure does not always write them the same way, so the ID is
+        compared and hashed in lower case.
+        """
+        rule = self.context.rule_group or self.essentials.alert_rule_id
+        if rule is None:  # refused by the validator above
+            raise ValueError("the alert has no rule resource ID")
+        return rule.lower()
+
+    @property
+    def fingerprint(self) -> str:
+        return derive_fingerprint(self.rule_resource_id, self.context.labels)
+
+
+def derive_fingerprint(rule_resource_id: str, labels: Mapping[str, str]) -> str:
+    """BR2.1: the fingerprint of an Azure Monitor alert, which carries none of its own.
+
+    sha256 of the alert rule's resource ID and every Prometheus label of the alert,
+    sorted by name, as a compact JSON array. The firing and the resolved
+    notification of one alert carry the same rule and labels, so they share it.
+    """
+    material = json.dumps(
+        [rule_resource_id.lower(), sorted(labels.items())],
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(material.encode("utf-8")).hexdigest()
+
+
 def idempotency_key(fingerprint: str, starts_at: datetime, status: AlertStatus) -> str:
     """BR2.1: the key of one alert notification, from its fingerprint, start time and status.
 
@@ -147,19 +272,49 @@ class AlertRecord(ContractModel):
         - BR2.1: the key comes from the fingerprint, the start time and the status.
         """
         status = payload.status or notification_status
+        return cls._build(
+            payload.labels, payload.fingerprint, payload.starts_at, status, received_at
+        )
+
+    @classmethod
+    def from_common_alert(cls, alert: CommonAlert, received_at: datetime) -> AlertRecord:
+        """Normalize one Azure Monitor alert to what the skeleton keeps (C1, A-01).
+
+        The same rules as :meth:`from_payload`; the fingerprint is derived
+        (BR2.1), the start time is ``firedDateTime``, which a resolved
+        notification repeats, and the status comes from ``monitorCondition``.
+        """
+        essentials = alert.essentials
+        return cls._build(
+            alert.labels,
+            alert.fingerprint,
+            essentials.fired_date_time,
+            essentials.monitor_condition.status,
+            received_at,
+        )
+
+    @classmethod
+    def _build(
+        cls,
+        labels: AlertLabels,
+        fingerprint: str,
+        starts_at: datetime,
+        status: AlertStatus,
+        received_at: datetime,
+    ) -> AlertRecord:
         kept: dict[str, str] = {}
         truncated: list[str] = []
         for name in KEPT_LABELS:
-            value: str = getattr(payload.labels, name)
+            value: str = getattr(labels, name)
             if len(value) > LABEL_MAX_LENGTH:
                 value = value[:LABEL_MAX_LENGTH]
                 truncated.append(name)
             kept[name] = value
         return cls(
-            idempotency_key=idempotency_key(payload.fingerprint, payload.starts_at, status),
-            fingerprint=payload.fingerprint,
-            starts_at=payload.starts_at,
-            starts_at_suspect=is_suspect_start(payload.starts_at, received_at),
+            idempotency_key=idempotency_key(fingerprint, starts_at, status),
+            fingerprint=fingerprint,
+            starts_at=starts_at,
+            starts_at_suspect=is_suspect_start(starts_at, received_at),
             status=status,
             alertname=kept["alertname"],
             severity=kept["severity"],
