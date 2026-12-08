@@ -56,6 +56,18 @@ resource "azuread_application" "webhook" {
   display_name     = each.value
   sign_in_audience = "AzureADMyOrg"
 
+  # You own both registrations. Azure Monitor lets only an owner of the
+  # registration put it on an action group as a secure webhook: without this,
+  # creating or changing ag-lab-alerts or ag-ops is refused with
+  # AadWebhookResourceNotOwnedByCaller (Azure Monitor documentation, "Configure
+  # authentication for Secure webhook": an owner role on the application is
+  # needed "to create, modify, or test the secure webhook action"). The
+  # provider assigns no owner by default. An owner could add a credential to
+  # the registration; none is ever added, and the receiving functions accept
+  # only a token that carries the app role, which only Azure Monitor holds.
+  # It must be the account that applies this root, which is yours.
+  owners = [var.operator_object_id]
+
   api {
     requested_access_token_version = 2
   }
