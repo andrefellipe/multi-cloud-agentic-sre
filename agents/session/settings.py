@@ -49,8 +49,26 @@ SETTING_NAMES: Final = (
 )
 """The required settings, which the hosted agent's deploy script sets."""
 
+TELEMETRY_SETTING: Final = "SRE_TELEMETRY_CONNECTION_STRING"
+"""REQ-104: the connection string of the Application Insights the session's spans go to.
+
+It has a name of our own because Foundry keeps ``APPLICATIONINSIGHTS_*`` for its
+project monitoring, which links Application Insights by its connection string as
+a key; ours takes Entra sign-in only, so the session exports as its own identity.
+"""
+
 KEY_SETTINGS: Final = ("ANTHROPIC_API_KEY", "ANTHROPIC_FOUNDRY_API_KEY")
 RESERVED_PREFIXES: Final = ("FOUNDRY_", "AGENT_")
+RESERVED_NAMES: Final = (
+    "PORT",
+    "HOME",
+    "SSE_KEEPALIVE_INTERVAL",
+    "WS_KEEPALIVE_INTERVAL",
+    "APPLICATIONINSIGHTS_CONNECTION_STRING",
+    "APPLICATIONINSIGHTS_AUTH_MODE",
+)
+"""Names Foundry sets in a hosted agent itself, beside the reserved prefixes; a
+version that sets one is refused."""
 MODEL_SCOPE: Final = "https://ai.azure.com/.default"
 """BR10.1: the scope of the Entra token for Claude on Foundry."""
 

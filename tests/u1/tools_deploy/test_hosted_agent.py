@@ -36,8 +36,7 @@ OUTPUT: dict[str, Any] = {
         "COSMOS_ENDPOINT": "https://cosmos-sre-lab-test.documents.azure.com:443/",
         "COSMOS_DATABASE": "sre",
         "COSMOS_CONTAINER": "incidents",
-        "APPLICATIONINSIGHTS_CONNECTION_STRING": "InstrumentationKey=placeholder",
-        "APPLICATIONINSIGHTS_AUTH_MODE": "Entra",
+        "SRE_TELEMETRY_CONNECTION_STRING": "InstrumentationKey=placeholder",
     },
 }
 
@@ -218,6 +217,9 @@ def test_req_107_deploy_creates_a_keyless_version_from_the_image_digest_and_wait
         ({"GATEWAY_URL": ""}, "lacks GATEWAY_URL"),
         ({"FOUNDRY_PROJECT_ENDPOINT": "https://x.test"}, "sets FOUNDRY_PROJECT_ENDPOINT"),
         ({"AGENT_NAME": "x"}, "sets AGENT_NAME: names starting FOUNDRY_ or AGENT_"),
+        ({"APPLICATIONINSIGHTS_AUTH_MODE": "Entra"}, "sets APPLICATIONINSIGHTS_AUTH_MODE"),
+        ({"PORT": "8088"}, "sets PORT"),
+        ({"SRE_TELEMETRY_CONNECTION_STRING": " "}, "lacks SRE_TELEMETRY_CONNECTION_STRING"),
         ({"GATEWAY_AUDIENCE": "sre-lab"}, "must be an application ID URI"),
     ],
 )
@@ -226,9 +228,12 @@ def test_req_108_deploy_refuses_an_environment_the_session_would_refuse(
 ) -> None:
     """REQ-107, REQ-108, BR10.1, BR10.2: a bad environment is refused before anything is made.
 
-    An API key, a model that is not a declared deployment, a missing setting,
-    a name the platform reserves, or an audience that is not an application ID
-    URI stops the deploy with the reason, and no version is created.
+    An API key, a model that is not a declared deployment, a missing setting
+    (the telemetry setting included, REQ-104), a name the platform reserves or
+    sets itself (Foundry refused a version that set
+    ``APPLICATIONINSIGHTS_AUTH_MODE``), or an audience that is not an
+    application ID URI stops the deploy with the reason, and no version is
+    created.
     """
     agents = FakeAgents()
     changed = {**OUTPUT["environment"], **environment}
