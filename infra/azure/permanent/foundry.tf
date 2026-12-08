@@ -97,8 +97,11 @@ resource "azapi_resource" "foundry_project" {
   }
 }
 
-# Deployments on one resource are made one after another (gateway spike
-# finding), so the three are chained. The names are the model names. azapi
+# The Foundry resource takes one operation at a time: a second one while
+# another runs is refused with 409 RequestConflict (gateway spike finding, and
+# the first apply on 2026-12-08, when the project met the Opus deployment). So
+# the project and the three deployments are one chain, the project first. The
+# names are the model names. azapi
 # checks each body against the schema it carries, which for this API does not
 # yet list modelProviderData, so that check is off for the three; Azure itself
 # still checks the body, and refuses a deployment without the field.
@@ -124,6 +127,8 @@ resource "azapi_resource" "claude_haiku" {
       raiPolicyName        = "Microsoft.DefaultV2"
     }
   }
+
+  depends_on = [azapi_resource.foundry_project]
 }
 
 resource "azapi_resource" "claude_sonnet" {
