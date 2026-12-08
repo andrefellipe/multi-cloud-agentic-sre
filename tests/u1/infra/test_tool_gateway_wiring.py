@@ -17,6 +17,7 @@ written out literally in them. ``terraform validate`` and the plan check in CI
 judge the rest.
 """
 
+import itertools
 import re
 
 import pytest
@@ -230,9 +231,11 @@ def test_req_107_foundry_takes_no_key_and_declares_the_three_claude_deployments(
 
     The Foundry resource turns local authentication off. Its deployments are
     the session's declared ones, in order, each Anthropic version 2 on Data
-    Zone Standard, never upgraded by Azure. The hosted agent is told the Haiku
-    deployment, every setting the session requires and no key or reserved
-    name, and sends its telemetry with its Entra identity.
+    Zone Standard, never upgraded by Azure. The resource takes one operation at
+    a time, so the project and the deployments are made one after another, the
+    project first. The hosted agent is told the Haiku deployment, every setting
+    the session requires and no key or reserved name, and sends its telemetry
+    with its Entra identity.
     """
     foundry = without_comments(text(PERMANENT / "foundry.tf"))
     account = block(foundry, 'resource "azapi_resource" "foundry"')
@@ -256,6 +259,12 @@ def test_req_107_foundry_takes_no_key_and_declares_the_three_claude_deployments(
         )
         assert quoted(body, "versionUpgradeOption") == "NoAutoUpgrade"
         assert assigned(body, "sku") == "local.claude_sku"
+
+    chain = ["foundry_project", *(resource for resource, _ in deployments)]
+    for before, after in itertools.pairwise(chain):
+        body = block(foundry, f'resource "azapi_resource" "{after}"')
+        assert assigned(body, "depends_on") == f"[azapi_resource.{before}]", after
+    assert "depends_on" not in block(foundry, 'resource "azapi_resource" "foundry_project"')
 
     outputs = without_comments(text(PERMANENT / "outputs.tf"))
     configuration = block(outputs, 'output "hosted_agent_configuration"')
