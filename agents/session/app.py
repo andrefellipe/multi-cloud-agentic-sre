@@ -47,7 +47,7 @@ from agents.investigator.tool_gateway import GatewayClient, gateway_token
 from agents.ledger.errors import StoreUnavailable
 from agents.ledger.ledger import IncidentLedger
 from agents.session.session import AcceptedStart, SkeletonSession
-from agents.session.settings import MODEL_SCOPE, SessionSettings
+from agents.session.settings import MODEL_SCOPE, TELEMETRY_SETTING, SessionSettings
 from agents.telemetry import Telemetry
 
 if TYPE_CHECKING:
@@ -184,6 +184,11 @@ async def session_events(
     yield stream.emit_completed()
 
 
+AUTH_MODE_VARIABLE: Final = "APPLICATIONINSIGHTS_AUTH_MODE"
+"""Where the host reads how to sign in to Application Insights; ``Entra`` makes it
+export with the managed identity instead of the connection string's key."""
+
+
 def observability_without_content(
     *, connection_string: str | None = None, log_level: str | None = None, **_: Any
 ) -> None:
@@ -193,7 +198,14 @@ def observability_without_content(
     arguments and tool results on unless the environment says otherwise. The
     session never asks for it (BR5.6, REQ-054.1): the spans carry the incident
     and session IDs, the model and the token count, and no content.
+
+    With a connection string, the export signs in with the agent's Entra
+    identity: the lab's Application Insights refuses its key. Foundry keeps
+    ``APPLICATIONINSIGHTS_AUTH_MODE`` out of a version's settings, so the
+    session sets it in its own process, before the host reads it.
     """
+    if connection_string:
+        os.environ[AUTH_MODE_VARIABLE] = "Entra"
     configure_observability(
         connection_string=connection_string, log_level=log_level, enable_sensitive_data=False
     )
@@ -205,14 +217,19 @@ def create_app(
     store: ResponseProviderProtocol | None = None,
     telemetry: Telemetry | None = None,
     observability: bool = True,
+    telemetry_connection_string: str | None = None,
 ) -> ResponsesAgentServerHost:
     """The hosted agent's Responses host, with the session as its one handler.
 
-    ``observability=False`` leaves OpenTelemetry's exporters alone, for tests.
+    ``telemetry_connection_string`` is where the spans go (REQ-104), read from
+    ``SRE_TELEMETRY_CONNECTION_STRING``; given, it wins over any connection
+    string Foundry's project monitoring would inject. ``observability=False``
+    leaves OpenTelemetry's exporters alone, for tests.
     """
     app = ResponsesAgentServerHost(
         store=store,
         configure_observability=observability_without_content if observability else None,
+        applicationinsights_connection_string=telemetry_connection_string,
     )
     log = telemetry or Telemetry("session")
 
@@ -227,7 +244,11 @@ def create_app(
 def serve() -> None:
     """Start the hosted agent: read the settings, wire the session, and serve on port 8088."""
     telemetry = Telemetry("session")
-    create_app(build_session(os.environ, telemetry=telemetry), telemetry=telemetry).run()
+    create_app(
+        build_session(os.environ, telemetry=telemetry),
+        telemetry=telemetry,
+        telemetry_connection_string=os.environ.get(TELEMETRY_SETTING, "").strip() or None,
+    ).run()
 
 
 __all__ = [

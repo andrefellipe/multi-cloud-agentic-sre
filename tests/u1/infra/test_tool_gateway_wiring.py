@@ -30,8 +30,10 @@ from agents.read_server import server
 from agents.session.settings import (
     DECLARED_DEPLOYMENTS,
     KEY_SETTINGS,
+    RESERVED_NAMES,
     RESERVED_PREFIXES,
     SETTING_NAMES,
+    TELEMETRY_SETTING,
 )
 from agents.starter import hosted_agent as starter_agent
 from tests.u1.infra.terraform_text import (
@@ -273,9 +275,13 @@ def test_req_107_foundry_takes_no_key_and_declares_the_three_claude_deployments(
     assert names >= set(SETTING_NAMES)
     assert not names & set(KEY_SETTINGS)
     assert not [name for name in names if name.startswith(RESERVED_PREFIXES)]
+    assert not names & set(RESERVED_NAMES)
     assert assigned(environment, "SKELETON_MODEL_ID") == "azapi_resource.claude_haiku.name"
     assert deployments[0] == ("claude_haiku", DECLARED_DEPLOYMENTS[0])
-    assert quoted(environment, "APPLICATIONINSIGHTS_AUTH_MODE") == "Entra"
+    assert (
+        assigned(environment, TELEMETRY_SETTING)
+        == "azurerm_application_insights.lab.connection_string"
+    )
 
 
 def test_req_034_starter_invokes_the_agent_the_deploy_script_names() -> None:

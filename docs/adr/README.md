@@ -28,5 +28,6 @@ The system was first designed for AWS and moved to Azure on 2026-12-01 ([ADR-001
 | [0020](0020-let-the-queue-dead-letter-and-space-session-start-retries-in-the-function.md) | Let the queue dead-letter, and space session-start retries in the function | 2026-12-07 | Accepted |
 | [0021](0021-pipeline-infrastructure-where-the-build-departs-from-the-design.md) | Pipeline infrastructure: where the build departs from the design | 2026-12-07 | Accepted |
 | [0022](0022-read-server-on-container-apps-behind-the-gateway.md) | The read server runs on Container Apps behind the gateway, and reaches Rancher privately | 2026-12-08 | Accepted |
+| [0023](0023-hosted-agent-telemetry-under-its-own-setting-with-entra.md) | The hosted agent sends its telemetry under its own setting, signed in with Entra | 2026-12-08 | Proposed |
 
 The full status of each record, with what replaced it, is on its `Status:` line.

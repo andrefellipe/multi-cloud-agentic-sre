@@ -11,6 +11,7 @@ answers. Nothing reaches a network or an account.
 
 import asyncio
 import json
+import os
 from typing import Any
 
 import httpx
@@ -23,7 +24,7 @@ from agents.contracts.incident import EscalationReason, IncidentStatus
 from agents.contracts.session import SessionStartRequest, runtime_session_id
 from agents.contracts.settings import SettingsError
 from agents.ledger.cosmos import CosmosLedgerStore
-from agents.session.app import build_session, create_app
+from agents.session.app import AUTH_MODE_VARIABLE, build_session, create_app
 from agents.starter.hosted_agent import AGENT_SCOPE, NOT_CONNECTED, HostedAgentRuntime
 from agents.starter.starter import SessionRuntimeError, StartAnswer
 from agents.telemetry import Telemetry
@@ -37,7 +38,12 @@ RESPONSES_URL = f"{PROJECT}/agents/sre-skeleton/endpoint/protocols/openai/respon
 
 
 def hosted_agent(
-    pipeline: AzurePipeline, foundry: Foundry, gateway: Gateway, *, observability: bool = False
+    pipeline: AzurePipeline,
+    foundry: Foundry,
+    gateway: Gateway,
+    *,
+    observability: bool = False,
+    telemetry_connection_string: str | None = None,
 ) -> Any:
     """The hosted agent as Foundry runs it, on the in-memory store and scripted clients.
 
@@ -58,6 +64,7 @@ def hosted_agent(
         store=InMemoryResponseProvider(),
         telemetry=telemetry,
         observability=observability,
+        telemetry_connection_string=telemetry_connection_string,
     )
 
 
@@ -151,6 +158,40 @@ def test_req_034_background_start_is_accepted_before_the_read_and_completes_afte
         start, runtime_session_id(request["incident_id"])
     ) == StartAnswer("accepted")
     assert [setup["enable_sensitive_data"] for setup in setups] == [False]
+
+
+def test_req_104_spans_go_where_the_telemetry_setting_says_signed_in_with_entra(
+    azure_pipeline: AzurePipeline, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """REQ-104, BR5.6: the session's own setting names where the spans go; Entra signs in.
+
+    Foundry refuses a version that sets ``APPLICATIONINSIGHTS_*``, so the
+    connection string comes from ``SRE_TELEMETRY_CONNECTION_STRING``, and the
+    session sets the host's sign-in to Entra in its own process, because the
+    lab's Application Insights refuses the key. Without a connection string the
+    sign-in is left as it was. Message content stays off either way.
+    """
+    setups: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        "agents.session.app.configure_observability", lambda **kwargs: setups.append(kwargs)
+    )
+    monkeypatch.delenv("APPLICATIONINSIGHTS_CONNECTION_STRING", raising=False)
+    monkeypatch.setenv(AUTH_MODE_VARIABLE, "key")
+    connection = "InstrumentationKey=placeholder;IngestionEndpoint=https://ingest.example.test/"
+
+    hosted_agent(azure_pipeline, Foundry(), Gateway(), observability=True)
+    assert os.environ[AUTH_MODE_VARIABLE] == "key"
+
+    hosted_agent(
+        azure_pipeline,
+        Foundry(),
+        Gateway(),
+        observability=True,
+        telemetry_connection_string=connection,
+    )
+    assert os.environ[AUTH_MODE_VARIABLE] == "Entra"
+    assert [setup["connection_string"] or None for setup in setups] == [None, connection]
+    assert [setup["enable_sensitive_data"] for setup in setups] == [False, False]
 
 
 def test_req_034_a_start_for_an_escalated_incident_is_ignored_without_a_model_call(

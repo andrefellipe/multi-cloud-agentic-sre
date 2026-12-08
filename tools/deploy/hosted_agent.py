@@ -62,7 +62,13 @@ from azure.ai.projects.models import (
 )
 
 from agents.contracts.settings import SettingsError
-from agents.session.settings import RESERVED_PREFIXES, SETTING_NAMES, SessionSettings
+from agents.session.settings import (
+    RESERVED_NAMES,
+    RESERVED_PREFIXES,
+    SETTING_NAMES,
+    TELEMETRY_SETTING,
+    SessionSettings,
+)
 
 if TYPE_CHECKING:
     from azure.ai.projects.models import AgentDetails, AgentVersionDetails
@@ -149,13 +155,17 @@ class Settings:
 
 def check_environment(environment: Mapping[str, str]) -> dict[str, str]:
     """Refuse an environment the session would refuse, or one that sets a reserved name."""
-    reserved = sorted(name for name in environment if name.startswith(RESERVED_PREFIXES))
+    reserved = sorted(
+        name for name in environment if name.startswith(RESERVED_PREFIXES) or name in RESERVED_NAMES
+    )
     if reserved:
         raise DeployError(
             f"the environment sets {', '.join(reserved)}: names starting "
-            f"{' or '.join(RESERVED_PREFIXES)} are the platform's"
+            f"{' or '.join(RESERVED_PREFIXES)}, and {', '.join(RESERVED_NAMES)}, "
+            "are the platform's"
         )
-    missing = [name for name in SETTING_NAMES if not environment.get(name, "").strip()]
+    required = (*SETTING_NAMES, TELEMETRY_SETTING)
+    missing = [name for name in required if not environment.get(name, "").strip()]
     if missing:
         raise DeployError(f"the environment lacks {', '.join(missing)}")
     try:

@@ -208,15 +208,16 @@ output "hosted_agent_configuration" {
     agent_name            = local.hosted_agent_name
     registry_login_server = azurerm_container_registry.lab.login_server
     environment = {
-      SKELETON_MODEL_ID                     = azapi_resource.claude_haiku.name
-      CLAUDE_FOUNDRY_RESOURCE               = azapi_resource.foundry.name
-      GATEWAY_URL                           = "${azurerm_api_management.gateway.gateway_url}/${azurerm_api_management_api.k8s_tools.path}/mcp"
-      GATEWAY_AUDIENCE                      = azuread_application_identifier_uri.tool_audience["tool_gateway"].identifier_uri
-      COSMOS_ENDPOINT                       = azurerm_cosmosdb_account.ledger.endpoint
-      COSMOS_DATABASE                       = azurerm_cosmosdb_sql_database.sre.name
-      COSMOS_CONTAINER                      = azurerm_cosmosdb_sql_container.incidents.name
-      APPLICATIONINSIGHTS_CONNECTION_STRING = azurerm_application_insights.lab.connection_string
-      APPLICATIONINSIGHTS_AUTH_MODE         = "Entra"
+      SKELETON_MODEL_ID       = azapi_resource.claude_haiku.name
+      CLAUDE_FOUNDRY_RESOURCE = azapi_resource.foundry.name
+      GATEWAY_URL             = "${azurerm_api_management.gateway.gateway_url}/${azurerm_api_management_api.k8s_tools.path}/mcp"
+      GATEWAY_AUDIENCE        = azuread_application_identifier_uri.tool_audience["tool_gateway"].identifier_uri
+      COSMOS_ENDPOINT         = azurerm_cosmosdb_account.ledger.endpoint
+      COSMOS_DATABASE         = azurerm_cosmosdb_sql_database.sre.name
+      COSMOS_CONTAINER        = azurerm_cosmosdb_sql_container.incidents.name
+      # Foundry keeps APPLICATIONINSIGHTS_* for itself; the session reads this
+      # name and exports with its Entra identity (agents/session/app.py).
+      SRE_TELEMETRY_CONNECTION_STRING = azurerm_application_insights.lab.connection_string
     }
   }
 }
