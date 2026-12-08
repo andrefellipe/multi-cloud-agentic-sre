@@ -5,7 +5,7 @@
 # Source folders that do not exist yet are skipped, so every target works from
 # the first PR on. Unit-scoped commands are in each unit's unit-test-instructions.md.
 
-PYTHON_SOURCES := $(wildcard agents tools/ci tools/lab tools/build tools/skeleton tools/spikes)
+PYTHON_SOURCES := $(wildcard agents tools/ci tools/lab tools/build tools/deploy tools/skeleton tools/spikes)
 PYTHON_LINT_PATHS := $(PYTHON_SOURCES) $(wildcard tests)
 
 SHELL_SCRIPTS := $(shell git ls-files '*.sh')
@@ -22,7 +22,7 @@ help:
 	@echo "make coverage    every test, held to the 80% line coverage floor"
 	@echo "make shell-test  the guard hook's and the pin check's own tests"
 	@echo "make shellcheck  ShellCheck over every tracked shell script (needs shellcheck on PATH)"
-	@echo "make package     the function and runtime packages"
+	@echo "make package     the function apps' packages and the images' build contexts"
 
 # What CI checks, minus what needs the runner's tools (ShellCheck, kustomize, helm, terraform).
 check: lint typecheck coverage shell-test
@@ -62,7 +62,8 @@ shell-test:
 shellcheck:
 	shellcheck $(SHELL_SCRIPTS)
 
-# Reproducible function and runtime packages with a SHA-256 manifest (plan Step 28).
+# Reproducible function app packages and image build contexts, each with a SHA-256
+# manifest (plan Steps 28 and 33).
 package:
 	@if [ -f tools/build/package.py ]; then \
 		uv run python tools/build/package.py; \

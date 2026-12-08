@@ -30,7 +30,7 @@ from typing import Any
 import httpx
 from agent_framework import Agent, MCPStreamableHTTPTool
 from agent_framework.anthropic import AnthropicFoundryClient
-from azure.ai.agentserver.responses import (  # type: ignore[import-untyped]
+from azure.ai.agentserver.responses import (
     ResponsesAgentServerHost,
     TextResponse,
 )
@@ -147,7 +147,7 @@ async def run_model(question: str) -> str:
 app = ResponsesAgentServerHost()
 
 
-@app.response_handler  # type: ignore[untyped-decorator]
+@app.response_handler
 async def handler(request: Any, context: Any, _cancellation_signal: Any) -> Any:
     text = (await context.get_input_text() or "").strip()
     if text.startswith(CHECK_PREFIX):

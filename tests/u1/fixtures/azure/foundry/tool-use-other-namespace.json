@@ -1,0 +1,17 @@
+{
+  "id": "msg_01SyntheticOtherNamespace01",
+  "type": "message",
+  "role": "assistant",
+  "model": "claude-haiku-5-5",
+  "content": [
+    {
+      "type": "tool_use",
+      "id": "toolu_01SyntheticOther0000001",
+      "name": "k8s_read",
+      "input": {"namespace": "kube-system"}
+    }
+  ],
+  "stop_reason": "tool_use",
+  "stop_sequence": null,
+  "usage": {"input_tokens": 430, "output_tokens": 36}
+}

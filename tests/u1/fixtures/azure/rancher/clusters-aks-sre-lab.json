@@ -1,0 +1,13 @@
+{
+  "type": "collection",
+  "resourceType": "cluster",
+  "data": [
+    {
+      "id": "c-synth01",
+      "type": "cluster",
+      "name": "aks-sre-lab",
+      "state": "active",
+      "labels": {"cloud": "azure"}
+    }
+  ]
+}

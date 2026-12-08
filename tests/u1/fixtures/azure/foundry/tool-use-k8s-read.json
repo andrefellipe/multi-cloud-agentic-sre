@@ -1,0 +1,17 @@
+{
+  "id": "msg_01SyntheticToolUse0000001",
+  "type": "message",
+  "role": "assistant",
+  "model": "claude-haiku-5-5",
+  "content": [
+    {
+      "type": "tool_use",
+      "id": "toolu_01SyntheticRead00000001",
+      "name": "k8s_read",
+      "input": {"namespace": "otel-demo"}
+    }
+  ],
+  "stop_reason": "tool_use",
+  "stop_sequence": null,
+  "usage": {"input_tokens": 412, "output_tokens": 38}
+}

@@ -200,7 +200,7 @@ def test_req_140_refused_start_is_retried_30_seconds_apart_then_dead_lettered_un
 
     fake_clock.advance(seconds=121)
     assert azure_pipeline.sweep.run() == {"checked": 1, "session_requested": 1}
-    unconnected = make_starter(azure_pipeline, HostedAgentRuntime())
+    unconnected = make_starter(azure_pipeline, HostedAgentRuntime(None, None))
     again = azure_pipeline.session_starts.run(unconnected.function)
 
     assert [type(result) for result in again] == [SessionStartNotDoneError] * 3

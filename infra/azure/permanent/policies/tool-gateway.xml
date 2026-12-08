@@ -1,0 +1,175 @@
+<policies>
+    <!--
+      The tool gateway's API policy (LC7; contract C9; ADR-0014, ADR-0022; REQ-100, REQ-102,
+      REQ-109, REQ-110). A guardrail: change it only in a pull request labelled guardrail-change.
+
+      Order, for every call to POST /tools/mcp:
+        1. the incident ID from X-Sre-Incident-Id, kept only when it has the shape of one;
+        2. the kill switch: anything but "off" refuses every call (C9 kill_switch);
+        3. the JSON-RPC method and tool: only the methods the gateway spike proved (initialize,
+           notifications/initialized, notifications/cancelled, ping, tools/list and
+           tools/call), and tools/call only for a tool in the catalogue; anything else is
+           refused with C9's deny body, a body that is not one JSON-RPC object included;
+        4. the caller: an Entra token for the gateway's audience whose oid is the hosted
+           agent's identity, else 401;
+        5. the backend call: the read server's address, the gateway's own token for the read
+           server's audience, and the Rancher token from Key Vault in X-Rancher-Token (SD-4).
+      Steps 2 and 3 only refuse, so they come before the token check: a refusal is the same
+      for any caller, and tools/skeleton/verify.py can prove the catalogue's refusal and its
+      record from your terminal without an identity the gateway admits (ADR-0022).
+
+      Every refusal and every allowed tools/call writes a trace (decision, reason, method,
+      tool, incident ID) to appi-sre-lab, which nothing samples away. The trace never holds a
+      header's value other than the incident ID, never the body, never a token.
+
+      Named values (gateway.tf): kill-switch, tool-catalogue, tenant-id, agent-oid,
+      gateway-audience, gateway-client-id, read-server-url, read-server-audience and
+      rancher-token (Key Vault). No personal value is written in this file. azurerm uploads it
+      as rawxml, so the expressions keep their plain quotes and operators.
+    -->
+    <inbound>
+        <base />
+        <set-variable name="incident-id" value="@{
+            var id = context.Request.Headers.GetValueOrDefault("X-Sre-Incident-Id", "");
+            return System.Text.RegularExpressions.Regex.IsMatch(id, "^[0-9A-Za-z-]{1,64}$") ? id : "none";
+        }" />
+        <set-variable name="rpc-method" value="@{
+            try {
+                var rpc = context.Request.Body.As<JObject>(preserveContent: true);
+                var method = (string)rpc["method"];
+                return method ?? "";
+            } catch (Exception) {
+                return "";
+            }
+        }" />
+        <set-variable name="rpc-tool" value="@{
+            if ((string)context.Variables["rpc-method"] != "tools/call") { return ""; }
+            try {
+                var rpc = context.Request.Body.As<JObject>(preserveContent: true);
+                var tool = (string)rpc["params"]["name"];
+                return tool ?? "";
+            } catch (Exception) {
+                return "";
+            }
+        }" />
+        <set-variable name="logged-method" value="@{
+            var text = System.Text.RegularExpressions.Regex.Replace((string)context.Variables["rpc-method"], "[^A-Za-z0-9_./-]", "?");
+            return text.Length > 64 ? text.Substring(0, 64) : text;
+        }" />
+        <set-variable name="logged-tool" value="@{
+            var text = System.Text.RegularExpressions.Regex.Replace((string)context.Variables["rpc-tool"], "[^A-Za-z0-9_./-]", "?");
+            return text.Length > 64 ? text.Substring(0, 64) : text;
+        }" />
+        <choose>
+            <when condition="@("{{kill-switch}}" != "off")">
+                <trace source="tool-gateway" severity="information">
+                    <message>denied: kill_switch</message>
+                    <metadata name="decision" value="denied" />
+                    <metadata name="reason" value="kill_switch" />
+                    <metadata name="incident_id" value="@((string)context.Variables["incident-id"])" />
+                    <metadata name="rpc_method" value="@((string)context.Variables["logged-method"])" />
+                    <metadata name="tool" value="@((string)context.Variables["logged-tool"])" />
+                </trace>
+                <return-response>
+                    <set-status code="403" reason="Forbidden" />
+                    <set-header name="Content-Type" exists-action="override">
+                        <value>application/json</value>
+                    </set-header>
+                    <set-body>{"decision":"denied","reason":"kill_switch"}</set-body>
+                </return-response>
+            </when>
+            <when condition="@(Array.IndexOf(new [] {"initialize", "notifications/initialized", "notifications/cancelled", "ping", "tools/list", "tools/call"}, (string)context.Variables["rpc-method"]) < 0)">
+                <trace source="tool-gateway" severity="information">
+                    <message>denied: policy</message>
+                    <metadata name="decision" value="denied" />
+                    <metadata name="reason" value="policy" />
+                    <metadata name="incident_id" value="@((string)context.Variables["incident-id"])" />
+                    <metadata name="rpc_method" value="@((string)context.Variables["logged-method"])" />
+                    <metadata name="tool" value="@((string)context.Variables["logged-tool"])" />
+                </trace>
+                <return-response>
+                    <set-status code="403" reason="Forbidden" />
+                    <set-header name="Content-Type" exists-action="override">
+                        <value>application/json</value>
+                    </set-header>
+                    <set-body>{"decision":"denied","reason":"policy"}</set-body>
+                </return-response>
+            </when>
+            <when condition="@((string)context.Variables["rpc-method"] == "tools/call" && Array.IndexOf("{{tool-catalogue}}".Split(','), (string)context.Variables["rpc-tool"]) < 0)">
+                <trace source="tool-gateway" severity="information">
+                    <message>denied: not_in_catalogue</message>
+                    <metadata name="decision" value="denied" />
+                    <metadata name="reason" value="not_in_catalogue" />
+                    <metadata name="incident_id" value="@((string)context.Variables["incident-id"])" />
+                    <metadata name="rpc_method" value="@((string)context.Variables["logged-method"])" />
+                    <metadata name="tool" value="@((string)context.Variables["logged-tool"])" />
+                </trace>
+                <return-response>
+                    <set-status code="403" reason="Forbidden" />
+                    <set-header name="Content-Type" exists-action="override">
+                        <value>application/json</value>
+                    </set-header>
+                    <set-body>{"decision":"denied","reason":"not_in_catalogue"}</set-body>
+                </return-response>
+            </when>
+        </choose>
+        <validate-azure-ad-token tenant-id="{{tenant-id}}" failed-validation-httpcode="401" failed-validation-error-message="denied: caller is not the agent identity">
+            <audiences>
+                <audience>{{gateway-audience}}</audience>
+                <audience>{{gateway-client-id}}</audience>
+            </audiences>
+            <required-claims>
+                <claim name="oid" match="any">
+                    <value>{{agent-oid}}</value>
+                </claim>
+            </required-claims>
+        </validate-azure-ad-token>
+        <choose>
+            <when condition="@((string)context.Variables["rpc-method"] == "tools/call")">
+                <trace source="tool-gateway" severity="information">
+                    <message>allowed</message>
+                    <metadata name="decision" value="allowed" />
+                    <metadata name="reason" value="in_catalogue" />
+                    <metadata name="incident_id" value="@((string)context.Variables["incident-id"])" />
+                    <metadata name="rpc_method" value="@((string)context.Variables["logged-method"])" />
+                    <metadata name="tool" value="@((string)context.Variables["logged-tool"])" />
+                </trace>
+            </when>
+        </choose>
+        <choose>
+            <when condition="@((string)context.Variables["incident-id"] != "none")">
+                <set-header name="X-Sre-Incident-Id" exists-action="override">
+                    <value>@((string)context.Variables["incident-id"])</value>
+                </set-header>
+            </when>
+            <otherwise>
+                <set-header name="X-Sre-Incident-Id" exists-action="delete" />
+            </otherwise>
+        </choose>
+        <set-header name="X-Rancher-Token" exists-action="override">
+            <value>{{rancher-token}}</value>
+        </set-header>
+        <set-backend-service base-url="{{read-server-url}}" />
+        <authentication-managed-identity resource="{{read-server-audience}}" />
+    </inbound>
+    <backend>
+        <base />
+    </backend>
+    <outbound>
+        <base />
+        <choose>
+            <when condition="@((string)context.Variables["rpc-method"] == "tools/list" && context.Response.StatusCode == 200)">
+                <set-body>@{
+                    var allowed = "{{tool-catalogue}}".Split(',');
+                    var answer = context.Response.Body.As<JObject>();
+                    var tools = (JArray)answer["result"]["tools"];
+                    answer["result"]["tools"] = new JArray(tools.Where(t => Array.IndexOf(allowed, (string)t["name"]) >= 0));
+                    return answer.ToString(Newtonsoft.Json.Formatting.None);
+                }</set-body>
+            </when>
+        </choose>
+    </outbound>
+    <on-error>
+        <base />
+    </on-error>
+</policies>

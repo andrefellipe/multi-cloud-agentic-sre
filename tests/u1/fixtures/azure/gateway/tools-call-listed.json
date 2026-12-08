@@ -1,0 +1,13 @@
+{
+  "jsonrpc": "2.0",
+  "id": "synthetic-request-0001",
+  "result": {
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"schema_version\":1,\"tool\":\"k8s_read\",\"namespace\":\"otel-demo\",\"resource\":\"pods\",\"succeeded\":true,\"item_count\":3,\"item_names\":[\"checkout-7d9f8b6c5d-x2kqp\",\"flagd-5b8c7d9e6f-m4ntv\",\"payment-6f7a8b9c0d-q7rws\"],\"error_kind\":null}"
+      }
+    ],
+    "isError": false
+  }
+}

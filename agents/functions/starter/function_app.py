@@ -10,7 +10,9 @@ meanwhile.
 App settings: ``AZURE_CLIENT_ID``, ``COSMOS_ENDPOINT``, ``SESSION_STARTS_QUEUE``,
 the trigger's ``ServiceBusConnection__*`` settings; optional ``COSMOS_DATABASE``,
 ``COSMOS_CONTAINER``, ``SESSION_START_RETRY_DELAY_SECONDS`` and the ``SRE_*``
-settings.
+settings; and, once the hosted agent is deployed, ``HOSTED_AGENT_PROJECT_ENDPOINT``
+and ``HOSTED_AGENT_NAME`` (:mod:`agents.starter.hosted_agent`). Without those
+two, every start is refused as not connected and the queue keeps it.
 """
 
 from __future__ import annotations
@@ -31,8 +33,10 @@ app = func.FunctionApp()
 def build_starter() -> SessionStarter:
     environ = os.environ
     settings = StarterSettings.from_environ(environ)
-    store = azure.ledger_store(environ, azure.managed_identity(environ))
-    return SessionStarter(settings, IncidentLedger(store, settings.skeleton), HostedAgentRuntime())
+    credential = azure.managed_identity(environ)
+    store = azure.ledger_store(environ, credential)
+    runtime = HostedAgentRuntime.from_environ(environ, credential)
+    return SessionStarter(settings, IncidentLedger(store, settings.skeleton), runtime)
 
 
 starter = Lazy(build_starter, "starter")

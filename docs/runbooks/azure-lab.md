@@ -132,7 +132,7 @@ If your permanent layer was applied before the pipeline was added, run the boots
 
 Then follow [tools/deploy/functions.md](../../tools/deploy/functions.md). It stores the Slack webhook in the workload Key Vault, builds the four packages, deploys them, and checks the apps with read-only commands.
 
-The pipeline costs nothing while idle and is not removed by a teardown. Until step 5 of the rebuild connects the hosted agent, the starter refuses every session start: the request is kept, dead-lettered after three deliveries, and the notifier tells you in Slack.
+The pipeline costs nothing while idle and is not removed by a teardown. Until the hosted agent is connected ([phase-1-skeleton.md](phase-1-skeleton.md), step 9), the starter refuses every session start: the request is kept, dead-lettered after three deliveries, and the notifier tells you in Slack.
 
 ## Build the lab
 
@@ -319,4 +319,4 @@ What goes with the lab layer: the AKS cluster and everything Fleet deployed on i
 - [ADR-0015](../adr/0015-lab-vm-size-d2s-v4.md): why the lab's machines are `Standard_D2s_v4`
 - [ADR-0016](../adr/0016-collector-connection-string-through-the-rancher-script.md): why the Rancher script writes the Collector's Secret
 - [ADR-0017](../adr/0017-demo-telemetry-keeps-30-days.md): how long the telemetry is kept
-- [phase-1-skeleton.md](phase-1-skeleton.md): the AWS runbook, kept for the record; it can no longer be run
+- [phase-1-skeleton.md](phase-1-skeleton.md): the agent's session, the tool gateway and the read server (PR 5), then the skeleton checkpoint

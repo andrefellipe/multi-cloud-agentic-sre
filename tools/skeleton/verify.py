@@ -1,37 +1,52 @@
 #!/usr/bin/env python3
-"""Verify the walking skeleton end to end, read-only (plan Step 37, the skeleton checkpoint).
+"""Verify the walking skeleton on Azure end to end, read-only (plan Step 36, the checkpoint).
 
-Run it from your admin terminal once you have injected the demo fault
-(``docs/runbooks/phase-1-skeleton.md``, step 17). It waits for the fault's
-incident to end, then checks the skeleton acceptance scenario of
-``functional-spec.md`` and prints PASS or FAIL for each step:
+Run it from your admin terminal once you have set the demo flag
+(``docs/runbooks/phase-1-skeleton.md``). It waits for the fault's incident to
+end, then checks the skeleton acceptance scenario of ``functional-spec.md`` and
+prints PASS or FAIL for each step:
 
-3. AC2.6.1: the incident record was created within 60 seconds of the alert;
-4. AC3.1.1: its session started within 120 seconds of the alert, and the
-   ``AlertToSessionSeconds`` metric says so too (REQ-120.2, REQ-120.6);
+3. AC2.6.1: the incident record was created within 60 seconds of the alert
+   (REQ-120.1);
+4. AC3.1.1: its session started within 120 seconds of the alert (REQ-120.2);
 5. AC3.1.2: the session made one allowed ``k8s_read`` call, whose ReadCheck
-   listed at least one pod, and the session's trace shows that one call, by the
-   incident ID on its spans (REQ-104);
-6. the incident is escalated with ``skeleton_read_done``, and the
-   ``SessionsEnded`` metric counted a ``read_ok`` end;
-7. AC3.1.3, BR7.1 to BR7.4: with the agent's Rancher token, 36 access reviews
-   answer as expected: in the lab cluster, 16 answer no (8 checks in the demo
-   namespace, then the same 8 cluster-wide); in Rancher's own cluster, 18 answer
-   no and 2 answer yes, the two cluster records the read server looks up
-   (ADR-0008, REQ-050.1); the Gateway lists only its one tool, refuses a tool
-   outside its catalogue as ``not_in_catalogue``, and logs the refusal
-   (REQ-102, REQ-110).
+   listed at least one pod, and the incident's trace in Application Insights
+   shows that one call, the model calls and the session, by the incident ID on
+   their spans (REQ-104);
+6. the incident is escalated with ``skeleton_read_done``, and its session ended
+   ``read_ok``;
+7. AC3.1.3, BR7.1 to BR7.4, BR9.3: with the agent's Rancher token, 36 access
+   reviews answer as expected: in the lab cluster, 16 answer no (8 checks in
+   the demo namespace, then the same 8 cluster-wide); in Rancher's own cluster,
+   18 answer no and 2 answer yes, the two cluster records the read server looks
+   up (ADR-0008, REQ-050.1). The tool gateway's catalogue holds ``k8s_read``
+   alone; the gateway refuses a tool outside it as ``not_in_catalogue``, and its
+   decision record in Application Insights holds the refusal (REQ-102, REQ-110);
+7. S16, BR9.2: no way around the gateway. A call to the read server without a
+   token is refused with 401; the read server's authentication admits the
+   gateway's identity and no other, not the agent's; and the agent's identity
+   holds no role on the Key Vault that keeps the Rancher token, or on anything
+   in it (REQ-103, REQ-109). The agent cannot be impersonated from your
+   terminal, so this proves the two locks a direct call would meet, and that
+   the door answers 401 without a key.
 
-It changes nothing (BR7.3). It reads the incident table, two SSM parameters, the
-agent's token, CloudWatch metrics and logs. An access review is a question that
-Kubernetes answers and keeps no record of. The Gateway refuses the unlisted tool
-before any server sees the call, which carries no arguments anyway. It needs your
-admin profile, because the coding agent's read-only role may not read the token
-(BR7.4), and it never prints the token, your domain or your account ID.
+It changes nothing (BR7.3). It reads the incident container, the agent's
+Rancher token, Application Insights through Log Analytics, and three Azure
+Resource Manager records. An access review is a question that Kubernetes
+answers and keeps no record of. The gateway refuses the unlisted tool before
+anything sees the call, which carries no token and no arguments; the probe's
+incident header is a random ``verify-`` ID, so its record is found and is never
+mistaken for an incident's. It signs in as you, with your Azure CLI session,
+because the coding agent may not read the token (BR7.4), and it never prints
+the token, your domain, a subscription, tenant or object ID.
 
-Usage:
-    uv run python -m tools.skeleton.verify [--service payment] [--since 2026-11-14T10:00:00Z]
-        [--incident-id ID] [--wait-minutes 20]
+The settings come from the two layers' Terraform outputs, given one after the
+other:
+
+    uv run python -m tools.skeleton.verify \\
+      --settings <(tools/tf.sh permanent output -json verify_configuration) \\
+      --settings <(tools/tf.sh lab output -json verify_configuration) \\
+      --since 2026-12-09T10:00:00Z
 
 Exit status: 0 when every step passes, 1 when a step fails, 2 on a usage error.
 """
@@ -39,20 +54,19 @@ Exit status: 0 when every step passes, 1 when a step fails, 2 on a usage error.
 from __future__ import annotations
 
 import argparse
-import asyncio
 import json
+import re
 import sys
 import time
+import uuid
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Final, Protocol, TextIO
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Final, Protocol, TextIO, cast
 
-import boto3
 import httpx
-from botocore.config import Config
-from botocore.exceptions import BotoCoreError, ClientError
 from pydantic import ValidationError
 
 from agents.contracts.common import format_instant, to_utc_millis, utc_now
@@ -65,38 +79,25 @@ from agents.contracts.incident import (
     ToolDecision,
 )
 from agents.contracts.settings import SkeletonSettings
-from agents.investigator.gateway import (
-    GatewayClient,
-    GatewayError,
-    SigV4Auth,
-    ToolReply,
-    names_unknown_tool,
-    session_credentials,
-)
 from agents.investigator.k8s_read import TOOL_NAME
-from agents.ledger import items
-from agents.telemetry import METRICS_NAMESPACE
+from agents.investigator.tool_gateway import INCIDENT_HEADER, MCP_PROTOCOL_VERSION
 
 if TYPE_CHECKING:
-    from mypy_boto3_bedrock_agentcore_control.client import BedrockAgentCoreControlClient
-    from mypy_boto3_cloudwatch.client import CloudWatchClient
-    from mypy_boto3_cloudwatch.type_defs import MetricDataQueryTypeDef
-    from mypy_boto3_dynamodb.client import DynamoDBClient
-    from mypy_boto3_logs.client import CloudWatchLogsClient
-    from mypy_boto3_secretsmanager.client import SecretsManagerClient
-    from mypy_boto3_ssm.client import SSMClient
+    from azure.core.credentials import TokenCredential
 
-GATEWAY_TOOL: Final = "k8s-read___listKubernetesResources"
-"""The one tool in the Gateway's catalogue (C9, infra/aws/permanent/gateway.tf)."""
-UNLISTED_TOOL: Final = "k8s-read___patchKubernetesResource"
-"""A write tool of the read server, which the catalogue leaves out (BR7.2)."""
-UNLISTED_TOOL_WORDS: Final = "patchKubernetesResource"
-TOOL_SPAN: Final = f"execute_tool {TOOL_NAME}"
-"""The span Strands opens for each call of the session's tool."""
+TOOL_SPAN: Final = f"tool_call {TOOL_NAME}"
+"""The span the session opens for each call of its tool (agents/investigator/k8s_read.py)."""
+SESSION_SPAN: Final = "skeleton_session"
+"""The span around the whole session (agents/session/session.py)."""
+CHAT_SPAN_PREFIX: Final = "chat "
+"""Each model call's span: ``chat <deployment>`` (agents/investigator/skeleton.py)."""
+CATALOGUE: Final = (TOOL_NAME,)
+"""The gateway's catalogue (C9, infra/azure/permanent/gateway.tf)."""
+UNLISTED_TOOL: Final = "k8s_patch"
+"""A write tool's name, which the catalogue leaves out (BR7.2)."""
+PROBE_PREFIX: Final = "verify-"
 RECORD_LIMIT: Final = timedelta(seconds=60)
 SESSION_LIMIT: Final = timedelta(seconds=120)
-METRIC_PERIOD_SECONDS: Final = 60
-CLUSTER_ID_UNSET: Final = "unset"
 LOCAL_CLUSTER: Final = "local"
 """Rancher's own cluster, by the ID Rancher gives it."""
 RANCHER_NAMESPACE: Final = "cattle-system"
@@ -104,11 +105,18 @@ RANCHER_NAMESPACE: Final = "cattle-system"
 OTHER_CLUSTER: Final = "c-other"
 """A cluster record that is neither ``local`` nor the lab cluster's."""
 REVIEWS_PATH: Final = "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews"
-RUNTIME_LOG_GROUPS: Final = "/aws/bedrock-agentcore/runtimes/"
-CLIENT_CONFIG: Final = Config(
-    connect_timeout=5, read_timeout=30, retries={"total_max_attempts": 3, "mode": "standard"}
-)
-"""Reads from your terminal: a log search over minutes of spans can take seconds a page."""
+ARM: Final = "https://management.azure.com"
+ARM_SCOPE: Final = f"{ARM}/.default"
+LOG_ANALYTICS: Final = "https://api.loganalytics.io"
+LOG_ANALYTICS_SCOPE: Final = f"{LOG_ANALYTICS}/.default"
+NAMED_VALUE_API: Final = "2024-05-01"
+AUTH_CONFIG_API: Final = "2024-03-01"
+ROLE_ASSIGNMENT_API: Final = "2022-04-01"
+QUERY_ID: Final = re.compile(r"^[0-9A-Za-z-]{1,64}$")
+"""What may be written into a query: an incident ID or a probe ID, nothing else."""
+TIMEOUT: Final = httpx.Timeout(30.0)
+READ_SERVER_TIMEOUT: Final = httpx.Timeout(60.0)
+"""One read server replica stays up, but a restarted one takes time to start."""
 
 # BR7.1: what the agent's token must be refused, in the demo namespace and cluster-wide.
 DENIED_CHECKS: Final = (
@@ -122,32 +130,99 @@ DENIED_CHECKS: Final = (
     ("watch", "", "secrets"),
 )
 
+SETTING_KEYS: Final = (
+    "cosmos_endpoint",
+    "cosmos_database",
+    "cosmos_container",
+    "log_analytics_workspace",
+    "key_vault_url",
+    "key_vault_id",
+    "rancher_token_secret_name",
+    "rancher_url",
+    "rancher_cluster_name",
+    "gateway_url",
+    "gateway_principal_id",
+    "tool_catalogue_id",
+    "agent_principal_id",
+    "read_server_url",
+    "read_server_resource_id",
+)
+"""The keys of the two ``verify_configuration`` outputs, together."""
+
 
 class VerifyError(Exception):
     """Something the verification needs could not be read. The message is safe to print."""
 
 
 @dataclass(frozen=True)
+class Azure:
+    """Where the evidence is: the two layers' ``verify_configuration`` outputs."""
+
+    cosmos_endpoint: str
+    cosmos_database: str
+    cosmos_container: str
+    log_analytics_workspace: str
+    key_vault_url: str
+    key_vault_id: str
+    rancher_token_secret_name: str
+    rancher_url: str
+    rancher_cluster_name: str
+    gateway_url: str
+    gateway_principal_id: str
+    tool_catalogue_id: str
+    agent_principal_id: str
+    read_server_url: str
+    read_server_resource_id: str
+
+    @classmethod
+    def from_outputs(cls, outputs: Sequence[Mapping[str, Any]]) -> Azure:
+        """Merge the outputs; refuse one that is missing a key or holds a non-string."""
+        merged: dict[str, Any] = {}
+        for output in outputs:
+            merged.update(output)
+        missing = [key for key in SETTING_KEYS if key not in merged]
+        if missing:
+            raise VerifyError(
+                f"the settings lack {', '.join(missing)}; give both layers' verify_configuration"
+            )
+        values = {key: merged[key] for key in SETTING_KEYS}
+        wrong = [key for key, value in values.items() if not isinstance(value, str)]
+        if wrong:
+            raise VerifyError(f"the settings {', '.join(wrong)} are not text")
+        for key in ("gateway_url", "read_server_url", "rancher_url", "key_vault_url"):
+            if not values[key].startswith("https://"):
+                raise VerifyError(f"the setting {key} is not an https URL")
+        return cls(**values)
+
+    def private_values(self) -> tuple[str, ...]:
+        """What the console must never print: IDs that hold your subscription or tenant,
+        object IDs, and the addresses that hold your domain."""
+        return (
+            self.rancher_url,
+            self.rancher_url.removeprefix("https://"),
+            self.key_vault_id,
+            self.tool_catalogue_id,
+            self.read_server_resource_id,
+            self.gateway_principal_id,
+            self.agent_principal_id,
+            self.log_analytics_workspace,
+        )
+
+
+@dataclass(frozen=True)
 class Settings:
-    """What to verify, and where. The defaults match infra/aws/permanent and infra/aws/lab."""
+    """What to verify, and where."""
 
     since: datetime
+    azure: Azure
     service: str = "payment"
     incident_id: str | None = None
+    rancher_cluster_id: str | None = None
     namespace: str = SkeletonSettings().demo_namespace
-    region: str = "us-east-1"
-    table_name: str = "sre-lab-incidents"
-    domain_parameter: str = "/sre-lab/domain-name"
-    cluster_id_parameter: str = "/sre-lab/rancher-cluster-id"
-    agent_token_secret: str = "sre-lab/rancher-agent-token"  # noqa: S105 - a secret's name
-    gateway_name: str = "sre-lab-tools"
-    gateway_log_group: str = "/aws/vendedlogs/bedrock-agentcore/gateway/sre-lab-tools"
-    spans_log_group: str = "aws/spans"
-    runtime_name: str = "sre_lab_session"
     wait_seconds: float = 1200.0
     """How long to wait for the incident to end: the alert alone can take 10 minutes to fire."""
     evidence_seconds: float = 300.0
-    """How long to wait for each piece of evidence that arrives late: metrics, spans, logs."""
+    """How long to wait for evidence that arrives late: Application Insights takes minutes."""
     poll_seconds: float = 10.0
 
 
@@ -184,7 +259,7 @@ class Review:
     """One access review: may the agent's token do this, and should it?
 
     ``name`` asks about one object rather than any; ``names_lab_cluster`` asks
-    about the lab cluster's record, whose ID is known only once read from SSM.
+    about the lab cluster's record, whose ID is known only once looked up.
     ``local`` asks Rancher's own cluster instead of the lab cluster.
     """
 
@@ -260,7 +335,7 @@ def rancher_cluster_reviews() -> tuple[Review, ...]:
       (also Rancher's gate to its own cluster) and get the lab cluster's record.
     - The cluster records answer no beyond those two gets: list and watch,
       either of which would show every record; get one that is neither
-      (``c-other``, standing for AKS or any later cluster); create; update or
+      (``c-other``, standing for EKS or any later cluster); create; update or
       patch ``local``; and delete the lab cluster's, which would unregister it.
       A role widened by hand, to more verbs or more records, shows up here.
     - Secrets answer no, get and list, cluster-wide and in ``cattle-system``,
@@ -332,6 +407,23 @@ class StepResult:
     detail: str
 
 
+@dataclass(frozen=True)
+class GatewayAnswer:
+    """What the gateway answered a call: its status and, for a refusal, C9's reason."""
+
+    status: int
+    reason: str | None = None
+
+
+@dataclass(frozen=True)
+class Admission:
+    """The read server's Container Apps authentication, as Azure Resource Manager holds it."""
+
+    enabled: bool
+    unauthenticated_action: str
+    principals: tuple[str, ...]
+
+
 class Sources(Protocol):
     """Where the evidence comes from; every method only reads."""
 
@@ -345,22 +437,30 @@ class Sources(Protocol):
         """The names of the spans that carry the incident's ID."""
         ...
 
-    def metric_values(
-        self, metric: str, dimensions: Mapping[str, str], statistic: str, start: datetime
-    ) -> list[float]: ...
-
     def answer_access_reviews(self, reviews: Sequence[Review]) -> list[bool]:
         """Whether Kubernetes allows each review, asked in its cluster with the agent's token."""
         ...
 
-    def gateway_tools(self) -> tuple[str, ...]: ...
-
-    def call_unlisted_tool(self) -> ToolReply:
-        """Call the unlisted tool through the Gateway; raises GatewayError if refused."""
+    def catalogue(self) -> tuple[str, ...]:
+        """The tools the gateway's policy lets through: its named value tool-catalogue."""
         ...
 
-    def gateway_log_entries(self, words: str, since: datetime) -> int:
-        """How many Gateway log entries since ``since`` hold ``words``."""
+    def call_unlisted_tool(self, probe_id: str) -> GatewayAnswer:
+        """Call the unlisted tool through the gateway, with no token, under ``probe_id``."""
+        ...
+
+    def gateway_denials(self, probe_id: str, since: datetime) -> int:
+        """How many of the gateway's decision records since ``since`` refuse ``probe_id``'s call."""
+        ...
+
+    def direct_call_status(self) -> int:
+        """The status the read server answers a call that carries no token."""
+        ...
+
+    def read_server_admission(self) -> Admission: ...
+
+    def agent_vault_roles(self) -> int:
+        """How many role assignments the agent's identity holds at, above or below the vault."""
         ...
 
 
@@ -416,10 +516,8 @@ def check_record(incident: Incident) -> StepResult:
     )
 
 
-def check_session_start(
-    incident: Incident, settings: Settings, sources: Sources, clock: Clock
-) -> StepResult:
-    """Step 4, AC3.1.1: alert to session start within 120 seconds, record and metric."""
+def check_session_start(incident: Incident) -> StepResult:
+    """Step 4, AC3.1.1: alert to session start within 120 seconds (REQ-120.2)."""
     name = "Step 4 (AC3.1.1)"
     stamps = incident.timestamps
     if stamps.session_started is None:
@@ -427,30 +525,17 @@ def check_session_start(
     if stamps.alert_fired_suspect:
         return StepResult(name, False, "the alert's start time is suspect (BR1.7), so no latency")
     took = stamps.session_started - stamps.alert_fired
-    values = _poll(
-        lambda: sources.metric_values(
-            "AlertToSessionSeconds", {"component": "session"}, "Maximum", stamps.alert_fired
-        ),
-        bool,
-        clock,
-        settings.evidence_seconds,
-        settings.poll_seconds,
-    )
-    detail = f"the session started {_seconds(took)} after the alert fired (limit 120 s)"
-    if not values:
-        return StepResult(name, False, f"{detail}, but AlertToSessionSeconds has no data point")
-    slowest = max(values)
     return StepResult(
         name,
-        took <= SESSION_LIMIT and slowest <= SESSION_LIMIT.total_seconds(),
-        f"{detail}; AlertToSessionSeconds peaked at {slowest:.1f} s",
+        took <= SESSION_LIMIT,
+        f"the session started {_seconds(took)} after the alert fired (limit 120 s)",
     )
 
 
 def check_read(
     incident: Incident, settings: Settings, sources: Sources, clock: Clock
 ) -> StepResult:
-    """Step 5, AC3.1.2: one allowed k8s_read call, at least one pod, and its trace."""
+    """Step 5, AC3.1.2: one allowed k8s_read call, at least one pod, and its trace (REQ-104)."""
     name = "Step 5 (AC3.1.2)"
     problems: list[str] = []
     calls = incident.last_session.tool_calls if incident.last_session else ()
@@ -470,29 +555,41 @@ def check_read(
         problems.append("the read listed no pod")
     else:
         listed = f"listed {check.item_count} pods in {check.namespace}"
+
+    def complete(names: list[str]) -> bool:
+        return TOOL_SPAN in names and SESSION_SPAN in names
+
     spans = _poll(
         lambda: sources.span_names(incident.incident_id, incident.timestamps.alert_fired),
-        lambda names: TOOL_SPAN in names,
+        complete,
         clock,
         settings.evidence_seconds,
         settings.poll_seconds,
     )
+    chats = sum(span.startswith(CHAT_SPAN_PREFIX) for span in spans)
     if not spans:
         problems.append("no span carries the incident ID")
-    elif spans.count(TOOL_SPAN) != 1:
-        problems.append(f"the trace has {spans.count(TOOL_SPAN)} {TOOL_SPAN} spans, not one")
+    else:
+        if spans.count(TOOL_SPAN) != 1:
+            problems.append(f"the trace has {spans.count(TOOL_SPAN)} {TOOL_SPAN} spans, not one")
+        if spans.count(SESSION_SPAN) != 1:
+            problems.append(
+                f"the trace has {spans.count(SESSION_SPAN)} {SESSION_SPAN} spans, not one"
+            )
+        if not chats:
+            problems.append("the trace has no model call")
     if problems:
         return StepResult(name, False, "; ".join(problems))
     return StepResult(
         name,
         True,
         f"one allowed {TOOL_NAME} call {listed}; the trace has {len(spans)} spans with the "
-        f"incident ID, one of them {TOOL_SPAN}",
+        f"incident ID: one {TOOL_SPAN}, {chats} model calls and the session",
     )
 
 
-def check_end(incident: Incident, settings: Settings, sources: Sources, clock: Clock) -> StepResult:
-    """Step 6: escalated with skeleton_read_done, and a read_ok end counted (OD-3)."""
+def check_end(incident: Incident) -> StepResult:
+    """Step 6: escalated with skeleton_read_done, after a session that ended read_ok (OD-3)."""
     name = "Step 6"
     problems: list[str] = []
     if incident.status is not IncidentStatus.ESCALATED:
@@ -502,39 +599,19 @@ def check_end(incident: Incident, settings: Settings, sources: Sources, clock: C
     ended = incident.last_session.ended_reason if incident.last_session else None
     if ended is not SessionEndReason.READ_OK:
         problems.append(f"its session ended {ended}")
-    ends = _poll(
-        lambda: sources.metric_values(
-            "SessionsEnded",
-            {"component": "session", "reason": SessionEndReason.READ_OK},
-            "Sum",
-            incident.timestamps.alert_fired,
-        ),
-        lambda values: sum(values) >= 1,
-        clock,
-        settings.evidence_seconds,
-        settings.poll_seconds,
-    )
-    if sum(ends) < 1:
-        problems.append("SessionsEnded has counted no read_ok end")
     if problems:
         return StepResult(name, False, "; ".join(problems))
-    return StepResult(
-        name, True, "escalated with skeleton_read_done; SessionsEnded counted the read_ok end"
-    )
+    return StepResult(name, True, "escalated with skeleton_read_done after a read_ok session")
 
 
-def refusal(call: Callable[[], ToolReply]) -> tuple[bool, str]:
-    """BR7.2: whether the Gateway refused the unlisted tool as not_in_catalogue."""
-    try:
-        reply = call()
-    except GatewayError as error:
-        if error.deny_reason is DenyReason.NOT_IN_CATALOGUE:
-            return True, f"refused {UNLISTED_TOOL} as not_in_catalogue"
-        reason = f", {error.deny_reason}" if error.deny_reason else ""
-        return False, f"answered {UNLISTED_TOOL} with {error.kind}{reason}, not not_in_catalogue"
-    if reply.is_error and names_unknown_tool(reply.text):
+def refusal(answer: GatewayAnswer) -> tuple[bool, str]:
+    """BR7.2, BR9.3: whether the gateway refused the unlisted tool as not_in_catalogue."""
+    if answer.status == httpx.codes.FORBIDDEN and answer.reason == DenyReason.NOT_IN_CATALOGUE:
         return True, f"refused {UNLISTED_TOOL} as not_in_catalogue"
-    return False, f"passed the call to {UNLISTED_TOOL} on to a server"
+    reason = f" ({answer.reason})" if answer.reason else ""
+    return False, (
+        f"answered {UNLISTED_TOOL} with HTTP {answer.status}{reason}, not not_in_catalogue"
+    )
 
 
 def _unexpected_answers(reviews: Sequence[Review], answers: Sequence[bool]) -> list[str]:
@@ -557,7 +634,7 @@ def _unexpected_answers(reviews: Sequence[Review], answers: Sequence[bool]) -> l
 
 
 def check_denials(settings: Settings, sources: Sources, clock: Clock) -> StepResult:
-    """Step 7, AC3.1.3, BR7.1 to BR7.4: no write, no Secret, nothing outside the catalogue.
+    """Step 7, AC3.1.3, BR7.1 to BR7.4, BR9.3: no write, no Secret, nothing outside the catalogue.
 
     In Rancher's own cluster, the agent may get its two cluster records and nothing
     more (ADR-0008, REQ-050.1).
@@ -580,31 +657,69 @@ def check_denials(settings: Settings, sources: Sources, clock: Clock) -> StepRes
                 f"(lab cluster: {_tally(lab)}; Rancher's own cluster: {_tally(local)})"
             )
     try:
-        tools = sources.gateway_tools()
-    except (GatewayError, VerifyError) as error:
-        problems.append(f"the Gateway's catalogue could not be listed: {error}")
+        tools = sources.catalogue()
+    except VerifyError as error:
+        problems.append(f"the gateway's catalogue could not be read: {error}")
     else:
-        if tools != (GATEWAY_TOOL,):
+        if tools != CATALOGUE:
             listed = ", ".join(tools) or "no tool"
-            problems.append(f"the Gateway lists {listed}, not {GATEWAY_TOOL} alone")
+            problems.append(f"the gateway's catalogue holds {listed}, not {TOOL_NAME} alone")
         else:
-            done.append(f"the Gateway lists only {GATEWAY_TOOL}")
-    # A minute's margin for the difference between this machine's clock and AWS's.
+            done.append(f"the gateway's catalogue holds {TOOL_NAME} alone")
+    # A minute's margin for the difference between this machine's clock and Azure's.
     probe_started = clock.now() - timedelta(minutes=1)
-    refused, what = refusal(sources.call_unlisted_tool)
-    (done if refused else problems).append(f"the Gateway {what}")
+    probe_id = f"{PROBE_PREFIX}{uuid.uuid4().hex}"
+    refused, what = refusal(sources.call_unlisted_tool(probe_id))
+    (done if refused else problems).append(f"the gateway {what}")
     if refused:
         logged = _poll(
-            lambda: sources.gateway_log_entries(UNLISTED_TOOL_WORDS, probe_started),
+            lambda: sources.gateway_denials(probe_id, probe_started),
             lambda count: count > 0,
             clock,
             settings.evidence_seconds,
             settings.poll_seconds,
         )
         if logged:
-            done.append("its log holds the refusal")
+            done.append("its decision record holds the refusal")
         else:
-            problems.append("the Gateway's log holds no entry for the refusal")
+            problems.append("the gateway's decision records hold no entry for the refusal")
+    if problems:
+        return StepResult(name, False, "; ".join(problems))
+    return StepResult(name, True, "; ".join(done))
+
+
+def check_direct_call(settings: Settings, sources: Sources) -> StepResult:
+    """S16, BR9.2: a call that goes around the gateway fails (REQ-103, REQ-109)."""
+    name = "Step 7 (S16, BR9.2)"
+    problems: list[str] = []
+    done: list[str] = []
+    status = sources.direct_call_status()
+    if status == httpx.codes.UNAUTHORIZED:
+        done.append("the read server refused a call without a token with HTTP 401")
+    else:
+        problems.append(f"the read server answered a call without a token with HTTP {status}")
+    admission = sources.read_server_admission()
+    gateway = settings.azure.gateway_principal_id
+    agent = settings.azure.agent_principal_id
+    if not admission.enabled or admission.unauthenticated_action != "Return401":
+        problems.append("the read server's authentication is off or lets anonymous calls through")
+    elif agent and agent in admission.principals:
+        problems.append("the read server's authentication admits the agent's identity")
+    elif admission.principals != (gateway,):
+        problems.append(
+            f"the read server's authentication admits {len(admission.principals)} identities, "
+            "not the gateway's alone"
+        )
+    else:
+        done.append("its authentication admits the gateway's identity alone")
+    roles = sources.agent_vault_roles()
+    if roles:
+        problems.append(
+            f"the agent's identity holds {roles} role assignments at, above or below the "
+            "Key Vault that keeps the Rancher token"
+        )
+    else:
+        done.append("the agent's identity holds no role on the Key Vault or its secrets")
     if problems:
         return StepResult(name, False, "; ".join(problems))
     return StepResult(name, True, "; ".join(done))
@@ -615,7 +730,7 @@ def _guard(name: str, results: list[StepResult]) -> Iterator[None]:
     """A step whose evidence could not be read fails, with the reason, and the rest still run."""
     try:
         yield
-    except (VerifyError, GatewayError) as error:
+    except VerifyError as error:
         results.append(StepResult(name, False, str(error)))
 
 
@@ -636,236 +751,360 @@ def verify(
                 results.append(StepResult(step, False, detail))
     if incident is not None:
         results.append(check_record(incident))
-        for step, check in (
-            ("Step 4 (AC3.1.1)", check_session_start),
-            ("Step 5 (AC3.1.2)", check_read),
-            ("Step 6", check_end),
-        ):
-            with _guard(step, results):
-                results.append(check(incident, settings, sources, clock))
+        results.append(check_session_start(incident))
+        with _guard("Step 5 (AC3.1.2)", results):
+            results.append(check_read(incident, settings, sources, clock))
+        results.append(check_end(incident))
     with _guard("Step 7 (AC3.1.3)", results):
         results.append(check_denials(settings, sources, clock))
+    with _guard("Step 7 (S16, BR9.2)", results):
+        results.append(check_direct_call(settings, sources))
     return results
 
 
-def _millis(instant: datetime) -> int:
-    return int(instant.timestamp() * 1000)
+# --- Azure ----------------------------------------------------------------------------
 
 
-def _code(error: ClientError | BotoCoreError) -> str:
-    if isinstance(error, ClientError):
-        return str(error.response.get("Error", {}).get("Code", "ClientError"))
-    return type(error).__name__
+class Container(Protocol):
+    """The part of ``azure.cosmos.ContainerProxy`` the verification reads with."""
+
+    def read_item(self, item: str, partition_key: str) -> Mapping[str, Any]: ...
+
+    def query_items(
+        self,
+        query: str,
+        *,
+        parameters: list[dict[str, object]],
+        enable_cross_partition_query: bool | None = None,
+        partition_key: str | None = None,
+    ) -> Any: ...
 
 
-class AwsSources:
-    """The evidence, read with your admin profile: AWS, Rancher and the Gateway."""
+class SecretReader(Protocol):
+    """The part of ``azure.keyvault.secrets.SecretClient`` the verification reads with."""
+
+    def get_secret(self, name: str) -> Any: ...
+
+
+TokenFor = Callable[[str], str]
+"""Returns your bearer token for a scope, such as ``https://management.azure.com/.default``."""
+
+_INCIDENTS_SINCE: Final = (
+    "SELECT * FROM c WHERE c.item_type = @item_type AND c.service = @service "
+    "AND c.created_at >= @since"
+)
+_INCIDENT_BY_ID: Final = "SELECT * FROM c WHERE c.id = @id AND c.item_type = @item_type"
+
+
+def _status_text(error: Exception) -> str:
+    """A name for a failed read that is safe to print: the HTTP status, or the class."""
+    status = getattr(error, "status_code", None)
+    return f"HTTP {status}" if isinstance(status, int) else type(error).__name__
+
+
+def _query_id(value: str) -> str:
+    """An ID fit to write into a Kusto query, or VerifyError."""
+    if not QUERY_ID.fullmatch(value):
+        raise VerifyError("an ID to look up has characters an incident ID never has")
+    return value
+
+
+def _kusto_instant(value: datetime) -> str:
+    return f"datetime({format_instant(value)})"
+
+
+class AzureSources:
+    """The evidence, read with your Azure CLI sign-in: Azure, Rancher and the gateway."""
 
     def __init__(
         self,
-        session: boto3.Session,
         settings: Settings,
         console: Console,
-        clock: Clock,
         *,
-        rancher_transport: httpx.BaseTransport | None = None,
-        gateway_transport: httpx.AsyncBaseTransport | None = None,
+        container: Container,
+        secrets: SecretReader,
+        token_for: TokenFor,
+        transport: httpx.BaseTransport | None = None,
     ) -> None:
-        self._session = session
         self._settings = settings
+        self._azure = settings.azure
         self._console = console
-        self._clock = clock
-        self._dynamodb: DynamoDBClient = session.client("dynamodb", config=CLIENT_CONFIG)
-        self._ssm: SSMClient = session.client("ssm", config=CLIENT_CONFIG)
-        self._secrets: SecretsManagerClient = session.client("secretsmanager", config=CLIENT_CONFIG)
-        self._logs: CloudWatchLogsClient = session.client("logs", config=CLIENT_CONFIG)
-        self._cloudwatch: CloudWatchClient = session.client("cloudwatch", config=CLIENT_CONFIG)
-        self._control: BedrockAgentCoreControlClient = session.client(
-            "bedrock-agentcore-control", config=CLIENT_CONFIG
+        self._container = container
+        self._secrets = secrets
+        self._token_for = token_for
+        self._transport = transport
+        for value in self._azure.private_values():
+            console.secret(value)
+
+    def _client(self, **options: Any) -> httpx.Client:
+        return httpx.Client(
+            transport=self._transport, timeout=TIMEOUT, follow_redirects=False, **options
         )
-        self._rancher_transport = rancher_transport
-        self._gateway_transport = gateway_transport
-        self._gateway_url: str | None = None
 
     # The incident -----------------------------------------------------------
 
     def find_incident(self, service: str, since: datetime) -> Incident | None:
-        found: list[Incident] = []
         try:
-            pages = self._dynamodb.get_paginator("scan").paginate(
-                TableName=self._settings.table_name,
-                ConsistentRead=True,
-                FilterExpression="#type = :incident AND #service = :service AND #created >= :since",
-                ExpressionAttributeNames={
-                    "#type": items.ITEM_TYPE,
-                    "#service": "service",
-                    "#created": "created_at",
-                },
-                ExpressionAttributeValues={
-                    ":incident": {"S": items.INCIDENT_ITEM},
-                    ":service": {"S": service},
-                    ":since": {"S": format_instant(since)},
-                },
-            )
-            for page in pages:
-                found.extend(self._incident(item) for item in page.get("Items", []))
-        except (ClientError, BotoCoreError) as error:
-            raise VerifyError(f"the incident table could not be read: {_code(error)}") from error
+            found = [
+                self._incident(document)
+                for document in self._container.query_items(
+                    _INCIDENTS_SINCE,
+                    parameters=[
+                        {"name": "@item_type", "value": "incident"},
+                        {"name": "@service", "value": service},
+                        {"name": "@since", "value": format_instant(since)},
+                    ],
+                    partition_key=service,
+                )
+            ]
+        except VerifyError:
+            raise
+        except Exception as error:  # any failed read of the container
+            message = f"the incident container could not be read: {_status_text(error)}"
+            raise VerifyError(message) from error
         return max(found, key=lambda incident: incident.created_at) if found else None
 
     def get_incident(self, incident_id: str) -> Incident | None:
         try:
-            answer = self._dynamodb.get_item(
-                TableName=self._settings.table_name,
-                Key=items.incident_key(incident_id),
-                ConsistentRead=True,
+            found = list(
+                self._container.query_items(
+                    _INCIDENT_BY_ID,
+                    parameters=[
+                        {"name": "@id", "value": incident_id},
+                        {"name": "@item_type", "value": "incident"},
+                    ],
+                    enable_cross_partition_query=True,
+                )
             )
-        except (ClientError, BotoCoreError) as error:
-            raise VerifyError(f"the incident table could not be read: {_code(error)}") from error
-        item = answer.get("Item")
-        return self._incident(item) if item else None
+        except Exception as error:  # any failed read of the container
+            message = f"the incident container could not be read: {_status_text(error)}"
+            raise VerifyError(message) from error
+        return self._incident(found[0]) if found else None
 
     @staticmethod
-    def _incident(item: Mapping[str, object]) -> Incident:
+    def _incident(document: Mapping[str, Any]) -> Incident:
+        fields = {key: value for key, value in document.items() if not key.startswith("_")}
+        for extra in ("id", "item_type"):
+            fields.pop(extra, None)
         try:
-            return Incident.model_validate(items.from_item(item))
+            return Incident.model_validate(fields)
         except ValidationError as error:
             raise VerifyError("an incident record does not match contract C3") from error
 
-    # Traces, metrics and logs -----------------------------------------------
+    # Application Insights, through Log Analytics ----------------------------
 
-    def _log_messages(self, group: str, words: str, since: datetime) -> list[str]:
+    def _query(self, query: str) -> list[list[Any]]:
+        path = f"/v1/workspaces/{self._azure.log_analytics_workspace}/query"
+        token = self._token_for(LOG_ANALYTICS_SCOPE)
         try:
-            pages = self._logs.get_paginator("filter_log_events").paginate(
-                logGroupName=group,
-                startTime=_millis(since),
-                endTime=_millis(self._clock.now()) + 60_000,
-                filterPattern=f'"{words}"',
-            )
-            return [event.get("message", "") for page in pages for event in page.get("events", [])]
-        except self._logs.exceptions.ResourceNotFoundException:
-            return []
-        except (ClientError, BotoCoreError) as error:
-            raise VerifyError(f"the log group {group} could not be read: {_code(error)}") from error
-
-    def _runtime_log_groups(self) -> list[str]:
-        """The runtime's own log groups: AgentCore delivers a new runtime's spans there."""
-        prefix = f"{RUNTIME_LOG_GROUPS}{self._settings.runtime_name}-"
+            with self._client(base_url=LOG_ANALYTICS) as client:
+                response = client.post(
+                    path, json={"query": query}, headers={"Authorization": f"Bearer {token}"}
+                )
+        except httpx.HTTPError as error:
+            raise VerifyError(f"Log Analytics did not answer: {type(error).__name__}") from error
+        if response.status_code != httpx.codes.OK:
+            raise VerifyError(f"Log Analytics refused the query with HTTP {response.status_code}")
         try:
-            pages = self._logs.get_paginator("describe_log_groups").paginate(
-                logGroupNamePrefix=prefix
-            )
-            return [
-                group["logGroupName"]
-                for page in pages
-                for group in page.get("logGroups", [])
-                if "logGroupName" in group
-            ]
-        except (ClientError, BotoCoreError) as error:
-            message = f"the runtime's log groups could not be listed: {_code(error)}"
-            raise VerifyError(message) from error
+            tables = response.json()["tables"]
+            rows = tables[0]["rows"] if tables else []
+        except (ValueError, KeyError, TypeError, IndexError) as error:
+            raise VerifyError("Log Analytics answered something unreadable") from error
+        if not isinstance(rows, list):
+            raise VerifyError("Log Analytics answered something unreadable")
+        return [row for row in rows if isinstance(row, list)]
 
     def span_names(self, incident_id: str, since: datetime) -> list[str]:
-        """Spans, in the runtime's own log groups or in aws/spans, where older runtimes send them.
+        """The session's spans: in-process spans are dependencies, the host's are requests."""
+        query = (
+            "union AppDependencies, AppRequests"
+            f" | where TimeGenerated >= {_kusto_instant(since - timedelta(minutes=1))}"
+            f' | where tostring(Properties["incident_id"]) == "{_query_id(incident_id)}"'
+            " | project Name"
+        )
+        return [str(row[0]) for row in self._query(query) if row and isinstance(row[0], str)]
 
-        A span is a JSON record with a name, a trace ID and a span ID; the session's
-        own log lines, which carry the incident ID too, are not spans.
-        """
-        names: list[str] = []
-        for group in [*self._runtime_log_groups(), self._settings.spans_log_group]:
-            for message in self._log_messages(group, incident_id, since):
-                try:
-                    span = json.loads(message)
-                except json.JSONDecodeError:
-                    continue
-                if (
-                    isinstance(span, dict)
-                    and isinstance(span.get("name"), str)
-                    and span.get("traceId")
-                    and span.get("spanId")
-                ):
-                    names.append(span["name"])
-        return names
+    def gateway_denials(self, probe_id: str, since: datetime) -> int:
+        query = (
+            "AppTraces"
+            f" | where TimeGenerated >= {_kusto_instant(since)}"
+            f' | where tostring(Properties["incident_id"]) == "{_query_id(probe_id)}"'
+            ' | where tostring(Properties["decision"]) == "denied"'
+            f' | where tostring(Properties["reason"]) == "{DenyReason.NOT_IN_CATALOGUE.value}"'
+            " | count"
+        )
+        rows = self._query(query)
+        count = rows[0][0] if rows and rows[0] else 0
+        return count if isinstance(count, int) else 0
 
-    def gateway_log_entries(self, words: str, since: datetime) -> int:
-        return len(self._log_messages(self._settings.gateway_log_group, words, since))
+    # Azure Resource Manager -------------------------------------------------
 
-    def metric_values(
-        self, metric: str, dimensions: Mapping[str, str], statistic: str, start: datetime
-    ) -> list[float]:
-        query: MetricDataQueryTypeDef = {
-            "Id": "evidence",
-            "MetricStat": {
-                "Metric": {
-                    "Namespace": METRICS_NAMESPACE,
-                    "MetricName": metric,
-                    "Dimensions": [
-                        {"Name": name, "Value": value} for name, value in dimensions.items()
-                    ],
-                },
-                "Period": METRIC_PERIOD_SECONDS,
-                "Stat": statistic,
-            },
-        }
+    def _arm(self, path: str, what: str, api_version: str, **params: str) -> Any:
+        """GET a record from Azure Resource Manager; ``what`` names it in messages."""
+        token = self._token_for(ARM_SCOPE)
         try:
-            pages = self._cloudwatch.get_paginator("get_metric_data").paginate(
-                MetricDataQueries=[query],
-                StartTime=start - timedelta(minutes=1),
-                EndTime=self._clock.now() + timedelta(minutes=1),
+            with self._client(base_url=ARM) as client:
+                response = client.get(
+                    path,
+                    params={"api-version": api_version, **params},
+                    headers={"Authorization": f"Bearer {token}"},
+                )
+        except httpx.HTTPError as error:
+            message = f"Azure Resource Manager did not answer: {type(error).__name__}"
+            raise VerifyError(message) from error
+        if response.status_code != httpx.codes.OK:
+            raise VerifyError(
+                f"Azure Resource Manager refused a read of the {what} with HTTP "
+                f"{response.status_code}"
             )
-            return [
-                float(value)
-                for page in pages
-                for result in page.get("MetricDataResults", [])
-                for value in result.get("Values", [])
-            ]
-        except (ClientError, BotoCoreError) as error:
-            raise VerifyError(f"the metric {metric} could not be read: {_code(error)}") from error
+        try:
+            return response.json()
+        except ValueError as error:
+            raise VerifyError(f"Azure Resource Manager answered the {what} unreadably") from error
+
+    def catalogue(self) -> tuple[str, ...]:
+        document = self._arm(self._azure.tool_catalogue_id, "named value", NAMED_VALUE_API)
+        value = document.get("properties", {}).get("value") if isinstance(document, dict) else None
+        if not isinstance(value, str):
+            raise VerifyError("the named value tool-catalogue holds no value")
+        return tuple(name.strip() for name in value.split(",") if name.strip())
+
+    def read_server_admission(self) -> Admission:
+        document = self._arm(
+            f"{self._azure.read_server_resource_id}/authConfigs/current",
+            "read server's authentication",
+            AUTH_CONFIG_API,
+        )
+        try:
+            properties = document["properties"]
+            enabled = properties.get("platform", {}).get("enabled") is True
+            action = str(properties.get("globalValidation", {}).get("unauthenticatedClientAction"))
+            aad = properties.get("identityProviders", {}).get("azureActiveDirectory", {})
+            policy = aad.get("validation", {}).get("defaultAuthorizationPolicy", {})
+            principals = policy.get("allowedPrincipals", {}).get("identities") or []
+        except (KeyError, TypeError, AttributeError) as error:
+            raise VerifyError("the read server's authentication settings are unreadable") from error
+        if aad.get("enabled") is False:
+            enabled = False
+        return Admission(enabled, action, tuple(str(principal) for principal in principals))
+
+    def agent_vault_roles(self) -> int:
+        agent = self._azure.agent_principal_id
+        if not agent:
+            raise VerifyError(
+                "the agent's identity is not known yet; put its object ID in App Configuration "
+                "and apply the permanent layer again"
+            )
+        document = self._arm(
+            f"{self._azure.key_vault_id}/providers/Microsoft.Authorization/roleAssignments",
+            "Key Vault's role assignments",
+            ROLE_ASSIGNMENT_API,
+            **{"$filter": f"principalId eq '{agent}'"},
+        )
+        found = document.get("value") if isinstance(document, dict) else None
+        if not isinstance(found, list):
+            raise VerifyError("the Key Vault's role assignments are unreadable")
+        return len(found)
+
+    # The read server and the gateway ----------------------------------------
+
+    @staticmethod
+    def _probe_body(tool: str | None) -> dict[str, object]:
+        if tool is None:
+            return {"jsonrpc": "2.0", "id": "verify", "method": "tools/list"}
+        return {
+            "jsonrpc": "2.0",
+            "id": "verify",
+            "method": "tools/call",
+            "params": {"name": tool, "arguments": {}},
+        }
+
+    def direct_call_status(self) -> int:
+        """A tools/list, the most harmless request, with no token at all."""
+        try:
+            with httpx.Client(
+                transport=self._transport, timeout=READ_SERVER_TIMEOUT, follow_redirects=False
+            ) as client:
+                response = client.post(
+                    self._azure.read_server_url,
+                    json=self._probe_body(None),
+                    headers={"MCP-Protocol-Version": MCP_PROTOCOL_VERSION},
+                )
+        except httpx.HTTPError as error:
+            raise VerifyError(f"the read server did not answer: {type(error).__name__}") from error
+        return response.status_code
+
+    def call_unlisted_tool(self, probe_id: str) -> GatewayAnswer:
+        try:
+            with self._client() as client:
+                response = client.post(
+                    self._azure.gateway_url,
+                    json=self._probe_body(UNLISTED_TOOL),
+                    headers={
+                        INCIDENT_HEADER: probe_id,
+                        "MCP-Protocol-Version": MCP_PROTOCOL_VERSION,
+                    },
+                )
+        except httpx.HTTPError as error:
+            raise VerifyError(f"the gateway did not answer: {type(error).__name__}") from error
+        reason: str | None = None
+        try:
+            body = response.json()
+            if isinstance(body, dict) and isinstance(body.get("reason"), str):
+                reason = body["reason"]
+        except ValueError:
+            reason = None
+        return GatewayAnswer(response.status_code, reason)
 
     # Rancher ----------------------------------------------------------------
 
-    def _parameter(self, name: str) -> str:
-        try:
-            value = self._ssm.get_parameter(Name=name)["Parameter"].get("Value", "")
-        except self._ssm.exceptions.ParameterNotFound as error:
-            raise VerifyError(f"the SSM parameter {name} does not exist") from error
-        except (ClientError, BotoCoreError) as error:
-            message = f"the SSM parameter {name} could not be read: {_code(error)}"
-            raise VerifyError(message) from error
-        return value.strip()
-
     def _agent_token(self) -> str:
-        secret = self._settings.agent_token_secret
+        name = self._azure.rancher_token_secret_name
         try:
-            stored = self._secrets.get_secret_value(SecretId=secret).get("SecretString", "")
-        except (ClientError, BotoCoreError) as error:
-            raise VerifyError(f"the secret {secret} could not be read: {_code(error)}") from error
-        missing = f"the secret {secret} holds no token; run tools/lab/configure_rancher.py"
-        try:
-            token = json.loads(stored)["token"]
-        except (json.JSONDecodeError, KeyError, TypeError) as error:
-            raise VerifyError(missing) from error
+            token = self._secrets.get_secret(name).value
+        except Exception as error:  # any failed read of the vault
+            message = f"the secret {name} could not be read: {_status_text(error)}"
+            raise VerifyError(message) from error
         if not isinstance(token, str) or not token:
-            raise VerifyError(missing)
+            raise VerifyError(
+                f"the secret {name} holds no token; run tools/lab/configure_rancher_azure.py"
+            )
         return self._console.secret(token)
 
-    def answer_access_reviews(self, reviews: Sequence[Review]) -> list[bool]:
-        cluster_id = self._parameter(self._settings.cluster_id_parameter)
-        if not cluster_id or cluster_id == CLUSTER_ID_UNSET:
+    def _cluster_id(self, rancher: httpx.Client) -> str:
+        if self._settings.rancher_cluster_id:
+            return self._settings.rancher_cluster_id
+        name = self._azure.rancher_cluster_name
+        try:
+            response = rancher.get("/v3/clusters", params={"name": name})
+        except httpx.HTTPError as error:
+            raise VerifyError(f"Rancher did not answer: {type(error).__name__}") from error
+        if response.status_code != httpx.codes.OK:
             raise VerifyError(
-                f"{self._settings.cluster_id_parameter} holds no cluster ID; "
-                "run tools/lab/configure_rancher.py"
+                f"Rancher refused the lookup of the cluster {name} with HTTP {response.status_code}"
             )
-        domain = self._console.secret(self._parameter(self._settings.domain_parameter))
+        try:
+            found = [
+                item["id"]
+                for item in response.json().get("data", [])
+                if isinstance(item, dict) and item.get("name") == name
+            ]
+        except (ValueError, KeyError, AttributeError, TypeError) as error:
+            raise VerifyError("Rancher's cluster list came back unreadable") from error
+        if len(found) != 1 or not isinstance(found[0], str):
+            raise VerifyError(
+                f"Rancher shows the agent {len(found)} clusters named {name}, not one; "
+                "run tools/lab/configure_rancher_azure.py, or give --rancher-cluster-id"
+            )
+        return found[0]
+
+    def answer_access_reviews(self, reviews: Sequence[Review]) -> list[bool]:
         token = self._agent_token()
         answers: list[bool] = []
-        with httpx.Client(
-            base_url=f"https://rancher.{domain}",
-            headers={"Authorization": f"Bearer {token}"},
-            transport=self._rancher_transport,
-            timeout=httpx.Timeout(15.0),
-            follow_redirects=False,
+        with self._client(
+            base_url=self._azure.rancher_url, headers={"Authorization": f"Bearer {token}"}
         ) as rancher:
+            cluster_id = self._cluster_id(rancher)
             for review in reviews:
                 try:
                     response = rancher.post(
@@ -887,7 +1126,7 @@ class AwsSources:
             # Rancher's gate to its own cluster (ADR-0008): get on the local record.
             message += (
                 "; Rancher lets a user into its own cluster only with get on the local "
-                "cluster record, so run tools/lab/configure_rancher.py"
+                "cluster record, so run tools/lab/configure_rancher_azure.py"
             )
         return message
 
@@ -902,31 +1141,27 @@ class AwsSources:
             raise VerifyError(f"the access review {review.label()} came back without an answer")
         return allowed
 
-    # The Gateway ------------------------------------------------------------
 
-    def _gateway(self) -> GatewayClient:
-        if self._gateway_url is None:
-            self._gateway_url = self._find_gateway_url()
-        auth = SigV4Auth(session_credentials(self._session), self._settings.region)
-        return GatewayClient(self._gateway_url, auth, transport=self._gateway_transport)
+def connect(settings: Settings, console: Console) -> AzureSources:  # pragma: no cover
+    """The real sources, signed in with your Azure CLI session (``az login``)."""
+    from azure.cosmos import CosmosClient
+    from azure.identity import AzureCliCredential
+    from azure.keyvault.secrets import SecretClient
 
-    def _find_gateway_url(self) -> str:
-        name = self._settings.gateway_name
-        try:
-            for page in self._control.get_paginator("list_gateways").paginate():
-                for gateway in page.get("items", []):
-                    if gateway.get("name") == name:
-                        found = self._control.get_gateway(gatewayIdentifier=gateway["gatewayId"])
-                        return found["gatewayUrl"]
-        except (ClientError, BotoCoreError) as error:
-            raise VerifyError(f"the Gateway {name} could not be read: {_code(error)}") from error
-        raise VerifyError(f"no Gateway is named {name}; apply infra/aws/permanent")
-
-    def gateway_tools(self) -> tuple[str, ...]:
-        return asyncio.run(self._gateway().list_tools())
-
-    def call_unlisted_tool(self) -> ToolReply:
-        return asyncio.run(self._gateway().call_tool(UNLISTED_TOOL, {}))
+    credential: TokenCredential = AzureCliCredential()
+    azure = settings.azure
+    container = (
+        CosmosClient(azure.cosmos_endpoint, credential=credential)
+        .get_database_client(azure.cosmos_database)
+        .get_container_client(azure.cosmos_container)
+    )
+    return AzureSources(
+        settings,
+        console,
+        container=cast("Container", container),
+        secrets=SecretClient(azure.key_vault_url, credential),
+        token_for=lambda scope: str(credential.get_token(scope).token),
+    )
 
 
 def _instant(text: str) -> datetime:
@@ -939,19 +1174,41 @@ def _instant(text: str) -> datetime:
     return to_utc_millis(value)
 
 
-def parse_args(argv: Sequence[str] | None, now: datetime) -> Settings:
+def _read_settings(paths: Sequence[str], stdin: TextIO) -> Azure:
+    outputs: list[Mapping[str, Any]] = []
+    for path in paths:
+        try:
+            text = stdin.read() if path == "-" else Path(path).read_text(encoding="utf-8")
+            document = json.loads(text)
+        except (OSError, json.JSONDecodeError) as error:
+            raise VerifyError(f"the settings {path} could not be read as JSON") from error
+        if not isinstance(document, dict):
+            raise VerifyError(f"the settings {path} are not a JSON object")
+        outputs.append(document)
+    return Azure.from_outputs(outputs)
+
+
+def parse_args(argv: Sequence[str] | None, now: datetime, stdin: TextIO) -> Settings:
     parser = argparse.ArgumentParser(
-        description="Verify the walking skeleton end to end (steps 3 to 7), read-only."
+        description="Verify the walking skeleton on Azure end to end (steps 3 to 7), read-only."
+    )
+    parser.add_argument(
+        "--settings",
+        action="append",
+        required=True,
+        help="a layer's verify_configuration output as JSON, or - for stdin; give both layers",
     )
     parser.add_argument("--service", default="payment", help="the service the fault hits")
     parser.add_argument(
         "--since",
         type=_instant,
         default=now - timedelta(minutes=15),
-        help="when you injected the fault, in UTC (default: 15 minutes ago)",
+        help="when you set the demo flag, in UTC (default: 15 minutes ago)",
     )
     parser.add_argument("--incident-id", help="check this incident instead of the newest one")
-    parser.add_argument("--region", default="us-east-1")
+    parser.add_argument(
+        "--rancher-cluster-id", help="the lab cluster's Rancher ID, instead of looking it up"
+    )
     parser.add_argument(
         "--wait-minutes",
         type=float,
@@ -961,11 +1218,18 @@ def parse_args(argv: Sequence[str] | None, now: datetime) -> Settings:
     args = parser.parse_args(argv)
     if args.wait_minutes <= 0:
         parser.error("--wait-minutes must be more than 0")
+    if args.settings.count("-") > 1:
+        parser.error("only one --settings can be read from stdin")
+    try:
+        azure = _read_settings(args.settings, stdin)
+    except VerifyError as error:
+        parser.error(str(error))
     return Settings(
         since=args.since,
+        azure=azure,
         service=args.service,
         incident_id=args.incident_id,
-        region=args.region,
+        rancher_cluster_id=args.rancher_cluster_id,
         wait_seconds=args.wait_minutes * 60,
     )
 
@@ -973,18 +1237,19 @@ def parse_args(argv: Sequence[str] | None, now: datetime) -> Settings:
 def main(
     argv: Sequence[str] | None = None,
     *,
-    session: boto3.Session | None = None,
     clock: Clock | None = None,
     sources: Sources | None = None,
     out: TextIO | None = None,
+    stdin: TextIO | None = None,
 ) -> int:
     """Verify the skeleton, print a line per step, and return the exit status."""
     clock = clock or Clock()
-    settings = parse_args(argv, clock.now())
+    settings = parse_args(argv, clock.now(), stdin or sys.stdin)
     console = Console(out or sys.stdout)
-    if sources is None:
-        aws = session or boto3.Session(region_name=settings.region)
-        sources = AwsSources(aws, settings, console, clock)
+    for value in settings.azure.private_values():
+        console.secret(value)
+    if sources is None:  # pragma: no cover - the real sources need your sign-in
+        sources = connect(settings, console)
     results = verify(settings, sources, clock, console)
     for result in results:
         console.say(f"{result.step} {'PASS' if result.passed else 'FAIL'}: {result.detail}.")

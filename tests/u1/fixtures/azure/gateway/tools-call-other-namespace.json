@@ -1,0 +1,13 @@
+{
+  "jsonrpc": "2.0",
+  "id": "synthetic-request-0003",
+  "result": {
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"schema_version\":1,\"tool\":\"k8s_read\",\"namespace\":\"kube-system\",\"resource\":\"pods\",\"succeeded\":true,\"item_count\":1,\"item_names\":[\"coredns-5d78c9869d-abcde\"],\"error_kind\":null}"
+      }
+    ],
+    "isError": false
+  }
+}

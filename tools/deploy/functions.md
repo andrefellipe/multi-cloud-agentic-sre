@@ -36,7 +36,7 @@ unset SLACK_WEBHOOK_URL
 make package
 ```
 
-It prints five lines that end with `(compare this line with CI's)`: one per app and one for the agent runtime. Send back the four of the apps.
+It prints six lines that end with `(compare this line with CI's)`: one per app and one per image (`session` and `read-server`). Send back the four of the apps.
 
 ## 3. Deploy each app
 

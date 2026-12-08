@@ -1,0 +1,19 @@
+{
+  "kind": "PodList",
+  "apiVersion": "v1",
+  "metadata": {"resourceVersion": "100001"},
+  "items": [
+    {
+      "metadata": {"name": "payment-6f7a8b9c0d-q7rws", "namespace": "otel-demo"},
+      "status": {"phase": "Running"}
+    },
+    {
+      "metadata": {"name": "checkout-7d9f8b6c5d-x2kqp", "namespace": "otel-demo"},
+      "status": {"phase": "Running"}
+    },
+    {
+      "metadata": {"name": "flagd-5b8c7d9e6f-m4ntv", "namespace": "otel-demo"},
+      "status": {"phase": "Running"}
+    }
+  ]
+}

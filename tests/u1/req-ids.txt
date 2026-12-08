@@ -96,3 +96,19 @@ REQ-130.2
 # settings and caps to the code's own (REQ-130.3, REQ-102.1); tools_build/ and
 # tools_lab/test_replay_dead_letters.py cover the packages and the replay tool.
 REQ-130.3
+
+# Azure build, PR 5 (feat/REQ-034-keyless-session-rancher-read): tests/u1/session/
+# (the session on Agent Framework and Claude on Foundry, the hosted agent's
+# Responses entry point and the starter's adapter), tests/u1/read_server/ (the
+# read server, LC19), tests/u1/tools_skeleton/ (verify.py on Azure),
+# tests/u1/tools_deploy/ (the hosted agent's deploy script), tools_build/ (the
+# two images' build contexts) and tests/u1/infra/test_tool_gateway_wiring.py,
+# which reads the gateway's policy and the Terraform of Foundry, the read server
+# and the hosted agent's roles as text and pins them to the code's own. They also
+# cite REQ-034, REQ-050, REQ-102, REQ-104, REQ-106, REQ-110, REQ-110.2, REQ-120
+# and REQ-121 IDs, listed above, and add the keyless model calls, the declared
+# deployments, the Key Vault token path and the gateway.
+REQ-103
+REQ-107
+REQ-108
+REQ-109

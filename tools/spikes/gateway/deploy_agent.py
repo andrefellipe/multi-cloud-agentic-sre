@@ -29,8 +29,8 @@ import time
 from pathlib import Path
 from typing import Any
 
-from azure.ai.projects import AIProjectClient  # type: ignore[import-untyped]
-from azure.ai.projects.models import (  # type: ignore[import-untyped]
+from azure.ai.projects import AIProjectClient
+from azure.ai.projects.models import (
     AgentEndpointProtocol,
     ContainerConfiguration,
     HostedAgentDefinition,
