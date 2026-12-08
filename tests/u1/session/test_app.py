@@ -1,175 +1,276 @@
-"""Tests of the agent runtime's wiring (plan Step 35): settings, model, metrics, entry point.
+"""Tests of the hosted agent's entry point and the starter's adapter (plan Step 32).
 
-AWS is moto. No model is called: the tests read the configuration the session
-would call the model with.
+The hosted agent is the real Responses host (``azure-ai-agentserver-responses``)
+with the session wired by :func:`agents.session.app.build_session`, served
+in-process behind httpx's ASGI transport with the host's in-memory response
+store. Foundry and the gateway are scripted as in ``test_session.py``, and the
+incident store is the in-memory Cosmos DB container. The starter's adapter,
+:class:`agents.starter.hosted_agent.HostedAgentRuntime`, reads the host's own
+answers. Nothing reaches a network or an account.
 """
 
-import threading
-from collections.abc import Callable
+import asyncio
+import json
 from typing import Any
 
-import boto3
+import httpx
+import httpx2
 import pytest
-from bedrock_agentcore.runtime import RequestContext
-from botocore.exceptions import ClientError
+from azure.ai.agentserver.responses import InMemoryResponseProvider, ResponsesAgentServerHost
+from azure.cosmos.exceptions import CosmosHttpResponseError
 
+from agents.contracts.incident import EscalationReason, IncidentStatus
+from agents.contracts.session import SessionStartRequest, runtime_session_id
 from agents.contracts.settings import SettingsError
-from agents.session import app as runtime_app
-from agents.session.metrics import CloudWatchMetrics
-from agents.session.session import SkeletonSession
-from agents.session.settings import CLUSTER_ID_UNSET, SessionSettings
+from agents.ledger.cosmos import CosmosLedgerStore
+from agents.session.app import build_session, create_app
+from agents.starter.hosted_agent import AGENT_SCOPE, NOT_CONNECTED, HostedAgentRuntime
+from agents.starter.starter import SessionRuntimeError, StartAnswer
 from agents.telemetry import Telemetry
+from tests.u1.fakes.pipeline import AzurePipeline
+from tests.u1.session.conftest import ENVIRON, FakeCredential, Foundry, Gateway, open_incident
 
-MODEL_ID = "us.anthropic.claude-haiku-4-5-20251001-v1:0"
-CLUSTER_PARAMETER = "/sre-lab/rancher-cluster-id"
-
-
-def environment(table_name: str, **changes: str) -> dict[str, str]:
-    environ = {
-        "INCIDENT_TABLE_NAME": table_name,
-        "GATEWAY_URL": "https://sre-lab-tools-abc123.gateway.bedrock-agentcore.us-east-1.amazonaws.com/mcp",
-        "GATEWAY_TOOL_NAME": "k8s-read___listKubernetesResources",
-        "RANCHER_CLUSTER_ID_PARAMETER": CLUSTER_PARAMETER,
-        "SKELETON_MODEL_ID": MODEL_ID,
-        "AWS_REGION": "us-east-1",
-    }
-    environ.update(changes)
-    return {name: value for name, value in environ.items() if value}
+TOOL_USE = (200, "tool-use-k8s-read.json")
+ENDED = frozenset({"completed", "failed", "cancelled", "incomplete"})
+PROJECT = "https://fdy-sre-lab-synthetic.services.ai.azure.com/api/projects/sre-lab"
+RESPONSES_URL = f"{PROJECT}/agents/sre-skeleton/endpoint/protocols/openai/responses"
 
 
-def test_req_106_the_model_is_named_in_configuration_with_a_20_second_limit(
-    pipeline: Any,
-) -> None:
-    """REQ-106, BR5.9, PD-5: the model ID comes from the environment, never from code.
+def hosted_agent(
+    pipeline: AzurePipeline, foundry: Foundry, gateway: Gateway, *, observability: bool = False
+) -> Any:
+    """The hosted agent as Foundry runs it, on the in-memory store and scripted clients.
 
-    Switching SKELETON_MODEL_ID switches the model; without it the runtime does not
-    start, and the error names the variable. Each model call is limited to 20
-    seconds and retried by nobody: the step cap bounds the calls.
+    The host's OpenTelemetry exporters stay off: they would write to the console
+    from their own threads after pytest has closed it.
     """
-    aws = boto3.Session(region_name="us-east-1")
-    settings = SessionSettings.from_environ(environment(pipeline.table_name))
-    other = SessionSettings.from_environ(
-        environment(pipeline.table_name, SKELETON_MODEL_ID="us.example.other-small-model-v1:0")
+    telemetry = Telemetry("session")
+    session = build_session(
+        ENVIRON,
+        credential=FakeCredential(),
+        store=CosmosLedgerStore(pipeline.container),
+        foundry_http=httpx2.AsyncClient(transport=httpx2.MockTransport(foundry.handle)),
+        gateway_transport=httpx.MockTransport(gateway.handle),
+        telemetry=telemetry,
+    )
+    return create_app(
+        session,
+        store=InMemoryResponseProvider(),
+        telemetry=telemetry,
+        observability=observability,
     )
 
-    model = runtime_app.skeleton_model(settings, aws)
-    switched = runtime_app.skeleton_model(other, aws)
 
-    assert model.get_config()["model_id"] == MODEL_ID
-    assert switched.get_config()["model_id"] == "us.example.other-small-model-v1:0"
-    client_config = model.client.meta.config
-    assert (client_config.read_timeout, client_config.retries["total_max_attempts"]) == (20, 1)
-    with pytest.raises(SettingsError, match="SKELETON_MODEL_ID"):
-        SessionSettings.from_environ(environment(pipeline.table_name, SKELETON_MODEL_ID=""))
-    with pytest.raises(SettingsError, match="GATEWAY_URL must be an https URL"):
-        SessionSettings.from_environ(
-            environment(pipeline.table_name, GATEWAY_URL="http://gateway.test/mcp")
+def start_body(request: dict[str, Any]) -> dict[str, Any]:
+    """What the starter sends: the request as input, the incident's session, background."""
+    return {
+        "input": json.dumps(request),
+        "background": True,
+        "agent_session_id": runtime_session_id(request["incident_id"]),
+    }
+
+
+async def _post(
+    app: ResponsesAgentServerHost, body: dict[str, Any], pipeline: AzurePipeline
+) -> tuple[int, dict[str, Any], dict[str, Any], list[Any]]:
+    """POST a start, note the incident as the answer arrives, then wait for the end."""
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://agent") as client:
+        answer = await client.post("/responses", json=body)
+        document = answer.json()
+        at_answer = [incident.timestamps.session_started for incident in pipeline.incidents()]
+        final = document
+        for _ in range(250):
+            if final.get("status") in ENDED:
+                break
+            await asyncio.sleep(0.02)
+            final = (await client.get(f"/responses/{document['id']}")).json()
+        return answer.status_code, document, final, at_answer
+
+
+def post(
+    app: ResponsesAgentServerHost, body: dict[str, Any], pipeline: AzurePipeline
+) -> tuple[int, dict[str, Any], dict[str, Any], list[Any]]:
+    return asyncio.run(_post(app, body, pipeline))
+
+
+def output_text(document: dict[str, Any]) -> str:
+    return "".join(
+        part.get("text", "")
+        for item in document.get("output") or []
+        for part in item.get("content") or []
+    )
+
+
+def answered(document: dict[str, Any], *, status: int = 200) -> HostedAgentRuntime:
+    """The starter's adapter, with the hosted agent's answer replayed to it."""
+    return HostedAgentRuntime(
+        RESPONSES_URL,
+        lambda: "synthetic-token",
+        transport=httpx.MockTransport(lambda _: httpx.Response(status, json=document)),
+    )
+
+
+def test_req_034_background_start_is_accepted_before_the_read_and_completes_after_it(
+    azure_pipeline: AzurePipeline, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """REQ-034, REQ-121, REQ-104, PD-2, BR4.6: the start is answered once it is recorded.
+
+    The hosted agent answers the starter's background call with ``accepted`` in
+    the response's metadata, and by then ``session_started`` is written. The
+    read and the end write run after that answer, and the response completes
+    with the ending. The starter's adapter reads the answer as ``accepted``. The
+    host's telemetry is set up with message content off (BR5.6).
+    """
+    setups: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        "agents.session.app.configure_observability", lambda **kwargs: setups.append(kwargs)
+    )
+    foundry, gateway = Foundry([TOOL_USE]), Gateway([(200, "tools-call-listed.json")])
+    app = hosted_agent(azure_pipeline, foundry, gateway, observability=True)
+    request = open_incident(azure_pipeline)
+
+    status, document, final, at_answer = post(app, start_body(request), azure_pipeline)
+
+    assert status == 200
+    assert document["status"] in {"queued", "in_progress"}
+    assert document["metadata"] == {"sre_session_start": "accepted"}
+    assert at_answer != [None]
+    assert final["status"] == "completed"
+    assert output_text(final) == "session ended: read_ok"
+    (incident,) = azure_pipeline.incidents()
+    assert (incident.status, incident.escalation_reason) == (
+        IncidentStatus.ESCALATED,
+        EscalationReason.SKELETON_READ_DONE,
+    )
+    assert incident.read_check is not None
+    assert incident.read_check.item_count == 3
+    assert "checkout-" not in json.dumps(final)
+    start = SessionStartRequest.model_validate(request)
+    assert answered(document).start_session(
+        start, runtime_session_id(request["incident_id"])
+    ) == StartAnswer("accepted")
+    assert [setup["enable_sensitive_data"] for setup in setups] == [False]
+
+
+def test_req_034_a_start_for_an_escalated_incident_is_ignored_without_a_model_call(
+    azure_pipeline: AzurePipeline,
+) -> None:
+    """REQ-034, BR4.4, RD-2: a repeated start is answered ``ignored``, with its reason.
+
+    Once the first session has escalated the incident, the same start again is
+    ignored before any model call, and the response says why. The starter's
+    adapter reads it as ignored, which the starter counts as done.
+    """
+    foundry, gateway = Foundry([TOOL_USE]), Gateway([(200, "tools-call-listed.json")])
+    app = hosted_agent(azure_pipeline, foundry, gateway)
+    request = open_incident(azure_pipeline)
+    post(app, start_body(request), azure_pipeline)
+
+    status, document, final, _ = post(app, start_body(request), azure_pipeline)
+
+    assert status == 200
+    assert document["metadata"] == {
+        "sre_session_start": "ignored",
+        "sre_session_start_reason": "incident_terminal",
+    }
+    assert output_text(final) == "start ignored: incident_terminal"
+    assert len(foundry.requests) == 1
+    start = SessionStartRequest.model_validate(request)
+    assert answered(document).start_session(start, "s") == StartAnswer(
+        "ignored", "incident_terminal"
+    )
+
+
+def test_req_140_a_start_the_store_cannot_record_fails_and_stays_with_the_queue(
+    azure_pipeline: AzurePipeline, telemetry: Any
+) -> None:
+    """REQ-140, REQ-034, BR4.5: when the incident store is down, the response fails.
+
+    The handler fails before ``response.created``: the host answers ``failed``,
+    nothing is read, and the failure is logged with the store's error class.
+    The starter's adapter raises ``response_failed``, so the queue keeps the
+    start and retries it.
+    """
+    foundry, gateway = Foundry([TOOL_USE]), Gateway()
+    app = hosted_agent(azure_pipeline, foundry, gateway)
+    request = open_incident(azure_pipeline)
+    azure_pipeline.container.failures.append(
+        CosmosHttpResponseError(status_code=503, message="unavailable")
+    )
+
+    status, document, _, _ = post(app, start_body(request), azure_pipeline)
+
+    assert (status, document["status"]) == (200, "failed")
+    assert foundry.requests == []
+    (incident,) = azure_pipeline.incidents()
+    assert incident.status is IncidentStatus.OPEN
+    (line,) = [entry for entry in telemetry.logs() if entry.get("outcome") == "not_recorded"]
+    assert line["error_class"] == "Cosmos503"
+    with pytest.raises(SessionRuntimeError, match="response_failed"):
+        answered(document).start_session(SessionStartRequest.model_validate(request), "s")
+
+
+def test_req_034_starter_adapter_calls_the_responses_endpoint_and_sorts_its_refusals(
+    azure_pipeline: AzurePipeline,
+) -> None:
+    """REQ-034, REQ-102.1, RD-3, BR4.5: the starter's one call, and every refusal by its code.
+
+    The call goes to the hosted agent's Responses endpoint, signed with the
+    starter identity's token for Foundry, carrying the request, the incident's
+    session and background mode. A missing setting, a missing token, an HTTP
+    refusal, a slow answer and an answer without a decision are each refused
+    with a short code; with neither setting, the starter is not connected.
+    """
+    request = SessionStartRequest.model_validate(open_incident(azure_pipeline))
+    session_id = runtime_session_id(request.incident_id)
+    sent: list[httpx.Request] = []
+
+    def accepting(call: httpx.Request) -> httpx.Response:
+        sent.append(call)
+        return httpx.Response(
+            200, json={"status": "in_progress", "metadata": {"sre_session_start": "accepted"}}
         )
-    with pytest.raises(SettingsError, match="AWS_REGION"):
-        SessionSettings.from_environ(environment(pipeline.table_name, AWS_REGION=""))
+
+    credential = FakeCredential()
+    runtime = HostedAgentRuntime.from_environ(
+        {"HOSTED_AGENT_PROJECT_ENDPOINT": f"{PROJECT}/", "HOSTED_AGENT_NAME": "sre-skeleton"},
+        credential,
+        transport=httpx.MockTransport(accepting),
+    )
+
+    assert runtime.start_session(request, session_id) == StartAnswer("accepted")
+    (call,) = sent
+    assert str(call.url) == f"{RESPONSES_URL}?api-version=v1"
+    assert call.headers["authorization"] == "Bearer synthetic-token-1"
+    assert credential.scopes == [AGENT_SCOPE]
+    assert json.loads(call.content) == {
+        "input": request.model_dump_json(),
+        "background": True,
+        "agent_session_id": session_id,
+    }
+
+    def refused(runtime: HostedAgentRuntime) -> str:
+        with pytest.raises(SessionRuntimeError) as raised:
+            runtime.start_session(request, session_id)
+        return raised.value.error_class
+
+    def slow(_: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("no answer")
+
+    def failing_token() -> str:
+        raise RuntimeError("no identity")
+
+    assert refused(HostedAgentRuntime(None, None)) == NOT_CONNECTED
+    assert refused(HostedAgentRuntime(RESPONSES_URL, failing_token)) == "no_token:RuntimeError"
+    assert refused(answered({"error": {"code": "not_found"}}, status=404)) == "http_404"
+    assert refused(answered({"status": "in_progress", "metadata": {}})) == "invalid_answer"
+    assert refused(answered({"status": "cancelled"})) == "response_cancelled"
     assert (
-        SessionSettings.from_environ(
-            environment(pipeline.table_name, AWS_REGION="", AWS_DEFAULT_REGION="us-east-1")
-        ).region
-        == "us-east-1"
+        refused(HostedAgentRuntime(RESPONSES_URL, lambda: "t", transport=httpx.MockTransport(slow)))
+        == "timeout"
     )
-
-
-def test_req_050_the_cluster_id_comes_from_its_parameter_and_must_be_set(
-    pipeline: Any,
-) -> None:
-    """REQ-050: the read targets the lab cluster by the Rancher ID configure_rancher.py wrote.
-
-    Until the script has run, the parameter holds "unset", and no read is made.
-    """
-    ssm = boto3.client("ssm", region_name="us-east-1")
-
-    with pytest.raises(runtime_app.ClusterIdUnavailableError, match="could not be read"):
-        runtime_app.read_cluster_id(ssm, CLUSTER_PARAMETER)
-    ssm.put_parameter(Name=CLUSTER_PARAMETER, Value=CLUSTER_ID_UNSET, Type="String")
-    with pytest.raises(runtime_app.ClusterIdUnavailableError, match="holds no cluster ID yet"):
-        runtime_app.read_cluster_id(ssm, CLUSTER_PARAMETER)
-    ssm.put_parameter(Name=CLUSTER_PARAMETER, Value="c-m-4x7kq", Type="String", Overwrite=True)
-    assert runtime_app.read_cluster_id(ssm, CLUSTER_PARAMETER) == "c-m-4x7kq"
-
-
-def test_req_034_runtime_entry_point_wires_and_runs_the_session_in_the_background(
-    pipeline: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """REQ-034, PD-2: /invocations answers from the session; the read runs in a thread.
-
-    While the read runs, the app counts an active task, so /ping answers
-    HealthyBusy and AgentCore keeps the session; once it ends, the task is done.
-    """
-    built = runtime_app.build_session(
-        environment(pipeline.table_name),
-        background=lambda work: None,
-        session=boto3.Session(region_name="us-east-1"),
-    )
-    assert isinstance(built, SkeletonSession)
-
-    seen: list[tuple[object, str | None]] = []
-
-    class Answering:
-        def accept(self, payload: object, runtime_session: str | None) -> dict[str, str]:
-            seen.append((payload, runtime_session))
-            return {"status": "ignored", "reason": "incident_not_found"}
-
-    monkeypatch.setattr(runtime_app, "_session", lambda: Answering())
-    context = RequestContext(session_id="sre-lab-incident-01JABCDEFGHJKMNPQRSTVWXYZ0")
-
-    assert runtime_app.invoke({"incident_id": "x"}, context)["status"] == "ignored"
-    assert seen == [({"incident_id": "x"}, "sre-lab-incident-01JABCDEFGHJKMNPQRSTVWXYZ0")]
-
-    release = threading.Event()
-    finished = threading.Event()
-
-    def work() -> None:
-        release.wait(5)
-        finished.set()
-
-    runtime_app.in_background(work)
-    assert runtime_app.app.get_current_ping_status().value == "HealthyBusy"
-    release.set()
-    assert finished.wait(5)
-    for _ in range(50):
-        if runtime_app.app.get_async_task_info()["active_count"] == 0:
-            break
-        threading.Event().wait(0.05)
-    assert runtime_app.app.get_current_ping_status().value == "Healthy"
-
-
-def test_req_140_runtime_metrics_are_written_to_cloudwatch_and_never_fail_a_session(
-    aws: None, telemetry: Any
-) -> None:
-    """REQ-140.4, OD-3: the runtime writes SessionsStarted, SessionsEnded and the latency.
-
-    They land in the pipeline's namespace with the component dimension, and the
-    reason where OD-3 lists one. A metric CloudWatch refuses is logged, not raised.
-    """
-    cloudwatch = boto3.client("cloudwatch", region_name="us-east-1")
-    metrics = CloudWatchMetrics(cloudwatch, "session")
-
-    metrics.count("SessionsStarted")
-    metrics.count("SessionsEnded", reason="read_ok")
-    metrics.seconds("AlertToSessionSeconds", 47.5)
-
-    listed = cloudwatch.list_metrics(Namespace="SreLab/Skeleton")["Metrics"]
-    found = {
-        (metric["MetricName"], tuple(sorted((d["Name"], d["Value"]) for d in metric["Dimensions"])))
-        for metric in listed
-    }
-    assert found == {
-        ("SessionsStarted", (("component", "session"),)),
-        ("SessionsEnded", (("component", "session"), ("reason", "read_ok"))),
-        ("AlertToSessionSeconds", (("component", "session"),)),
-    }
-
-    class Refusing:
-        def put_metric_data(self, **_: Any) -> None:
-            raise ClientError({"Error": {"Code": "AccessDenied", "Message": "no"}}, "Put")
-
-    refusing: Callable[..., Any] = CloudWatchMetrics
-    refusing(Refusing(), "session", telemetry=Telemetry("session")).count("SessionsStarted")
-    (line,) = [log for log in telemetry.logs() if log.get("message") == "metric not written"]
-    assert (line["error_class"], line["outcome"]) == ("AccessDenied", "dropped")
+    with pytest.raises(SettingsError, match="HOSTED_AGENT_NAME"):
+        HostedAgentRuntime.from_environ({"HOSTED_AGENT_PROJECT_ENDPOINT": PROJECT}, credential)
+    with pytest.raises(SettingsError, match="https"):
+        HostedAgentRuntime("http://agent.example.test/responses", lambda: "t")

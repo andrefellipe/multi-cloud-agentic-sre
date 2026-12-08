@@ -1,22 +1,34 @@
-"""What the agent runtime (LC6) is wired to, read from its environment at start-up.
+"""What the hosted agent (LC6) is wired to, read from its environment at start-up.
 
 A missing or invalid value stops start-up with an error naming the variable
-(BR5.9 for the model ID; the same rule as every other component).
+(BR5.9; the same rule as every other component). The hosted agent's platform
+refuses settings whose names begin with ``FOUNDRY_`` or ``AGENT_``, so none of
+these does.
 
-- ``INCIDENT_TABLE_NAME``: the incident table (LC3), through the ledger only;
-- ``GATEWAY_URL``: the Gateway's MCP address (LC7), ``https://...``;
-- ``GATEWAY_TOOL_NAME``: the one tool in the Gateway's catalogue, as the Gateway
-  names it: ``<target>___<tool>``;
-- ``RANCHER_CLUSTER_ID_PARAMETER``: the SSM parameter holding the lab cluster's
-  Rancher ID, which ``tools/lab/configure_rancher.py`` writes on each rebuild;
-- ``SKELETON_MODEL_ID``: the small-tier model, through a ``us.`` inference
-  profile (BR5.9, REQ-106);
-- ``AWS_REGION``, or ``AWS_DEFAULT_REGION``: set by the runtime;
+- ``SKELETON_MODEL_ID``: the Claude deployment the session calls (BR5.9). It
+  must be one of the deployments Terraform declares on the Foundry resource
+  (BR10.2, REQ-108): ``claude-haiku-5-5`` is the skeleton's small tier;
+- ``CLAUDE_FOUNDRY_RESOURCE``: the Foundry resource's name. Claude is called at
+  ``https://<name>.services.ai.azure.com/anthropic/``, with the hosted agent
+  identity's Entra token for ``https://ai.azure.com/.default`` (BR10.1);
+- ``GATEWAY_URL``: the tool gateway's MCP address (LC7), ``https://...``;
+- ``GATEWAY_AUDIENCE``: the application ID URI the gateway checks the agent's
+  token against, ``api://<application ID>``;
+- ``COSMOS_ENDPOINT``, and optionally ``COSMOS_DATABASE`` and
+  ``COSMOS_CONTAINER``: the incident store (LC3), through the ledger only;
+- ``AZURE_CLIENT_ID`` (optional): a user-assigned identity to use instead of the
+  agent identity Foundry gives the hosted agent;
 - the ``SRE_*`` settings of :class:`agents.contracts.settings.SkeletonSettings`.
+
+No key is read, and none may be present: BR10.1 says no API key exists in the
+environment, so start-up stops when ``ANTHROPIC_API_KEY`` or
+``ANTHROPIC_FOUNDRY_API_KEY`` is set. The Anthropic client would otherwise
+prefer it to the token.
 """
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from typing import Final
 
@@ -25,36 +37,76 @@ from pydantic import BaseModel, ConfigDict, Field
 from agents.contracts.common import NonEmptyStr
 from agents.contracts.settings import SettingsError, SkeletonSettings, require_setting
 
-CLUSTER_ID_UNSET: Final = "unset"
-"""The value the lab's SSM parameter holds until configure_rancher.py writes the cluster's ID."""
+DECLARED_DEPLOYMENTS: Final = ("claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5")
+"""BR10.2: the Claude deployments Terraform declares (version 2, Data Zone Standard)."""
+
+SETTING_NAMES: Final = (
+    "SKELETON_MODEL_ID",
+    "CLAUDE_FOUNDRY_RESOURCE",
+    "GATEWAY_URL",
+    "GATEWAY_AUDIENCE",
+    "COSMOS_ENDPOINT",
+)
+"""The required settings, which the hosted agent's deploy script sets."""
+
+KEY_SETTINGS: Final = ("ANTHROPIC_API_KEY", "ANTHROPIC_FOUNDRY_API_KEY")
+RESERVED_PREFIXES: Final = ("FOUNDRY_", "AGENT_")
+MODEL_SCOPE: Final = "https://ai.azure.com/.default"
+"""BR10.1: the scope of the Entra token for Claude on Foundry."""
+
+_RESOURCE_NAME: Final = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,62}$")
 
 
 class SessionSettings(BaseModel):
-    """The agent runtime's settings."""
+    """The hosted agent's settings."""
 
     model_config = ConfigDict(frozen=True)
 
-    incident_table_name: NonEmptyStr
-    gateway_url: NonEmptyStr
-    gateway_tool: NonEmptyStr
-    cluster_id_parameter: NonEmptyStr
     model_id: NonEmptyStr
-    region: NonEmptyStr
+    foundry_resource: NonEmptyStr
+    gateway_url: NonEmptyStr
+    gateway_audience: NonEmptyStr
     skeleton: SkeletonSettings = Field(default_factory=SkeletonSettings)
+
+    @property
+    def claude_base_url(self) -> str:
+        """Foundry's Anthropic endpoint on the resource (not the project)."""
+        return f"https://{self.foundry_resource}.services.ai.azure.com/anthropic/"
 
     @classmethod
     def from_environ(cls, environ: Mapping[str, str]) -> SessionSettings:
-        """Read the settings; a missing one stops start-up with an error naming it."""
+        """Read the settings; a missing or invalid one stops start-up with an error naming it."""
+        for name in KEY_SETTINGS:
+            if environ.get(name, "").strip():
+                raise SettingsError(
+                    f"the environment variable {name} is set: the session calls Claude "
+                    "with its Entra token only (BR10.1); remove the key"
+                )
+        model_id = require_setting(environ, "SKELETON_MODEL_ID")
+        if model_id not in DECLARED_DEPLOYMENTS:
+            raise SettingsError(
+                "the environment variable SKELETON_MODEL_ID must name a declared Claude "
+                f"deployment: {', '.join(DECLARED_DEPLOYMENTS)} (BR10.2)"
+            )
+        resource = require_setting(environ, "CLAUDE_FOUNDRY_RESOURCE")
+        if not _RESOURCE_NAME.fullmatch(resource):
+            raise SettingsError(
+                "the environment variable CLAUDE_FOUNDRY_RESOURCE must be the Foundry "
+                "resource's name, not a URL"
+            )
         gateway_url = require_setting(environ, "GATEWAY_URL")
         if not gateway_url.startswith("https://"):
             raise SettingsError("the environment variable GATEWAY_URL must be an https URL")
-        region = environ.get("AWS_REGION", "").strip() or environ.get("AWS_DEFAULT_REGION", "")
+        audience = require_setting(environ, "GATEWAY_AUDIENCE")
+        if not audience.startswith(("api://", "https://")):
+            raise SettingsError(
+                "the environment variable GATEWAY_AUDIENCE must be an application ID URI"
+            )
+        require_setting(environ, "COSMOS_ENDPOINT")
         return cls(
-            incident_table_name=require_setting(environ, "INCIDENT_TABLE_NAME"),
+            model_id=model_id,
+            foundry_resource=resource,
             gateway_url=gateway_url,
-            gateway_tool=require_setting(environ, "GATEWAY_TOOL_NAME"),
-            cluster_id_parameter=require_setting(environ, "RANCHER_CLUSTER_ID_PARAMETER"),
-            model_id=require_setting(environ, "SKELETON_MODEL_ID"),
-            region=region.strip() or require_setting(environ, "AWS_REGION"),
+            gateway_audience=audience,
             skeleton=SkeletonSettings.from_environ(environ),
         )

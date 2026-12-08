@@ -1,0 +1,12 @@
+{
+  "id": "msg_01SyntheticNoCall00000001",
+  "type": "message",
+  "role": "assistant",
+  "model": "claude-haiku-5-5",
+  "content": [
+    {"type": "text", "text": "I cannot list pods without more context."}
+  ],
+  "stop_reason": "end_turn",
+  "stop_sequence": null,
+  "usage": {"input_tokens": 405, "output_tokens": 12}
+}

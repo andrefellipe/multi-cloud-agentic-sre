@@ -155,3 +155,48 @@ resource "azuread_app_role_assignment" "rancher_graph" {
   principal_object_id = azuread_service_principal.rancher.object_id
   resource_object_id  = data.azuread_service_principal.microsoft_graph.object_id
 }
+
+# --- The tool gateway and the read server (plan Step 33; ADR-0014, ADR-0022) ------
+# Two audiences, one per hop, so that a token for one hop is refused at the
+# other (BR9.2):
+#   - sre-lab-tool-gateway: the agent identity asks for a token for it, and the
+#     gateway's policy checks the token's audience and its oid (the agent's);
+#   - sre-lab-mcp: the gateway asks for a token for it with its own managed
+#     identity, and the read server's Container Apps authentication admits that
+#     identity alone.
+# Neither registration has an app role, a credential or a redirect URI; no
+# token for either can do anything but reach that one hop.
+
+locals {
+  tool_audiences = {
+    tool_gateway = "sre-lab-tool-gateway"
+    read_server  = "sre-lab-mcp"
+  }
+}
+
+resource "azuread_application" "tool_audience" {
+  for_each = local.tool_audiences
+
+  display_name     = each.value
+  sign_in_audience = "AzureADMyOrg"
+
+  lifecycle {
+    # Set by azuread_application_identifier_uri below.
+    ignore_changes = [identifier_uris]
+  }
+}
+
+resource "azuread_application_identifier_uri" "tool_audience" {
+  for_each = local.tool_audiences
+
+  application_id = azuread_application.tool_audience[each.key].id
+  identifier_uri = "api://${azuread_application.tool_audience[each.key].client_id}"
+}
+
+# Entra issues tokens only for an application that has a service principal in
+# the tenant.
+resource "azuread_service_principal" "tool_audience" {
+  for_each = local.tool_audiences
+
+  client_id = azuread_application.tool_audience[each.key].client_id
+}

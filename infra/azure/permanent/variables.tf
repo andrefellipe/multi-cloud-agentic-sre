@@ -3,9 +3,8 @@
 # Configuration store and passes them as TF_VAR_ variables. CI plans with the
 # fixed placeholders written in .github/workflows/terraform.yml.
 #
-# The store also holds allowlist-cidrs (used by the lab layer) and, from later
-# PRs, claude-org-name, claude-country-code and hosted-agent-principal-id. A
-# variable is declared here when this layer first uses it.
+# The store also holds allowlist-cidrs and read-server-image-digest, which the
+# lab layer uses. A variable is declared here when this layer first uses it.
 
 variable "operator_email" {
   description = "Your email address: the budget alerts go to it (REQ-130). App Configuration key operator-email."
@@ -37,6 +36,40 @@ variable "domain_name" {
   validation {
     condition     = can(regex("^([a-z0-9]([a-z0-9-]*[a-z0-9])?\\.)+[a-z]{2,}$", var.domain_name))
     error_message = "Give a domain name in lower case, such as example.com, with no trailing dot."
+  }
+}
+
+variable "claude_org_name" {
+  description = "The billing organisation's name that Anthropic's Marketplace terms ask for on every Claude deployment (modelProviderData.organizationName; ADR-0013). App Configuration key claude-org-name."
+  type        = string
+  sensitive   = true
+
+  validation {
+    condition     = length(trimspace(var.claude_org_name)) > 0
+    error_message = "Give the billing organisation's name."
+  }
+}
+
+variable "claude_country_code" {
+  description = "The billing country, as two capital letters (modelProviderData.countryCode). App Configuration key claude-country-code."
+  type        = string
+  sensitive   = true
+
+  validation {
+    condition     = can(regex("^[A-Z]{2}$", var.claude_country_code))
+    error_message = "Give a two-letter country code in capitals, such as US."
+  }
+}
+
+variable "hosted_agent_principal_id" {
+  description = "The object ID of the hosted agent's Entra agent identity, which Foundry creates when tools/deploy/hosted_agent.py deploys the agent. Empty until then: the first apply makes everything around the agent, and the second apply, with this set, gives the identity its roles, admits it at the tool gateway and connects the starter (hosted_agent.tf). App Configuration key hosted-agent-principal-id."
+  type        = string
+  sensitive   = true
+  default     = ""
+
+  validation {
+    condition     = var.hosted_agent_principal_id == "" || can(regex("^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$", var.hosted_agent_principal_id))
+    error_message = "Give an object ID as a GUID, or leave it empty before the agent's first deployment."
   }
 }
 

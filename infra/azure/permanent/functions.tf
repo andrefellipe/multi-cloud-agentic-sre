@@ -69,15 +69,20 @@ locals {
     }
 
     # LC5: starts the agent session an incident asked for. Five at once at most
-    # (host.json), which Python's default thread pool already covers.
+    # (host.json), which Python's default thread pool already covers. The two
+    # HOSTED_AGENT_ settings stay empty, and every start is refused as not
+    # connected, until the second apply knows the agent's identity and gives
+    # the starter its role on the agent (hosted_agent.tf).
     starter = {
       http_concurrency    = null
       service_bus_trigger = true
       settings = {
-        SESSION_STARTS_QUEUE = azurerm_servicebus_queue.session_starts.name
-        COSMOS_ENDPOINT      = azurerm_cosmosdb_account.ledger.endpoint
-        COSMOS_DATABASE      = azurerm_cosmosdb_sql_database.sre.name
-        COSMOS_CONTAINER     = azurerm_cosmosdb_sql_container.incidents.name
+        SESSION_STARTS_QUEUE          = azurerm_servicebus_queue.session_starts.name
+        COSMOS_ENDPOINT               = azurerm_cosmosdb_account.ledger.endpoint
+        COSMOS_DATABASE               = azurerm_cosmosdb_sql_database.sre.name
+        COSMOS_CONTAINER              = azurerm_cosmosdb_sql_container.incidents.name
+        HOSTED_AGENT_PROJECT_ENDPOINT = local.hosted_agent_ready ? local.foundry_project_endpoint : ""
+        HOSTED_AGENT_NAME             = local.hosted_agent_ready ? local.hosted_agent_name : ""
       }
     }
 

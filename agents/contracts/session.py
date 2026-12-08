@@ -24,10 +24,50 @@ def runtime_session_id(incident_id: str) -> str:
     """The agent runtime session of an incident: one per incident (C4, BR4.4).
 
     The session starter sends every start for an incident to this session, so a
-    repeated start reaches the session that may already be running. AgentCore takes
-    a session ID of 33 characters or more; an incident ID, a ULID, has 26.
+    repeated start reaches the session that may already be running. A Foundry
+    hosted agent takes a session ID (``agent_session_id``) of 8 to 128 ASCII
+    letters, digits, underscores and hyphens; with an incident ID, a ULID of 26,
+    this one has 43.
     """
     return f"{RUNTIME_SESSION_PREFIX}{incident_id}"
+
+
+class StartStatus(StrEnum):
+    ACCEPTED = "accepted"
+    IGNORED = "ignored"
+
+
+START_STATUS_KEY: Final = "sre_session_start"
+START_REASON_KEY: Final = "sre_session_start_reason"
+
+
+class SessionStartAnswer(ContractModel):
+    """The hosted agent's answer to a start (PD-2), the same model on both sides.
+
+    The hosted agent decides it before its Responses answer is created, and puts
+    it in that answer's ``metadata`` (a map of strings); the session starter reads
+    it back from the answer to its ``background`` request. ``ignored`` carries the
+    reason, such as ``session_already_started`` (BR4.4).
+    """
+
+    status: StartStatus
+    reason: NonEmptyStr | None = None
+
+    def metadata(self) -> dict[str, str]:
+        """The answer as Responses metadata."""
+        found = {START_STATUS_KEY: self.status.value}
+        if self.reason is not None:
+            found[START_REASON_KEY] = self.reason
+        return found
+
+    @classmethod
+    def from_metadata(cls, metadata: object) -> SessionStartAnswer:
+        """The answer in a Responses ``metadata`` map; ValueError when it holds none."""
+        if not isinstance(metadata, dict) or START_STATUS_KEY not in metadata:
+            raise ValueError("the answer carries no session start status")
+        return cls.model_validate(
+            {"status": metadata[START_STATUS_KEY], "reason": metadata.get(START_REASON_KEY)}
+        )
 
 
 class SessionKind(StrEnum):

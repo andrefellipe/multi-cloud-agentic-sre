@@ -1,0 +1,13 @@
+{
+  "jsonrpc": "2.0",
+  "id": "synthetic-request-0002",
+  "result": {
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"schema_version\":1,\"tool\":\"k8s_read\",\"namespace\":\"otel-demo\",\"resource\":\"pods\",\"succeeded\":false,\"item_count\":null,\"item_names\":[],\"error_kind\":\"denied\"}"
+      }
+    ],
+    "isError": true
+  }
+}

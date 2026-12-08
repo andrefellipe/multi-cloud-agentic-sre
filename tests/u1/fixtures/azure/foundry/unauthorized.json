@@ -1,0 +1,7 @@
+{
+  "type": "error",
+  "error": {
+    "type": "authentication_error",
+    "message": "The access token is missing, invalid or for the wrong audience."
+  }
+}

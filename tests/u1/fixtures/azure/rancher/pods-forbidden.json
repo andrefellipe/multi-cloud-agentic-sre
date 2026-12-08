@@ -1,0 +1,10 @@
+{
+  "kind": "Status",
+  "apiVersion": "v1",
+  "metadata": {},
+  "status": "Failure",
+  "message": "pods is forbidden: User \"u-synth01\" cannot list resource \"pods\" in API group \"\" in the namespace \"otel-demo\"",
+  "reason": "Forbidden",
+  "details": {"kind": "pods"},
+  "code": 403
+}

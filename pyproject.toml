@@ -31,8 +31,15 @@ dependencies = [
 
 [dependency-groups]
 dev = [
+    # tools/deploy/hosted_agent.py creates the hosted agent's versions from your
+    # terminal (plan Step 33). Pinned exactly: the version the gateway spike proved.
+    # Never in an image or a function app: tools/build/package.py exports neither group.
+    "azure-ai-projects==2.11.0",
     # AWS build, as above: the type stubs and the moto fakes its tests use.
     "boto3-stubs[bedrock-agentcore,bedrock-agentcore-control,cloudwatch,cognito-idp,dynamodb,lambda,logs,s3,secretsmanager,sns,sqs,ssm,sts]>=1.44.1",
+    # Makes a throwaway self-signed certificate for the read server's TLS test.
+    # Already in the lock through azure-identity's msal; pinned exactly.
+    "cryptography==50.0.2",
     "moto[cloudwatch,cognitoidp,dynamodb,secretsmanager,sns,sqs,ssm,sts]>=5.2.5",
     "mypy>=2.4.1",
     "opentelemetry-sdk==1.45.1",
@@ -49,15 +56,21 @@ runtime = [
     "agent-framework-anthropic==1.0.0b261112",
     "agent-framework-core==1.26.0",
     "anthropic==2.16.0",
-    # AWS build, as above. Its Gateway client is written for mcp 1.x. Agent
-    # Framework's MCP tool needs mcp 2.2 or later (below 3) and tenacity, and
-    # installs neither itself (gateway spike finding, ADR-0014): both pins move to
-    # mcp==2.3.0 and tenacity==9.2.1 in the PR that ports the session (plan PR 5).
+    # The AWS build's: since plan Step 33 no code imports these three, and
+    # tools/build/package.py prunes them from the images' requirements. They
+    # leave the project in plan Step 37.
     "aws-opentelemetry-distro==0.22.0",
+    # The hosted agent's Responses host, in background mode (PD-2, plan Step 32).
+    "azure-ai-agentserver-responses==2.4.0",
     "bedrock-agentcore==1.26.0",
+    # The read server (LC19) is an MCP server on mcp 1.x's FastMCP; the session
+    # calls the gateway with its own small JSON-RPC client, not Agent Framework's
+    # MCP tool, so the mcp 2.x and tenacity pins that tool would need are not taken.
     "mcp==1.30.0",
     "opentelemetry-api==1.45.1",
     "strands-agents==1.65.0",
+    # The read server's ASGI server; already in the lock through mcp.
+    "uvicorn==0.54.0",
 ]
 
 [tool.uv]

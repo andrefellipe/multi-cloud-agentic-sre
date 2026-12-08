@@ -1,9 +1,7 @@
-"""The agent runtime's entry point (LC6): ``main.py`` at the root of the runtime package.
+"""The hosted agent's entry point (LC6): ``python -m agents.session.main`` in its container.
 
-``tools/build/package.py`` puts a copy of this file at the package's root, where
-AgentCore Runtime starts it under OpenTelemetry's instrumentation:
-``opentelemetry-instrument main.py`` (``infra/aws/permanent/session.tf``). From
-the root, ``agents`` is importable as a package.
+The container image (plan Step 33) starts this module. It serves the Responses
+protocol on port 8088, or on the port in ``PORT`` (:func:`agents.session.app.serve`).
 """
 
 from agents.session.app import serve

@@ -47,6 +47,8 @@ VALUES = {
     "WEBHOOK_AUDIENCE": tokens.AUDIENCE,
     "ALERT_RULE_ID_PREFIXES": tokens.RULE_PREFIX,
     "ALERTS_MAX_DELIVERY_COUNT": "3",
+    "HOSTED_AGENT_PROJECT_ENDPOINT": "https://aif-example.services.ai.invalid/api/projects/p",
+    "HOSTED_AGENT_NAME": "sre-skeleton",
 }
 
 

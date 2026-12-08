@@ -153,3 +153,91 @@ output "alert_webhook_urls" {
     notifier = "https://${module.function_app["notifier"].host_name}/api/notify"
   }
 }
+
+# --- Foundry, the registry and the tool gateway (plan Step 33) ----------------------
+
+output "foundry_name" {
+  description = "The Foundry resource: Claude is called at https://<name>.services.ai.azure.com/anthropic/."
+  value       = azapi_resource.foundry.name
+}
+
+output "foundry_project_endpoint" {
+  description = "The Foundry project's endpoint, where the hosted agent is deployed and called."
+  value       = local.foundry_project_endpoint
+}
+
+output "container_registry_name" {
+  description = "The registry the two images are built in and pulled from, by digest."
+  value       = azurerm_container_registry.lab.name
+}
+
+output "tool_gateway_url" {
+  description = "The tool gateway's MCP address, which every hosted-agent version carries."
+  value       = "${azurerm_api_management.gateway.gateway_url}/${azurerm_api_management_api.k8s_tools.path}/mcp"
+}
+
+output "tool_gateway_name" {
+  description = "The API Management service: the kill switch is its named value kill-switch."
+  value       = azurerm_api_management.gateway.name
+}
+
+# What the lab layer needs to run the read server (infra/azure/lab/read_server.tf).
+output "read_server_configuration" {
+  description = "The read server's identity, registry, audience and allowed caller, and the gateway's named value that the lab layer points at it. IDs, never a secret."
+  sensitive   = true
+  value = {
+    identity_id             = azurerm_user_assigned_identity.read_server.id
+    registry_login_server   = azurerm_container_registry.lab.login_server
+    tenant_id               = data.azurerm_client_config.current.tenant_id
+    audience_client_id      = azuread_application.tool_audience["read_server"].client_id
+    audience_identifier_uri = azuread_application_identifier_uri.tool_audience["read_server"].identifier_uri
+    gateway_principal_id    = azurerm_api_management.gateway.identity[0].principal_id
+    url_named_value_id      = azurerm_api_management_named_value.read_server_url.id
+    rancher_url             = "https://${local.rancher_hostname}"
+    log_analytics_id        = azurerm_log_analytics_workspace.lab.id
+  }
+}
+
+# Everything tools/deploy/hosted_agent.py needs, as one object:
+#   uv run python -m tools.deploy.hosted_agent deploy --settings <(tools/tf.sh permanent output -json hosted_agent_configuration) --image-digest sha256:...
+output "hosted_agent_configuration" {
+  description = "Settings for the hosted agent's deploy script: the project, the agent's name and the agent's environment (agents/session/settings.py). No key: the agent signs in as itself."
+  sensitive   = true
+  value = {
+    project_endpoint      = local.foundry_project_endpoint
+    agent_name            = local.hosted_agent_name
+    registry_login_server = azurerm_container_registry.lab.login_server
+    environment = {
+      SKELETON_MODEL_ID                     = azapi_resource.claude_haiku.name
+      CLAUDE_FOUNDRY_RESOURCE               = azapi_resource.foundry.name
+      GATEWAY_URL                           = "${azurerm_api_management.gateway.gateway_url}/${azurerm_api_management_api.k8s_tools.path}/mcp"
+      GATEWAY_AUDIENCE                      = azuread_application_identifier_uri.tool_audience["tool_gateway"].identifier_uri
+      COSMOS_ENDPOINT                       = azurerm_cosmosdb_account.ledger.endpoint
+      COSMOS_DATABASE                       = azurerm_cosmosdb_sql_database.sre.name
+      COSMOS_CONTAINER                      = azurerm_cosmosdb_sql_container.incidents.name
+      APPLICATIONINSIGHTS_CONNECTION_STRING = azurerm_application_insights.lab.connection_string
+      APPLICATIONINSIGHTS_AUTH_MODE         = "Entra"
+    }
+  }
+}
+
+# The permanent half of what tools/skeleton/verify.py reads; the lab layer's
+# output of the same name has the other half.
+output "verify_configuration" {
+  description = "Settings for the skeleton verification: where the incident, the spans, the decision records and the agent's token are, and whom the gateway and the read server admit. IDs and names, never a secret."
+  sensitive   = true
+  value = {
+    cosmos_endpoint           = azurerm_cosmosdb_account.ledger.endpoint
+    cosmos_database           = azurerm_cosmosdb_sql_database.sre.name
+    cosmos_container          = azurerm_cosmosdb_sql_container.incidents.name
+    log_analytics_workspace   = azurerm_log_analytics_workspace.lab.workspace_id
+    key_vault_url             = azurerm_key_vault.lab.vault_uri
+    key_vault_id              = azurerm_key_vault.lab.id
+    rancher_token_secret_name = local.rancher_token_secret_name
+    rancher_url               = "https://${local.rancher_hostname}"
+    gateway_url               = "${azurerm_api_management.gateway.gateway_url}/${azurerm_api_management_api.k8s_tools.path}/mcp"
+    gateway_principal_id      = azurerm_api_management.gateway.identity[0].principal_id
+    tool_catalogue_id         = azurerm_api_management_named_value.tool_catalogue.id
+    agent_principal_id        = var.hosted_agent_principal_id
+  }
+}
