@@ -249,3 +249,18 @@ def test_req_030_secure_webhook_registrations_are_owned_by_the_one_who_applies()
     for group, receiver in (("lab_alerts", "webhook_receiver.key"), ("ops", '"notifier"')):
         webhook = block(monitoring, f'resource "azurerm_monitor_action_group" "{group}"')
         assert f"object_id      = azuread_application.webhook[{receiver}].object_id" in webhook
+
+
+def test_function_apps_compare_azure_ids_without_letter_case() -> None:
+    """A plan after an apply leaves the function apps and their action groups alone.
+
+    Azure returns each app's serverFarmId with ``serverfarms`` in lower case,
+    while the plan's ID, which the module sends, has ``serverFarms``. Without
+    ``ignore_casing`` every plan updated all four apps and, through their host
+    names, both action groups: 6 to change on 2026-12-08, the day after the
+    first apply.
+    """
+    site = block(terraform("modules/function_app/main.tf"), 'resource "azapi_resource" "site"')
+
+    assert "serverFarmId        = azurerm_service_plan.this.id" in site
+    assert literal_word(site, "ignore_casing") == "true"

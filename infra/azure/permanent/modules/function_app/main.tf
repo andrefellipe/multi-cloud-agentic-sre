@@ -189,6 +189,14 @@ resource "azapi_resource" "site" {
 
   response_export_values = ["properties.defaultHostName"]
 
+  # Azure gives serverFarmId back as .../serverfarms/... while the plan's ID,
+  # which is sent, reads .../serverFarms/... . Compared exactly, every plan
+  # would update the app and, because an update leaves defaultHostName unknown
+  # until applied, both action groups that call it as well. Azure resource IDs
+  # do not depend on letter case, so values that differ only in case count as
+  # equal. A one-time update of each app sets this; plans after it are clean.
+  ignore_casing = true
+
   # The roles first: the host starts as soon as the app exists, and reads its
   # storage at once.
   depends_on = [
