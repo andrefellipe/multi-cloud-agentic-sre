@@ -49,8 +49,8 @@ resource "azurerm_subnet_network_security_group_association" "aks" {
 # The Rancher host: 443 from your allow-listed ranges and from AKS's outbound
 # address, whose cluster agents dial out to Rancher. Everything else inbound is
 # denied, including from inside the virtual network; there is no SSH
-# (REQ-021.1, REQ-020.1). Where the read server LC19 runs is decided in PR 5,
-# so no rule is added for it here.
+# (REQ-021.1, REQ-020.1). The read server LC19 has the one other rule, 443 from
+# its own subnet, in read_server.tf (ADR-0022).
 resource "azurerm_network_security_group" "rancher" {
   name                = "nsg-sre-lab-rancher"
   resource_group_name = azurerm_resource_group.lab.name
@@ -108,6 +108,7 @@ resource "azurerm_subnet_network_security_group_association" "rancher" {
   depends_on = [
     azurerm_network_security_rule.rancher_https_allowlist,
     azurerm_network_security_rule.rancher_https_aks,
+    azurerm_network_security_rule.rancher_https_read_server,
     azurerm_network_security_rule.rancher_deny_inbound,
   ]
 }

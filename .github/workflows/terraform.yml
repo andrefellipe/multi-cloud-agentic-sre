@@ -252,6 +252,7 @@ jobs:
           TF_VAR_claude_org_name: ci-placeholder
           TF_VAR_claude_country_code: US
           TF_VAR_hosted_agent_principal_id: 00000000-0000-0000-0000-000000000000
+          TF_VAR_read_server_image_digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
         run: |
           PLAN_DIR="$RUNNER_TEMP/plans"
           mkdir -p "$PLAN_DIR"

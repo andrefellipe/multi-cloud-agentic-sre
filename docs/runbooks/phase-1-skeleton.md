@@ -49,7 +49,7 @@ PR 5 adds four resource providers (`Microsoft.ApiManagement`, `Microsoft.App`, `
 infra/azure/bootstrap.sh
 ```
 
-Press Enter to keep each value it already holds. Type the organisation name and the two-letter country code when it asks for them, if you have not stored them before. It must end with `bootstrap: complete`.
+Press Enter to keep each value it already holds. Type the organisation name and the two-letter country code, in capitals, when it asks for them, if you have not stored them before. What you type is not shown, and a value left empty is skipped (`Skipped. Run this script again to set it.`): step 3's plan then stops with `Invalid value for variable` on `claude_org_name` or `claude_country_code`, and you run the bootstrap again. It must end with `bootstrap: complete`.
 
 ### 2. Check that the Rancher token's secret exists (you)
 
@@ -208,7 +208,15 @@ tools/tf.sh permanent apply permanent.tfplan
 
 It must end with `Apply complete! Resources: 4 added, 2 changed, 0 destroyed.` Role assignments can take up to ten minutes to take effect.
 
-### 10. Check that the starter is connected (you)
+### 10. Deploy the starter and check that it is connected (you)
+
+PR 5a changed the starter's code: until this deployment, the starter runs PR 4's, which refuses every start. Step 4's `make package` built its package. Deploying again is safe.
+
+```
+az functionapp deployment source config-zip --resource-group rg-sre-lab --name "func-sre-starter-$(tools/tf.sh permanent output -raw name_suffix)" --src build/packages/starter-*.zip --build-remote true --only-show-errors --output none && echo "starter deployed"
+```
+
+It takes a few minutes and must print `starter deployed`.
 
 ```
 az functionapp config appsettings list --name "$(tools/tf.sh permanent output -json function_apps | jq -r .starter.name)" --resource-group rg-sre-lab --query "[?name=='HOSTED_AGENT_NAME'].value" --output tsv

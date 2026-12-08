@@ -1,0 +1,147 @@
+"""The read server's container app in the lab layer: Terraform and code pinned together.
+
+(Plan Step 33; ADR-0022.) The lab layer's read_server.tf names things the read
+server's code also names: its settings, its port, its image and the one caller
+it admits. Nothing but these tests would notice one side changing alone, before
+a container failed to start or refused the gateway.
+
+They also pin the safety values a guardrail-change pull request must touch on
+purpose: the read server's subnet and its one NSG rule, no NAT gateway,
+Return401 and the one admitted identity.
+
+The Terraform is read as text: the few values compared here are written out
+literally in it. ``terraform validate`` and the plan check in CI judge the rest.
+"""
+
+import ipaddress
+import re
+
+from agents.read_server import server
+from agents.read_server.settings import ReadServerSettings
+from tests.u1.infra.terraform_text import (
+    AZURE,
+    LAB,
+    REPO_ROOT,
+    assigned,
+    block,
+    quoted,
+    text,
+    without_comments,
+)
+from tools.build import package as package_script
+
+
+def test_req_103_read_server_admits_the_gateway_alone() -> None:
+    """REQ-103, SD-4: Container Apps and the read server admit one caller, the gateway.
+
+    The authentication settings answer 401 to anyone unauthenticated and admit
+    the gateway's identity alone, the one the read server's own check is given
+    as its allowed caller. Only the gateway holds the Rancher token
+    (test_tool_gateway_wiring.py).
+    """
+    lab = without_comments(text(LAB / "read_server.tf"))
+    auth = block(lab, 'resource "azapi_resource" "read_server_auth"')
+    admitted = re.search(r"identities\s*=\s*\[([^\]]*)\]", auth)
+    assert admitted is not None
+    assert admitted.group(1).strip() == "local.read_server.gateway_principal_id"
+    assert quoted(auth, "unauthenticatedClientAction") == "Return401"
+    assert '{ name = "ALLOWED_CALLER_OID", value = local.read_server.gateway_principal_id }' in lab
+
+
+def test_req_109_read_server_starts_from_its_container_and_serves_its_image_port() -> None:
+    """REQ-109, REQ-050, LC19: the container app gives the read server settings it accepts.
+
+    Every name in the container's environment is one the read server reads; with
+    placeholders for the references and the literals as written, its settings
+    start, for the demo namespace and a 10-second Rancher timeout. Its ingress,
+    probes and image all use port 8080, the server's own and the image's, over
+    HTTPS only. The image is pulled by digest with the read server's identity.
+    """
+    lab = without_comments(text(LAB / "read_server.tf"))
+    app = block(lab, 'resource "azapi_resource" "read_server"')
+    pairs = re.findall(r'\{ name = "([A-Z_]+)", value = ([^}]+?) \}', app)
+    environment = dict(pairs)
+    placeholders = {
+        "RANCHER_URL": "https://rancher.lab.example.test",
+        "RANCHER_ADDRESS": "10.40.1.4",
+        "RANCHER_CLUSTER_NAME": "aks-sre-lab",
+        "ALLOWED_CALLER_OID": "11111111-2222-3333-4444-555555555555",
+        "ALLOWED_NAMESPACES": "otel-demo",
+    }
+    values = {
+        name: value.strip('"') if value.startswith('"') else placeholders[name]
+        for name, value in environment.items()
+    }
+    assert environment["ALLOWED_NAMESPACES"] == "local.read_server_namespace"
+    assert quoted(block(lab, "locals"), "read_server_namespace") == "otel-demo"
+    settings = ReadServerSettings.from_environ(values)
+    assert settings.allowed_namespaces == ("otel-demo",)
+    assert settings.timeout_seconds == 10
+    assert settings.rancher_address == "10.40.1.4"
+    reader = text(REPO_ROOT / "agents/read_server/settings.py")
+    for name in environment:
+        assert f'"{name}"' in reader, name
+
+    port = int(assigned(block(lab, "locals"), "read_server_port"))
+    images = {kind.name: kind for kind in package_script.IMAGES}
+    assert port == server.PORT == images["read-server"].port == 8080
+    assert assigned(app, "targetPort") == "local.read_server_port"
+    assert app.count("tcpSocket     = { port = local.read_server_port }") == 3
+    assert assigned(app, "allowInsecure") == "false"
+
+    image = quoted(block(lab, "locals"), "read_server_image")
+    assert image == (
+        "${local.read_server.registry_login_server}/read-server@${var.read_server_image_digest}"
+    )
+    assert 'regex("^sha256:[0-9a-f]{64}$", var.read_server_image_digest)' in lab
+    registries = block(app, "registries = [")
+    assert assigned(registries, "identity") == "local.read_server.identity_id"
+
+
+def test_req_109_read_server_reaches_rancher_privately_from_its_own_subnet() -> None:
+    """REQ-109, ADR-0022 option (a): one /27, one NSG rule to Rancher's private address, no NAT.
+
+    The Container Apps environment sits on its own /27, delegated to
+    Microsoft.App/environments and overlapping no other subnet of the lab's
+    network. Rancher's NSG lets that /27 alone reach its private address on
+    443. No NAT gateway is declared anywhere in infra/azure.
+    """
+    lab = without_comments(text(LAB / "read_server.tf"))
+    subnet = block(lab, 'resource "azurerm_subnet" "read_server"')
+    prefix = re.search(r'address_prefixes\s*=\s*\["([^"]+)"\]', subnet)
+    assert prefix is not None
+    read_server_net = ipaddress.ip_network(prefix.group(1))
+    assert read_server_net.prefixlen == 27
+    assert quoted(subnet, "name") == "snet-read-server"
+    assert '"Microsoft.App/environments"' in subnet
+    assert assigned(subnet, "default_outbound_access_enabled") == "false"
+
+    network = without_comments(text(LAB / "network.tf"))
+    vnet = re.search(r'address_space\s*=\s*\["([^"]+)"\]', network)
+    assert vnet is not None
+    assert read_server_net.subnet_of(ipaddress.ip_network(vnet.group(1)))
+    others = [
+        ipaddress.ip_network(found)
+        for found in re.findall(r'address_prefixes\s*=\s*\["([^"]+)"\]', network)
+    ]
+    assert others
+    assert not any(read_server_net.overlaps(other) for other in others)
+
+    rule = block(lab, 'resource "azurerm_network_security_rule" "rancher_https_read_server"')
+    assert assigned(rule, "source_address_prefix") == (
+        "azurerm_subnet.read_server.address_prefixes[0]"
+    )
+    assert assigned(rule, "destination_address_prefix") == (
+        "azurerm_network_interface.rancher.private_ip_address"
+    )
+    assert (quoted(rule, "direction"), quoted(rule, "access"), quoted(rule, "protocol")) == (
+        "Inbound",
+        "Allow",
+        "Tcp",
+    )
+    assert quoted(rule, "destination_port_range") == "443"
+    environment = block(lab, 'resource "azapi_resource" "read_server_environment"')
+    assert assigned(environment, "infrastructureSubnetId") == "azurerm_subnet.read_server.id"
+
+    for path in AZURE.rglob("*.tf"):
+        assert "azurerm_nat_gateway" not in without_comments(text(path)), path
