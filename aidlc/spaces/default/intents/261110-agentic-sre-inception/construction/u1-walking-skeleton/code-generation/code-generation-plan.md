@@ -45,7 +45,7 @@ This plan builds what these files designed for u1, all revised for Azure on 2026
 | `agents/session/`, `agents/investigator/` | Ported: Strands becomes Microsoft Agent Framework; Bedrock becomes `AnthropicFoundry` with the managed identity; the AgentCore Gateway client becomes an MCP client of the tool gateway | BR5, BR9, BR10 |
 | `agents/aws.py`, `agents/telemetry.py` | `aws.py` retired; `telemetry.py` ported to the Azure Monitor OpenTelemetry distro | OD-2, OD-3 |
 | New: `agents/sweep/` | The recovery sweep (LC20) | BR2.5 |
-| `infra/aws/bootstrap`, `permanent`, `lab`, `dashboards` | Retired in PR 6; replaced by `infra/azure/` | ADR-0013; AWS was torn down |
+| `infra/aws/bootstrap`, `permanent`, `lab`, `dashboards` | Retired ahead of PR 4, in the pull request `chore/retire-aws-infra`; replaced by `infra/azure/` | ADR-0013; AWS was torn down; ADR-0019 |
 | New: `infra/aws/dns/` | One Route 53 NS record for `lab.<your domain>` | Q5 of infrastructure design |
 | `platform/overlays/aws`, `otel-collector/values-aws.yaml` | Replaced by `overlays/azure` and `values-azure.yaml` | REQ-022, REQ-024 |
 | `tools/lab/configure_rancher.py`, `replay_dead_letters.py`, `rancher_host/` | Ported: Entra sign-in, Key Vault, Service Bus dead-letter sub-queues | REQ-021; BR6.6 |
@@ -171,16 +171,16 @@ Story US2.3. Requirements: REQ-022, REQ-023, REQ-024, REQ-130.2.
 
 Story US2.6. Requirements: REQ-030 to REQ-035, REQ-140, REQ-141, REQ-120.
 
-- [ ] **Step 20. Data model - implement.** Contracts: the common-alert-schema normalization and fingerprint (BR2.1), `service` on SessionStartRequest, `model_unavailable`.
-- [ ] **Step 21. Data model - write and run its tests after implementation.** 8 tests.
-- [ ] **Step 22. Repository / data access - implement.** The ledger on Cosmos DB: one container, partition `service`, ETag-checked transactional batches, item TTL for InboundEvent (BR2, BR3, SC-2).
-- [ ] **Step 23. Repository / data access - write and run its tests after implementation.** Against an in-memory Cosmos fake that enforces partitions, ETags and batches; 10 tests.
-- [ ] **Step 24. Business logic - implement.** Intake consumer, notifier (Key Vault), starter (invoking the hosted agent through a port), recovery sweep (BR2.5).
-- [ ] **Step 25. Business logic - write and run its tests after implementation.** 18 tests, including the 200-alert burst with recorded notifications.
-- [ ] **Step 26. API / endpoint - implement.** Function apps: webhook (Entra token check per SD-2, enqueue, 503 on failure), pipeline (Service Bus consumer, sweep timer), starter, notifier; `host.json` caps per SC-1.
-- [ ] **Step 27. API / endpoint - write and run its tests after implementation.** 10 tests: missing, foreign and valid tokens; enqueue failure; redelivery.
-- [ ] **Step 28. Environment/build configuration.** Terraform for the Function apps, Service Bus (queues, lock, max delivery, dead-lettering), Cosmos DB (serverless, lock, continuous backup), identities and single-resource roles (SD-1); `tools/build/package.py` builds the Function zips; `tools/lab/replay_dead_letters.py` ported.
-- [ ] **Step 29. PR boundary.**
+- [x] **Step 20. Data model - implement.** Contracts: the common-alert-schema normalization and fingerprint (BR2.1), `service` on SessionStartRequest, `model_unavailable`.
+- [x] **Step 21. Data model - write and run its tests after implementation.** 8 tests.
+- [x] **Step 22. Repository / data access - implement.** The ledger on Cosmos DB: one container, partition `service`, ETag-checked transactional batches, item TTL for InboundEvent (BR2, BR3, SC-2).
+- [x] **Step 23. Repository / data access - write and run its tests after implementation.** Against an in-memory Cosmos fake that enforces partitions, ETags and batches; 10 tests.
+- [x] **Step 24. Business logic - implement.** Intake consumer, notifier (Key Vault), starter (invoking the hosted agent through a port), recovery sweep (BR2.5).
+- [x] **Step 25. Business logic - write and run its tests after implementation.** 18 tests, including the 200-alert burst with recorded notifications.
+- [x] **Step 26. API / endpoint - implement.** Function apps: webhook (Entra token check per SD-2, enqueue, 503 on failure), pipeline (Service Bus consumer, sweep timer), starter, notifier; `host.json` caps per SC-1.
+- [x] **Step 27. API / endpoint - write and run its tests after implementation.** 10 tests: missing, foreign and valid tokens; enqueue failure; redelivery.
+- [x] **Step 28. Environment/build configuration.** Terraform for the Function apps, Service Bus (queues, lock, max delivery, dead-lettering), Cosmos DB (serverless, lock, continuous backup), identities and single-resource roles (SD-1); `tools/build/package.py` builds the Function zips; `tools/lab/replay_dead_letters.py` ported.
+- [x] **Step 29. PR boundary.**
 
 ### PR 5: `feat/REQ-034-keyless-session-rancher-read`
 
@@ -196,7 +196,7 @@ Stories US3.1, US3.10. Requirements: REQ-034, REQ-050, REQ-102, REQ-104, REQ-106
 
 ### PR 6: `chore/retire-aws-build`
 
-- [ ] **Step 37. Remove** `infra/aws/bootstrap`, `permanent`, `lab`, `dashboards`, `agents/aws.py`, and the AWS fixtures in `tests/u1/fixtures/{alertmanager,cloudwatch,lambda,sns,gateway}` that no test uses any more; keep `infra/aws/dns`. Remove `tools/spikes/spike-a/` and its tests (your decision of 2026-12-02; ADR-0002 and `docs/evidence/spike-a/` keep its record). Drop `boto3`, `moto`, `strands-agents` and the AWS Lambda tooling from `pyproject.toml` and regenerate `uv.lock` (moved here from Step 6). Update READMEs.
+- [ ] **Step 37. Remove** what is left of the AWS build: `agents/aws.py`, any AWS module, tool or test that PR 4 and PR 5 did not replace, and the AWS fixtures in `tests/u1/fixtures/{alertmanager,cloudwatch,lambda,sns,gateway}` that no test uses any more; keep `infra/aws/dns`. The four AWS Terraform roots, `tools/spikes/spike-a/`, the spike B files, `tools/lab/configure_rancher.py`, `tools/lab/rancher_host/put_secret_value.py` and their tests already left in the pull request `chore/retire-aws-infra`, ahead of PR 4 (your decision of 2026-12-07, repository ADR-0019). Drop `boto3`, `moto`, `strands-agents` and the AWS Lambda tooling from `pyproject.toml` and regenerate `uv.lock` (moved here from Step 6). Update READMEs.
 - [ ] **Step 38. Run the whole suite and the coverage floor;** PR boundary.
 
 ## Skeleton verification command (for your approval)
