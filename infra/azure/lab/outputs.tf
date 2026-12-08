@@ -49,3 +49,20 @@ output "grafana_endpoint" {
   description = "The Grafana workspace's URL."
   value       = azurerm_dashboard_grafana.lab.endpoint
 }
+
+output "read_server_fqdn" {
+  description = "The read server's address (LC19). It answers 401 to anything but the tool gateway."
+  value       = azapi_resource.read_server.output.properties.configuration.ingress.fqdn
+}
+
+# The lab half of what tools/skeleton/verify.py reads; the permanent layer's
+# output of the same name has the other half.
+output "verify_configuration" {
+  description = "Settings for the skeleton verification: the read server's address and resource ID, and the cluster Rancher knows the lab cluster by. Names and IDs, never a secret."
+  sensitive   = true
+  value = {
+    read_server_url         = "https://${azapi_resource.read_server.output.properties.configuration.ingress.fqdn}/mcp"
+    read_server_resource_id = azapi_resource.read_server.id
+    rancher_cluster_name    = azurerm_kubernetes_cluster.lab.name
+  }
+}
