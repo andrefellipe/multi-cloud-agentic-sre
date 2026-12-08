@@ -232,3 +232,20 @@ def test_req_140_dead_letter_alert_is_the_one_the_notifier_reads() -> None:
     assert literal(rule, "metric_name") == "DeadletteredMessages"
     assert literal(block(rule, "dimension"), "name") == notifier.QUEUE_DIMENSION
     assert (REPO_ROOT / notifier.REPLAY_TOOL).is_file()
+
+
+def test_req_030_secure_webhook_registrations_are_owned_by_the_one_who_applies() -> None:
+    """REQ-030.1: each action group's secure webhook names a registration its creator owns.
+
+    Azure Monitor refuses a secure webhook whose registration the caller does
+    not own (``AadWebhookResourceNotOwnedByCaller``), so the first apply of the
+    two action groups failed. Both receive their registration from
+    ``azuread_application.webhook``, and that resource names you as its owner.
+    """
+    registration = block(terraform("entra.tf"), 'resource "azuread_application" "webhook"')
+    monitoring = terraform("monitoring.tf")
+
+    assert "owners = [var.operator_object_id]" in registration
+    for group, receiver in (("lab_alerts", "webhook_receiver.key"), ("ops", '"notifier"')):
+        webhook = block(monitoring, f'resource "azurerm_monitor_action_group" "{group}"')
+        assert f"object_id      = azuread_application.webhook[{receiver}].object_id" in webhook

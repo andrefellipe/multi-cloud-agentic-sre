@@ -19,7 +19,7 @@ variable "operator_email" {
 }
 
 variable "operator_object_id" {
-  description = "Your Entra object ID: the Key Vault officer roles and the only user assigned to the Rancher sign-in. App Configuration key operator-object-id."
+  description = "Your Entra object ID: the Key Vault officer roles, the only user assigned to the Rancher sign-in, your data roles on the pipeline, and the owner of the two secure-webhook registrations. It must be the account that applies this root. App Configuration key operator-object-id."
   type        = string
   sensitive   = true
 
