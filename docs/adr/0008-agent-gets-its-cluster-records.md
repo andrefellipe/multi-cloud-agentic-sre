@@ -1,6 +1,6 @@
 # ADR-0008: The agent may get its cluster records in Rancher's own cluster
 
-- Status: Accepted, not yet carried to Azure. `tools/lab/configure_rancher_azure.py` does not create the `agent-cluster-lookup` role; PR 5 of the Azure rebuild decides whether its read server needs it.
+- Status: Accepted for the AWS build; not carried to Azure. On 2026-12-09 the Azure read server (ADR-0022) listed the lab cluster's pods without the `agent-cluster-lookup` role: it looks the cluster up by name through `/v3/clusters`, which the agent's membership of the lab cluster allows, and reads through `/k8s/clusters/<ID>`, not Rancher's own cluster. So on Azure `sre-agent` gets no `local` record, and `tools/skeleton/verify.py` expects `get` on it to answer no.
 - Date: 2026-11-15
 - Requirements: REQ-050 (REQ-050.1)
 

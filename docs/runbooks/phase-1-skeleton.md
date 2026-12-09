@@ -228,6 +228,11 @@ It must print `sre-skeleton`. Until it does, the starter refuses every session s
 
 This is the demo the skeleton must pass (functional-spec.md, "Skeleton acceptance scenario"), and the checkpoint where you sign it off. It needs both pull requests: run it once PR 5b is merged and step 6 is applied. Wait ten minutes after step 9, so that the agent's roles have taken effect.
 
+Two things to check before each run:
+
+- **Rancher is up.** The Rancher host stops every night at 03:00 UTC, and nothing starts it again ([azure-lab.md](azure-lab.md#start-the-rancher-host-after-the-nightly-shutdown)). With it stopped, the read times out and the access reviews cannot run. Start it if it is stopped, and wait for `pong`.
+- **The last run's alert has cleared.** Wait 15 minutes after putting the flag back. The alert resolves only once the error rate has stayed under its threshold for 5 minutes, and the rate looks back 5 minutes, so that takes up to 10. Turned on again before that, the fault continues the same alert, whose incident has already ended, so no new incident is recorded and steps 3 to 6 fail.
+
 ### Setting a demo flag out of band (you)
 
 flagd reads the ConfigMap `flagd-base-flags` in `otel-demo`. These are writes to the cluster, with your own Entra sign-in. First get the cluster's credentials, once per terminal:
@@ -280,7 +285,7 @@ Then put the flag back from Git, and do [the dead-letter check](#after-each-demo
 | 4 | `session_started` is 120 s or less after `alert_fired` | AC3.1.1, REQ-120.2 |
 | 5 | one allowed `k8s_read` call; its ReadCheck listed one pod or more; in Application Insights, the incident's spans hold one `tool_call k8s_read`, the session and its model calls | AC3.1.2, REQ-104 |
 | 6 | the incident is `escalated` with `skeleton_read_done`, after a session that ended `read_ok` | the session's end write |
-| 7 (AC3.1.3) | with the agent's token, 36 access reviews answer as expected: 16 no in the lab cluster; in Rancher's own cluster, 18 no and 2 yes; the gateway's catalogue named value holds `k8s_read` alone; the gateway refuses `k8s_patch` as `not_in_catalogue`, and its decision record holds the refusal with the probe's ID | AC3.1.3, BR7.1 to BR7.4, BR9.3, REQ-102, REQ-110 |
+| 7 (AC3.1.3) | with the agent's token, 36 access reviews answer as expected: 16 no in the lab cluster; in Rancher's own cluster, 19 no and 1 yes, the lab cluster's record; the gateway's catalogue named value holds `k8s_read` alone; the gateway refuses `k8s_patch` as `not_in_catalogue`, and its decision record holds the refusal with the probe's ID | AC3.1.3, BR7.1 to BR7.4, BR9.3, REQ-102, REQ-110 |
 | 7 (S16, BR9.2) | a call to the read server without a token gets 401; the read server's authentication admits the gateway's identity and no other; the agent's identity holds no role on the Key Vault or anything in it | REQ-103, REQ-109 |
 
 The verification signs in as you, with your Azure CLI session: it reads the agent's Rancher token from Key Vault, which the coding agent may not (BR7.4). It changes nothing (BR7.3). To check one incident, add `--incident-id <ID>`; if the agent's token cannot look the cluster up by name, add `--rancher-cluster-id <ID>` with the ID Rancher shows.
