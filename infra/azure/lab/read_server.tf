@@ -140,6 +140,13 @@ resource "azapi_resource" "read_server" {
     identity_ids = [local.read_server.identity_id]
   }
 
+  # Azure answers the ingress transport capitalised ("Http"), and an update
+  # would follow on every plan without this, because the gateway's
+  # read-server-url waits for the app's address. Its values do not depend on
+  # letter case. Set on 2026-12-08, after the first lab apply; one update of
+  # the app records it, and plans after it are clean.
+  ignore_casing = true
+
   body = {
     properties = {
       environmentId       = azapi_resource.read_server_environment.id
@@ -185,12 +192,9 @@ resource "azapi_resource" "read_server" {
               { name = "RANCHER_TIMEOUT_SECONDS", value = "10" },
             ]
             # TCP, so that no probe needs a path that authentication leaves open.
+            # In the order Azure answers them, by type, so that a plan does
+            # not read the list as changed.
             probes = [
-              {
-                type          = "Startup"
-                tcpSocket     = { port = local.read_server_port }
-                periodSeconds = 3
-              },
               {
                 type          = "Liveness"
                 tcpSocket     = { port = local.read_server_port }
@@ -200,6 +204,11 @@ resource "azapi_resource" "read_server" {
                 type          = "Readiness"
                 tcpSocket     = { port = local.read_server_port }
                 periodSeconds = 10
+              },
+              {
+                type          = "Startup"
+                tcpSocket     = { port = local.read_server_port }
+                periodSeconds = 3
               },
             ]
           }
