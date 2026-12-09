@@ -24,8 +24,8 @@ resource "azurerm_container_registry" "lab" {
   tags = local.tags
 }
 
-# The read server's identity (LC19). It lives here, with its one role, so the
-# role is in place before each rebuild creates the app that pulls with it.
+# The read server's identity (LC19). It lives here, with its two roles, so the
+# roles are in place before each rebuild creates the app that runs as it.
 resource "azurerm_user_assigned_identity" "read_server" {
   name                = "id-read-server"
   resource_group_name = azurerm_resource_group.permanent.name
@@ -47,6 +47,15 @@ resource "azurerm_role_assignment" "project_pulls_images" {
 resource "azurerm_role_assignment" "read_server_pulls_images" {
   scope                = azurerm_container_registry.lab.id
   role_definition_name = "AcrPull"
+  principal_id         = azurerm_user_assigned_identity.read_server.principal_id
+  principal_type       = "ServicePrincipal"
+}
+
+# The read server sends its logs and metrics to appi-sre-lab as itself, which
+# takes Entra sign-ins only (ADR-0024), as each function app's identity does.
+resource "azurerm_role_assignment" "read_server_publishes_telemetry" {
+  scope                = azurerm_application_insights.lab.id
+  role_definition_name = "Monitoring Metrics Publisher"
   principal_id         = azurerm_user_assigned_identity.read_server.principal_id
   principal_type       = "ServicePrincipal"
 }

@@ -21,7 +21,7 @@ from dataclasses import dataclass
 import azure.functions as func
 
 from agents import azure
-from agents.functions.runtime import SERVICE_BUS_CONNECTION, Lazy
+from agents.functions.runtime import SERVICE_BUS_CONNECTION, Lazy, flushed, start_telemetry
 from agents.intake.consumer import ConsumerSettings, IntakeConsumer
 from agents.ledger.ledger import IncidentLedger
 from agents.sweep.sweep import RecoverySweep
@@ -30,6 +30,7 @@ from agents.telemetry import Telemetry
 SWEEP_SCHEDULE = "0 */5 * * * *"
 
 app = func.FunctionApp()
+start_telemetry()
 
 
 @dataclass(frozen=True)
@@ -62,12 +63,14 @@ pipeline = Lazy(build_pipeline, "intake")
     arg_name="message", connection=SERVICE_BUS_CONNECTION, queue_name="%ALERTS_QUEUE%"
 )
 def consume_alert(message: func.ServiceBusMessage) -> None:
-    built = pipeline.get()
-    built.consumer.handle(
-        message.get_body(), queue=built.alerts_queue, delivery_count=message.delivery_count or 1
-    )
+    with flushed():
+        built = pipeline.get()
+        built.consumer.handle(
+            message.get_body(), queue=built.alerts_queue, delivery_count=message.delivery_count or 1
+        )
 
 
 @app.timer_trigger(arg_name="timer", schedule=SWEEP_SCHEDULE, run_on_startup=False)
 def recovery_sweep(timer: func.TimerRequest) -> None:
-    pipeline.get().sweep.run()
+    with flushed():
+        pipeline.get().sweep.run()

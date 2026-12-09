@@ -1,32 +1,127 @@
-"""Structured logs (OD-2) and embedded metrics (OD-3) for the pipeline's components.
+"""Structured logs (OD-2) and metrics (OD-3) for the pipeline's components (ADR-0024).
 
-Logs are JSON lines from the Powertools Logger. Beside the logger's own envelope
-(level, location, message, timestamp, service), a line may carry only the fields
-of OD-2's allow-list: ``component``, ``incident_id``, ``key_prefix``,
+Both are written through OpenTelemetry and exported to Application Insights by
+whichever setup the process has:
+
+- the function apps and the read server call :func:`configure_export` at start;
+  it sets up the Azure Monitor distro, signed in as the app's own identity, for
+  metrics and these logs only;
+- the session calls :func:`export_through_host` once its host has set up
+  telemetry: its records leave through the host's logger provider, and its
+  metrics through a small meter provider of its own.
+
+**Logs.** Each component logs to ``sre.<component>``. A record carries the
+fixed message written in the code, its level, ``component`` and only the fields
+of OD-2's allow-list that are set: ``incident_id``, ``key_prefix``,
 ``session_id``, ``outcome``, ``reason``, ``error_class``, ``duration_ms`` and
 ``attempt``. :meth:`Telemetry.log` accepts nothing else, so a message body, a
-label, a URL or a secret cannot reach a log line by accident (REQ-103.2). The
-message text itself is always a fixed string written in the code.
+label, a URL or a secret cannot reach a record by accident (REQ-103.2). The
+``sre`` logger does not hand its records to the root logger: they are exported
+once, and other libraries' log lines keep the path they have.
 
-Metrics are CloudWatch embedded-metric lines in the namespace ``SreLab/Skeleton``,
-with the dimension ``component`` and, where OD-3 lists it, ``reason``; never an
-incident ID. Each metric is written on its own line as soon as it is counted, so
-a crash later in the invocation loses none.
+**Metrics.** Counters and histograms from the meter ``SreLab/Skeleton``, with
+the attribute ``component`` and, where OD-3 lists it, ``reason``; never an
+incident ID. Every name is in :data:`METRIC_NAMES`: the SDK lowercases an
+instrument's name, and only a view per name exports it as OD-3 writes it. They
+are kept in memory and exported every minute, so a function invocation ends
+with :func:`flush`.
 """
 
 from __future__ import annotations
 
-import functools
 import logging
-import sys
-from typing import Final, Literal, Protocol, TextIO
+import os
+import threading
+import time
+from collections.abc import Mapping
+from typing import Final, Literal, Protocol
 
-from aws_lambda_powertools import Logger
-from aws_lambda_powertools.metrics import MetricUnit, single_metric
+from opentelemetry import metrics
+from opentelemetry._logs import get_logger_provider
+from opentelemetry.instrumentation.logging.handler import LoggingHandler
+from opentelemetry.metrics import Counter, Histogram, Meter, MeterProvider
+from opentelemetry.sdk.metrics.view import View
 
 METRICS_NAMESPACE: Final = "SreLab/Skeleton"
+METRIC_NAMES: Final = frozenset(
+    {
+        "AlertToRecordSeconds",
+        "AlertToSessionSeconds",
+        "AlertsDeadLettered",
+        "AlertsDuplicate",
+        "AlertsReceived",
+        "EnqueueFailures",
+        "IncidentsCreated",
+        "IntakeErrors",
+        "LedgerConflicts",
+        "LedgerWriteFailures",
+        "LedgerWrites",
+        "NoticeFailures",
+        "NoticesSent",
+        "NotificationsEnqueued",
+        "NotificationsRejected",
+        "SessionStartFailures",
+        "SessionsEnded",
+        "SessionsStarted",
+        "StaleSessionsReleased",
+        "StartupErrors",
+        "SweepErrors",
+        "WebhookCallsRefused",
+        "WebhookKeyErrors",
+    }
+)
+"""Every metric the components record. One that is not here is exported in lower case."""
+SESSION_SERVICE_NAME: Final = "session"
+LOGGER_NAME: Final = "sre"
+"""The logger every component's records go through, and the only one exported."""
+
+CONNECTION_STRING_SETTING: Final = "APPLICATIONINSIGHTS_CONNECTION_STRING"
+CLIENT_ID_SETTING: Final = "AZURE_CLIENT_ID"
+NAMESPACE_OPT_IN_SETTING: Final = "APPLICATIONINSIGHTS_METRIC_NAMESPACE_OPT_IN"
+"""The exporter writes a metric's namespace, the meter's name, only when this is ``true``."""
+
+INSTRUMENTED_LIBRARIES: Final = (
+    "azure_sdk",
+    "django",
+    "fastapi",
+    "flask",
+    "httpx",
+    "httpx2",
+    "psycopg2",
+    "requests",
+    "urllib",
+    "urllib3",
+)
+"""Every library the distro instruments unless told not to; all of them are off."""
+
+FLUSH_TIMEOUT_SECONDS: Final = 2.0
 
 Level = Literal["INFO", "WARNING", "ERROR"]
+_LEVELS: Final = {"INFO": logging.INFO, "WARNING": logging.WARNING, "ERROR": logging.ERROR}
+
+_internal = logging.getLogger(__name__)
+"""This module's own problems: never through ``sre``, whose export may be what failed."""
+
+_sre = logging.getLogger(LOGGER_NAME)
+_sre.setLevel(logging.INFO)
+_sre.propagate = False
+
+_meter: Meter = metrics.get_meter(METRICS_NAMESPACE)
+_own_meter_provider: MeterProvider | None = None
+"""The session's metrics-only provider, once :func:`export_through_host` has built it."""
+_instruments_lock = threading.Lock()
+_counters: dict[str, Counter] = {}
+_histograms: dict[str, Histogram] = {}
+_configure_lock = threading.Lock()
+_configured = False
+
+
+def metric_views() -> list[View]:
+    """One view per metric of :data:`METRIC_NAMES`, exporting it under its own name."""
+    return [
+        View(instrument_name=name, meter_name=METRICS_NAMESPACE, name=name)
+        for name in sorted(METRIC_NAMES)
+    ]
 
 
 class MetricSink(Protocol):
@@ -35,31 +130,26 @@ class MetricSink(Protocol):
     def count(self, metric: str, value: int = 1, *, reason: str | None = None) -> None: ...
 
 
-class _StdoutHandler(logging.StreamHandler[TextIO]):
-    """Writes each record to whatever ``sys.stdout`` is at that moment.
-
-    Lambda collects standard output, and a test's capture replaces it per test.
-    """
-
-    def emit(self, record: logging.LogRecord) -> None:
-        self.stream = sys.stdout
-        super().emit(record)
+def _counter(name: str) -> Counter:
+    with _instruments_lock:
+        if name not in _counters:
+            _counters[name] = _meter.create_counter(name, unit="1")
+        return _counters[name]
 
 
-@functools.cache
-def _logger(component: str) -> Logger:
-    """One Powertools Logger per component and process, as Powertools expects."""
-    logger = Logger(service=component, logger_handler=_StdoutHandler())
-    logger.append_keys(component=component)
-    return logger
+def _histogram(name: str) -> Histogram:
+    with _instruments_lock:
+        if name not in _histograms:
+            _histograms[name] = _meter.create_histogram(name, unit="s")
+        return _histograms[name]
 
 
 class Telemetry:
-    """The logs and metrics of one component: ``intake``, ``ledger``, ``notifier``."""
+    """The logs and metrics of one component: ``webhook``, ``intake``, ``ledger``..."""
 
-    def __init__(self, component: str, *, namespace: str = METRICS_NAMESPACE) -> None:
+    def __init__(self, component: str) -> None:
         self.component = component
-        self._namespace = namespace
+        self._logger = logging.getLogger(f"{LOGGER_NAME}.{component}")
 
     def log(
         self,
@@ -75,7 +165,7 @@ class Telemetry:
         duration_ms: int | None = None,
         attempt: int | None = None,
     ) -> None:
-        """Write one log line with only the allow-listed fields that are set."""
+        """Write one log record with only the allow-listed fields that are set."""
         fields = {
             "outcome": outcome,
             "reason": reason,
@@ -86,26 +176,157 @@ class Telemetry:
             "duration_ms": duration_ms,
             "attempt": attempt,
         }
-        extra = {name: value for name, value in fields.items() if value is not None}
-        logger = _logger(self.component)
-        write = {"INFO": logger.info, "WARNING": logger.warning, "ERROR": logger.error}[level]
-        write(message, extra=extra)
+        extra: dict[str, str | int] = {"component": self.component}
+        extra.update({name: value for name, value in fields.items() if value is not None})
+        self._logger.log(_LEVELS[level], message, extra=extra)
 
     def count(self, metric: str, value: int = 1, *, reason: str | None = None) -> None:
         """Count ``value`` occurrences of ``metric``, by ``reason`` when one is given."""
-        self._emit(metric, MetricUnit.Count, value, reason)
+        _counter(metric).add(value, self._attributes(reason))
 
     def seconds(self, metric: str, value: float) -> None:
         """Record a duration in seconds, such as AlertToRecordSeconds."""
-        self._emit(metric, MetricUnit.Seconds, value, None)
+        _histogram(metric).record(value, self._attributes(None))
 
-    def _emit(self, metric: str, unit: MetricUnit, value: float, reason: str | None) -> None:
-        with single_metric(
-            name=metric,
-            unit=unit,
-            value=value,
-            namespace=self._namespace,
-            default_dimensions={"component": self.component},
-        ) as single:
-            if reason is not None:
-                single.add_dimension(name="reason", value=reason)
+    def _attributes(self, reason: str | None) -> dict[str, str]:
+        attributes = {"component": self.component}
+        if reason is not None:
+            attributes["reason"] = reason
+        return attributes
+
+
+def configure_export(
+    environ: Mapping[str, str] | None = None, *, service_name: str | None = None
+) -> bool:
+    """Export metrics and the ``sre`` logs to Application Insights: function apps, read server.
+
+    Reads ``APPLICATIONINSIGHTS_CONNECTION_STRING`` and signs in as the
+    user-assigned identity named by ``AZURE_CLIENT_ID``: the lab's Application
+    Insights takes Entra sign-ins only. Tracing, library instrumentation,
+    performance counters and live metrics stay off (ADR-0024). ``service_name``
+    names the role where Azure does not (the read server; a function app is
+    named by its host).
+
+    Never raises: without the settings, or if the distro refuses, it logs why
+    and returns False, and the component runs without exporting. Only the first
+    successful call in a process sets anything up.
+    """
+    global _configured
+    environ = os.environ if environ is None else environ
+    connection_string = environ.get(CONNECTION_STRING_SETTING, "").strip()
+    client_id = environ.get(CLIENT_ID_SETTING, "").strip()
+    missing = [
+        name
+        for name, value in (
+            (CONNECTION_STRING_SETTING, connection_string),
+            (CLIENT_ID_SETTING, client_id),
+        )
+        if not value
+    ]
+    if missing:
+        _internal.warning("telemetry is not exported: %s not set", ", ".join(missing))
+        return False
+    with _configure_lock:
+        if _configured:
+            return True
+        os.environ[NAMESPACE_OPT_IN_SETTING] = "true"
+        try:
+            from azure.identity import ManagedIdentityCredential
+            from azure.monitor.opentelemetry import configure_azure_monitor
+            from opentelemetry.sdk.resources import SERVICE_NAME, Resource
+
+            options: dict[str, object] = {
+                "connection_string": connection_string,
+                "credential": ManagedIdentityCredential(client_id=client_id),
+                "logger_name": LOGGER_NAME,
+                "disable_tracing": True,
+                "enable_live_metrics": False,
+                "enable_performance_counters": False,
+                "instrumentation_options": {
+                    name: {"enabled": False} for name in INSTRUMENTED_LIBRARIES
+                },
+                "views": metric_views(),
+            }
+            if service_name:
+                options["resource"] = Resource.create({SERVICE_NAME: service_name})
+            configure_azure_monitor(**options)
+        except Exception as error:
+            _internal.error("telemetry export could not be set up: %s", type(error).__name__)
+            return False
+        _configured = True
+        return True
+
+
+def export_through_host(connection_string: str | None) -> None:
+    """The session: export its logs through its host, and its metrics on its own.
+
+    The ``sre`` logs go through the logger provider the host installed. The
+    host builds its meter provider with no views, which would export the
+    metrics in lower case, so with a connection string the session builds a
+    metrics-only provider of its own, with :func:`metric_views`, signed in as
+    the agent's identity, as the host is (ADR-0023). Without one, its metrics
+    are not exported. Call it after the host has set up telemetry; a second call
+    adds nothing.
+    """
+    global _meter, _own_meter_provider
+    os.environ[NAMESPACE_OPT_IN_SETTING] = "true"
+    if not any(isinstance(handler, LoggingHandler) for handler in _sre.handlers):
+        _sre.addHandler(LoggingHandler(logger_provider=get_logger_provider()))
+    if not connection_string or _own_meter_provider is not None:
+        return
+    try:
+        from azure.identity import ManagedIdentityCredential
+        from azure.monitor.opentelemetry.exporter import AzureMonitorMetricExporter
+        from opentelemetry.sdk.metrics import MeterProvider as SdkMeterProvider
+        from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
+        from opentelemetry.sdk.resources import SERVICE_NAME, Resource
+
+        exporter = AzureMonitorMetricExporter(
+            connection_string=connection_string, credential=ManagedIdentityCredential()
+        )
+        provider = SdkMeterProvider(
+            metric_readers=[PeriodicExportingMetricReader(exporter)],
+            views=metric_views(),
+            resource=Resource.create({SERVICE_NAME: SESSION_SERVICE_NAME}),
+        )
+    except Exception as error:
+        _internal.error("session metrics export could not be set up: %s", type(error).__name__)
+        return
+    with _instruments_lock:
+        _own_meter_provider = provider
+        _meter = provider.get_meter(METRICS_NAMESPACE)
+        _counters.clear()
+        _histograms.clear()
+
+
+def _flush_providers(deadline: float) -> None:
+    meters = _own_meter_provider or metrics.get_meter_provider()
+    for provider in (meters, get_logger_provider()):
+        force_flush = getattr(provider, "force_flush", None)
+        if force_flush is None:
+            continue
+        remaining_millis = max(int((deadline - time.monotonic()) * 1000), 0)
+        try:
+            if force_flush(remaining_millis) is False:
+                _internal.warning("telemetry flush timed out: %s", type(provider).__name__)
+        except Exception as error:
+            _internal.warning("telemetry flush failed: %s", type(error).__name__)
+
+
+def flush(timeout_seconds: float = FLUSH_TIMEOUT_SECONDS) -> bool:
+    """Export what is held in memory, waiting at most ``timeout_seconds``.
+
+    Runs the export in its own thread, so a slow ingestion endpoint cannot hold
+    the caller longer than the timeout. Never raises; returns False when the
+    export did not finish in time, which it logs.
+    """
+    deadline = time.monotonic() + timeout_seconds
+    worker = threading.Thread(
+        target=_flush_providers, args=(deadline,), name="telemetry-flush", daemon=True
+    )
+    worker.start()
+    worker.join(timeout_seconds)
+    if worker.is_alive():
+        _internal.warning("telemetry flush did not finish in %.1f s", timeout_seconds)
+        return False
+    return True

@@ -16,7 +16,7 @@ The code of the incident path: the walking skeleton, on Azure. The alert pipelin
 | `session/` | The hosted agent's code: the Responses host and the session it runs | Azure (Foundry) |
 | `investigator/` | The skeleton's one agent: a single read-only look at the cluster through the tool gateway | Azure (Foundry) |
 | `read_server/` | The Kubernetes read server behind the tool gateway: one tool, `k8s_read`, through Rancher | Azure (Container Apps) |
-| `telemetry.py` | Structured logs and metrics, still in the Powertools and embedded-metric format of the AWS build until plan PR 6b ports it | Azure |
+| `telemetry.py` | Structured logs (OD-2) and metrics (OD-3) through OpenTelemetry to Application Insights, signed in with Entra (ADR-0024) | Azure |
 
 The AWS build of November 2026 left the code in plan Step 37 (ADR-0019); Git history keeps it.
 

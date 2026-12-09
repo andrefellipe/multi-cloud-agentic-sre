@@ -26,20 +26,23 @@ AGENTS_FILES = [
     "agents/session/main.py",
 ]
 IMPORTED_BY_THE_FUNCTION_APPS = {
-    "aws-lambda-powertools",
     "azure-cosmos",
     "azure-functions",
     "azure-identity",
     "azure-keyvault-secrets",
+    "azure-monitor-opentelemetry",
     "azure-servicebus",
     "httpx",
     "pydantic",
     "pyjwt",
     "python-ulid",
+    "opentelemetry-api",
+    "opentelemetry-instrumentation-logging",
+    "opentelemetry-sdk",
 }
 """The distributions agents/functions/ imports, directly or through the agents package."""
-BLOCKED_IMPORTS = ("mcp", "anthropic", "agent_framework", "opentelemetry", "azure.monitor")
-"""Modules of what a function app's requirements leave out, and of the other groups."""
+BLOCKED_IMPORTS = ("mcp", "anthropic", "agent_framework", "uvicorn")
+"""Modules of the runtime group, which a function app's requirements leave out."""
 
 
 def sha256(data: bytes) -> str:
@@ -224,23 +227,23 @@ def test_req_112_function_app_package_is_refused_when_it_could_not_run(
     assert [path for folder in "abcdf" for path in (tmp_path / folder).glob("*.zip")] == []
 
 
-def test_req_112_function_app_requirements_are_the_lock_without_what_no_app_imports(
+def test_req_112_function_app_requirements_are_the_lock_main_dependencies(
     package_script: ModuleType,
 ) -> None:
-    """REQ-112.1: a function app's requirements come from uv.lock, pruned of what no app imports.
+    """REQ-112.1: a function app's requirements are uv.lock's main dependencies.
 
     The export takes the main dependencies only, with hashes, and prunes
-    azure-monitor-opentelemetry. Run on this repository's own lock file (no
-    network: --frozen), it pins every distribution the function apps import and
-    none they must not hold.
+    nothing: the apps export their telemetry with azure-monitor-opentelemetry
+    (ADR-0024). Run on this repository's own lock file (no network: --frozen),
+    it pins every distribution the function apps import and none they must not
+    hold.
     """
     intake = app_kind(package_script, "intake")
     arguments = package_script.export_arguments(intake)
     assert arguments[:3] == ["export", "--frozen", "--no-default-groups"]
     assert "--group" not in arguments
     assert "--no-hashes" not in arguments
-    pruned = [arguments[i + 1] for i, value in enumerate(arguments) if value == "--prune"]
-    assert pruned == ["azure-monitor-opentelemetry"]
+    assert "--prune" not in arguments
     exported = subprocess.run(  # noqa: S603 - fixed arguments
         ["uv", *arguments],  # noqa: S607 - uv is what runs the tests
         cwd=REPO_ROOT,
@@ -250,7 +253,7 @@ def test_req_112_function_app_requirements_are_the_lock_without_what_no_app_impo
     ).stdout
     pinned = package_script.required_distributions(exported)
     assert pinned >= IMPORTED_BY_THE_FUNCTION_APPS
-    assert not pinned & (package_script.NEVER_PACKAGED | {"azure-monitor-opentelemetry"})
+    assert not pinned & package_script.NEVER_PACKAGED
     assert exported.count("--hash=sha256:") >= len(pinned)
 
 
@@ -258,9 +261,8 @@ def test_req_112_function_app_requirements_are_the_lock_without_what_no_app_impo
 def test_req_112_function_app_imports_without_what_its_requirements_leave_out(app: str) -> None:
     """REQ-112.1: no function app needs a distribution its requirements leave out.
 
-    In a fresh interpreter where the agent runtime's group and the OpenTelemetry
-    packages cannot be imported, the app's module still imports and declares its
-    functions.
+    In a fresh interpreter where the agent runtime's group cannot be imported,
+    the app's module still imports and declares its functions.
     """
     program = (
         "import importlib, sys\n"

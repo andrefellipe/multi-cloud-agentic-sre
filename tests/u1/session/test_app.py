@@ -127,12 +127,15 @@ def test_req_034_background_start_is_accepted_before_the_read_and_completes_afte
     the response's metadata, and by then ``session_started`` is written. The
     read and the end write run after that answer, and the response completes
     with the ending. The starter's adapter reads the answer as ``accepted``. The
-    host's telemetry is set up with message content off (BR5.6).
+    host's telemetry is set up with message content off (BR5.6), and the
+    session's telemetry is flushed once, when it ends (ADR-0024).
     """
     setups: list[dict[str, Any]] = []
     monkeypatch.setattr(
         "agents.session.app.configure_observability", lambda **kwargs: setups.append(kwargs)
     )
+    flushes: list[str] = []
+    monkeypatch.setattr("agents.session.app.flush", lambda: flushes.append("flushed"))
     foundry, gateway = Foundry([TOOL_USE]), Gateway([(200, "tools-call-listed.json")])
     app = hosted_agent(azure_pipeline, foundry, gateway, observability=True)
     request = open_incident(azure_pipeline)
@@ -158,6 +161,7 @@ def test_req_034_background_start_is_accepted_before_the_read_and_completes_afte
         start, runtime_session_id(request["incident_id"])
     ) == StartAnswer("accepted")
     assert [setup["enable_sensitive_data"] for setup in setups] == [False]
+    assert flushes == ["flushed"]
 
 
 def test_req_104_spans_go_where_the_telemetry_setting_says_signed_in_with_entra(
@@ -169,11 +173,18 @@ def test_req_104_spans_go_where_the_telemetry_setting_says_signed_in_with_entra(
     connection string comes from ``SRE_TELEMETRY_CONNECTION_STRING``, and the
     session sets the host's sign-in to Entra in its own process, because the
     lab's Application Insights refuses the key. Without a connection string the
-    sign-in is left as it was. Message content stays off either way.
+    sign-in is left as it was. Message content stays off either way. Then the
+    session's own logs and metrics are set up behind the host's, with the same
+    connection string (ADR-0024).
     """
     setups: list[dict[str, Any]] = []
     monkeypatch.setattr(
         "agents.session.app.configure_observability", lambda **kwargs: setups.append(kwargs)
+    )
+    exports: list[tuple[int, str | None]] = []
+    monkeypatch.setattr(
+        "agents.session.app.export_through_host",
+        lambda connection_string: exports.append((len(setups), connection_string or None)),
     )
     monkeypatch.delenv("APPLICATIONINSIGHTS_CONNECTION_STRING", raising=False)
     monkeypatch.setenv(AUTH_MODE_VARIABLE, "key")
@@ -192,6 +203,7 @@ def test_req_104_spans_go_where_the_telemetry_setting_says_signed_in_with_entra(
     assert os.environ[AUTH_MODE_VARIABLE] == "Entra"
     assert [setup["connection_string"] or None for setup in setups] == [None, connection]
     assert [setup["enable_sensitive_data"] for setup in setups] == [False, False]
+    assert exports == [(1, None), (2, connection)]
 
 
 def test_req_034_a_start_for_an_escalated_incident_is_ignored_without_a_model_call(

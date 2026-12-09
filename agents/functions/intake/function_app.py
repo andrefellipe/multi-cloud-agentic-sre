@@ -16,13 +16,14 @@ import os
 import azure.functions as func
 
 from agents import azure
-from agents.functions.runtime import Lazy, answer, unavailable
+from agents.functions.runtime import Lazy, answer, flushed, start_telemetry, unavailable
 from agents.intake.consumer import DEFAULT_LAB_TOPIC
 from agents.intake.webhook import AlertWebhook
 from agents.secure_webhook import EntraSigningKeys, GateSettings, SecureWebhookGate
 from agents.telemetry import Telemetry
 
 app = func.FunctionApp(http_auth_level=func.AuthLevel.ANONYMOUS)
+start_telemetry()
 
 
 def build_webhook() -> AlertWebhook:
@@ -40,9 +41,10 @@ webhook = Lazy(build_webhook, "webhook")
 
 @app.route(route="alerts", methods=["POST"])
 def alerts(req: func.HttpRequest) -> func.HttpResponse:
-    try:
-        component = webhook.get()
-    except Exception:  # logged by Lazy; the action group retries on 503
-        return unavailable()
-    result = component.handle(req.headers.get("Authorization"), req.get_body())
-    return answer(result.status_code, result.outcome)
+    with flushed():
+        try:
+            component = webhook.get()
+        except Exception:  # logged by Lazy; the action group retries on 503
+            return unavailable()
+        result = component.handle(req.headers.get("Authorization"), req.get_body())
+        return answer(result.status_code, result.outcome)

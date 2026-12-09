@@ -183,10 +183,12 @@ output "tool_gateway_name" {
 
 # What the lab layer needs to run the read server (infra/azure/lab/read_server.tf).
 output "read_server_configuration" {
-  description = "The read server's identity, registry, audience and allowed caller, and the gateway's named value that the lab layer points at it. IDs, never a secret."
+  description = "The read server's identity, registry, audience and allowed caller, where it sends its telemetry, and the gateway's named value that the lab layer points at it. IDs and the Application Insights connection string, which writes nothing without an Entra sign-in; never a secret."
   sensitive   = true
   value = {
     identity_id             = azurerm_user_assigned_identity.read_server.id
+    identity_client_id      = azurerm_user_assigned_identity.read_server.client_id
+    telemetry_connection    = azurerm_application_insights.lab.connection_string
     registry_login_server   = azurerm_container_registry.lab.login_server
     tenant_id               = data.azurerm_client_config.current.tenant_id
     audience_client_id      = azuread_application.tool_audience["read_server"].client_id

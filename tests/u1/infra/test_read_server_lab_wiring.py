@@ -153,3 +153,30 @@ def test_req_109_read_server_reaches_rancher_privately_from_its_own_subnet() -> 
 
     for path in AZURE.rglob("*.tf"):
         assert "azurerm_nat_gateway" not in without_comments(text(path)), path
+
+
+def test_req_140_read_server_may_send_its_telemetry_as_its_own_identity() -> None:
+    """REQ-140.4, ADR-0024: the permanent layer readies the read server's telemetry.
+
+    It gives the read server's identity Monitoring Metrics Publisher on
+    appi-sre-lab, the role each function app's identity holds there, and hands
+    the lab layer the connection string and that identity's client ID.
+    """
+    permanent = AZURE / "permanent"
+    outputs = without_comments(text(permanent / "outputs.tf"))
+    configuration = block(outputs, 'output "read_server_configuration"')
+    assert assigned(configuration, "telemetry_connection") == (
+        "azurerm_application_insights.lab.connection_string"
+    )
+    assert assigned(configuration, "identity_client_id") == (
+        "azurerm_user_assigned_identity.read_server.client_id"
+    )
+    role = block(
+        without_comments(text(permanent / "registry.tf")),
+        'resource "azurerm_role_assignment" "read_server_publishes_telemetry"',
+    )
+    assert assigned(role, "scope") == "azurerm_application_insights.lab.id"
+    assert quoted(role, "role_definition_name") == "Monitoring Metrics Publisher"
+    assert assigned(role, "principal_id") == (
+        "azurerm_user_assigned_identity.read_server.principal_id"
+    )
