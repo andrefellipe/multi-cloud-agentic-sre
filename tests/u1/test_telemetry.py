@@ -28,6 +28,7 @@ from opentelemetry.sdk.metrics.export import (
     MetricExportResult,
     MetricsData,
 )
+from opentelemetry.sdk.resources import Resource
 
 import agents.telemetry
 from agents.telemetry import (
@@ -38,6 +39,7 @@ from agents.telemetry import (
     METRIC_NAMES,
     METRICS_NAMESPACE,
     NAMESPACE_OPT_IN_SETTING,
+    SESSION_SERVICE_NAME,
     Telemetry,
     configure_export,
     export_through_host,
@@ -140,6 +142,14 @@ def exported_names(batches: Sequence[MetricsData]) -> set[tuple[str, str]]:
         for resource in batch.resource_metrics
         for scope in resource.scope_metrics
         for metric in scope.metrics
+    }
+
+
+def exported_roles(batches: Sequence[MetricsData]) -> set[str]:
+    return {
+        str(resource.resource.attributes.get("service.name"))
+        for batch in batches
+        for resource in batch.resource_metrics
     }
 
 
@@ -435,6 +445,30 @@ def test_req_140_the_session_exports_its_metrics_under_their_own_names(
         (METRICS_NAMESPACE, "SessionsStarted"),
         (METRICS_NAMESPACE, "AlertToSessionSeconds"),
     }
+    assert exported_roles(exporter.batches) == {SESSION_SERVICE_NAME}
+
+
+def test_req_140_the_sessions_metrics_share_the_hosts_role(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """REQ-140.4, ADR-0024: the session's metrics take the resource of the host's logger provider.
+
+    So its metrics and its logs come under one role, the agent's, and not
+    under ``session`` beside the host's own name.
+    """
+    created.clear()
+    monkeypatch.setattr("azure.monitor.opentelemetry.exporter.AzureMonitorMetricExporter", Exported)
+    host = LoggerProvider(resource=Resource.create({"service.name": "sre-skeleton"}))
+    monkeypatch.setattr(agents.telemetry, "get_logger_provider", lambda: host)
+
+    export_through_host(CONNECTION)
+    Telemetry("session").count("SessionsEnded", reason="read_ok")
+    assert flush() is True
+
+    (exporter,) = created
+    assert exported_roles(exporter.batches) == {"sre-skeleton"}
+    assert exported_names(exporter.batches) == {(METRICS_NAMESPACE, "SessionsEnded")}
+    host.shutdown()
 
 
 def test_req_140_a_session_exporter_that_cannot_be_built_is_logged(

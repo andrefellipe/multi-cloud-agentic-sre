@@ -7,6 +7,7 @@ with the trigger's input. The components behind it run on the in-memory fakes;
 
 import ast
 import json
+import os
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -188,15 +189,48 @@ def test_req_140_every_app_starts_its_telemetry_export_when_it_is_loaded(module:
     assert calls == ["start_telemetry"]
 
 
-def test_req_140_start_telemetry_sets_up_the_export_from_the_app_settings(
+@pytest.mark.parametrize(
+    ("site_name", "role"),
+    [("func-sre-intake-x1y2z3", "func-sre-intake-x1y2z3"), ("  ", None), (None, None)],
+)
+def test_req_140_start_telemetry_names_the_role_after_the_app(
+    monkeypatch: pytest.MonkeyPatch, site_name: str | None, role: str | None
+) -> None:
+    """REQ-140.4, ADR-0024: the app's export reads the settings the Functions host is given.
+
+    Its role is the app's site name, the one the host reports its requests
+    under; on Functions the distro's resource detectors name none, so without
+    it every app would be ``unknown_service:python``.
+    """
+    settings = {"APPLICATIONINSIGHTS_CONNECTION_STRING": "InstrumentationKey=placeholder"}
+    if site_name is not None:
+        settings[runtime.SITE_NAME_SETTING] = site_name
+    setups: list[tuple[object, str | None]] = []
+
+    def configure_export(environ: object, *, service_name: str | None) -> bool:
+        setups.append((environ, service_name))
+        return True
+
+    monkeypatch.setattr(runtime, "configure_export", configure_export)
+
+    assert runtime.start_telemetry(settings) is True
+    assert setups == [(settings, role)]
+
+
+def test_req_140_start_telemetry_reads_the_process_environment(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """REQ-140.4: the app's export reads the settings the Functions host is given."""
-    setups: list[str] = []
-    monkeypatch.setattr(runtime, "configure_export", lambda: setups.append("set up") or True)
+    """REQ-140.4: in the app, the settings are the process environment."""
+    monkeypatch.setenv(runtime.SITE_NAME_SETTING, "func-sre-notifier-x1y2z3")
+    setups: list[tuple[object, str | None]] = []
+    monkeypatch.setattr(
+        runtime,
+        "configure_export",
+        lambda environ, *, service_name: setups.append((environ, service_name)) or True,
+    )
 
     assert runtime.start_telemetry() is True
-    assert setups == ["set up"]
+    assert setups == [(os.environ, "func-sre-notifier-x1y2z3")]
 
 
 def test_req_141_pipeline_app_applies_a_redelivered_message_once(
