@@ -186,18 +186,18 @@ Story US2.6. Requirements: REQ-030 to REQ-035, REQ-140, REQ-141, REQ-120.
 
 Stories US3.1, US3.10. Requirements: REQ-034, REQ-050, REQ-102, REQ-104, REQ-106, REQ-107, REQ-108, REQ-121.
 
-- [ ] **Step 30. Business logic - implement.** The session on Microsoft Agent Framework: the fixed instruction, the one `k8s_read` tool through the gateway's MCP endpoint, `AnthropicFoundry` with the managed identity token (BR10.1, retries and `model_unavailable`), the 3-step cap, the end write (BR5).
-- [ ] **Step 31. Business logic - write and run its tests after implementation.** 14 tests against recorded Foundry and gateway responses.
-- [ ] **Step 32. API / endpoint - implement and test.** The hosted agent's entry point, background mode; 4 tests.
-- [ ] **Step 33. Environment/build configuration.** Terraform (`azapi`, API `2025-10-01-preview`) for the Foundry resource with key auth off, its project and the Haiku 5.5, Sonnet 5.5 and Opus 5.5 deployments (version 2, Data Zone Standard), `modelProviderData` from App Configuration through `tools/tf.sh`; the hosted agent's container image (`tools/build/package.py`, pinned by digest) and its deploy script; the tool gateway's Terraform from ADR-0014; `tools/skeleton/verify.py` ported with the denial checks and the direct-call-denied check (S16).
-- [ ] **Step 34. Tests for `verify.py`,** 6 tests.
-- [ ] **Step 35. Documentation and traceability.** `docs/runbooks/phase-1-skeleton.md` rewritten for Azure; REQ citations checked.
-- [ ] **Step 36. PR boundary.** You apply, deploy, and run the skeleton verification command below.
+- [x] **Step 30. Business logic - implement.** The session on Microsoft Agent Framework: the fixed instruction, the one `k8s_read` tool through the gateway's MCP endpoint, `AnthropicFoundry` with the managed identity token (BR10.1, retries and `model_unavailable`), the 3-step cap, the end write (BR5).
+- [x] **Step 31. Business logic - write and run its tests after implementation.** 14 tests against recorded Foundry and gateway responses.
+- [x] **Step 32. API / endpoint - implement and test.** The hosted agent's entry point, background mode; 4 tests.
+- [x] **Step 33. Environment/build configuration.** Terraform (`azapi`, API `2025-10-01-preview`) for the Foundry resource with key auth off, its project and the Haiku 5.5, Sonnet 5.5 and Opus 5.5 deployments (version 2, Data Zone Standard), `modelProviderData` from App Configuration through `tools/tf.sh`; the hosted agent's container image (`tools/build/package.py`, pinned by digest) and its deploy script; the tool gateway's Terraform from ADR-0014; `tools/skeleton/verify.py` ported with the denial checks and the direct-call-denied check (S16).
+- [x] **Step 34. Tests for `verify.py`,** 6 tests.
+- [x] **Step 35. Documentation and traceability.** `docs/runbooks/phase-1-skeleton.md` rewritten for Azure; REQ citations checked.
+- [x] **Step 36. PR boundary.** You apply, deploy, and run the skeleton verification command below.
 
 ### PR 6: `chore/retire-aws-build`
 
-- [ ] **Step 37. Remove** what is left of the AWS build: `agents/aws.py`, any AWS module, tool or test that PR 4 and PR 5 did not replace, and the AWS fixtures in `tests/u1/fixtures/{alertmanager,cloudwatch,lambda,sns,gateway}` that no test uses any more; keep `infra/aws/dns`. The four AWS Terraform roots, `tools/spikes/spike-a/`, the spike B files, `tools/lab/configure_rancher.py`, `tools/lab/rancher_host/put_secret_value.py` and their tests already left in the pull request `chore/retire-aws-infra`, ahead of PR 4 (your decision of 2026-12-07, repository ADR-0019). Drop `boto3`, `moto`, `strands-agents` and the AWS Lambda tooling from `pyproject.toml` and regenerate `uv.lock` (moved here from Step 6). Update READMEs.
-- [ ] **Step 38. Run the whole suite and the coverage floor;** PR boundary.
+- [x] **Step 37. Remove** what is left of the AWS build: `agents/aws.py`, any AWS module, tool or test that PR 4 and PR 5 did not replace, and the AWS fixtures in `tests/u1/fixtures/{alertmanager,cloudwatch,lambda,sns,gateway}` that no test uses any more; keep `infra/aws/dns`. The four AWS Terraform roots, `tools/spikes/spike-a/`, the spike B files, `tools/lab/configure_rancher.py`, `tools/lab/rancher_host/put_secret_value.py` and their tests already left in the pull request `chore/retire-aws-infra`, ahead of PR 4 (your decision of 2026-12-07, repository ADR-0019). Drop `boto3`, `moto`, `strands-agents` and the AWS Lambda tooling from `pyproject.toml` and regenerate `uv.lock` (moved here from Step 6). Update READMEs.
+- [x] **Step 38. Run the whole suite and the coverage floor;** PR boundary.
 
 ## Skeleton verification command (for your approval)
 

@@ -1,170 +1,119 @@
 # Code summary: u1-walking-skeleton
 
-u1 is the walking skeleton: an alert in the lab reaches the intake, opens one incident, starts one agent session, and the agent makes one read-only call to Kubernetes through Rancher. It was built in five pull requests, in the plan's order. PRs 0 to 3 are merged and were checked on the live lab. PR 4 is built on the branch `feat/REQ-034-session-rancher-read` and is not committed yet.
+u1 is the walking skeleton. An alert in the lab reaches the intake and opens one incident. The incident starts one agent session, and the agent makes one read-only call to Kubernetes through the tool gateway and Rancher.
+
+It was first built on AWS (PRs #5 to #34, summarized at the end). After ADR-0013 it was rebuilt on Azure in seven planned pull requests, PR 0 to PR 6, plan Steps 1 to 38. All of them are merged; `main` is at `dd03c0d`. You applied and deployed each one from `main`, and the skeleton verification passed on the live lab: 6 of 6 at Step 36, and again after each telemetry change in Step 37.
 
 ## Files
 
-`source-manifest.json` lists all 165 paths u1 created or changed. By pull request:
+`source-manifest.json` lists the 379 paths u1 created, changed or deleted, across both builds. The Azure build, by pull request:
 
-| PR | Merged as | What it added |
+| Plan PR | Merged as | What it added or changed |
 |---|---|---|
-| PR 0, CI checks (#5) | `208feaa` | The three workflows (`python-quality`, `terraform`, `platform-render`), `tools/ci/check_pins.sh` and its assertion script, `tools/ci/check_req_citations.py`, `pyproject.toml`, `uv.lock`, `.python-version`, the `Makefile`, the `agents` package and the smoke test |
-| PR 1, lab VPC, EKS and Rancher (#6) | `855cafa` | `infra/aws/bootstrap`, the base of `infra/aws/permanent` and `infra/aws/lab`, `tools/lab/configure_rancher.py`, `tools/lab/rancher_host/put_secret_value.py`, the runbook `docs/runbooks/phase-1-skeleton.md`, ADR-0005 |
-| Fixes found while applying PR 1 (#8, #9, #10, #12, #14) and ADR-0005 accepted (#7) | `af31ccc`, `a61ed55`, `15fabc4`, `c0b187c`, `aafd743`, `f5efbc7` | Paste-safe runbook steps, the operator's admin binding through Rancher's `/v1` API, waiting for a Ready cluster, logging sessions out, and two permissions of the CI plan role |
-| PR 2, demo, telemetry and alert rule (#11), and #13 | `7b00551`, `7f2a56a` | The Fleet bundles under `platform/`, the Prometheus workspace, the alert manager and rule groups, the `infra/aws/dashboards` root, the Collector's role, ADR-0006 |
-| PR 3, alerts to incident records (#15), with #17 and #19 | `daa2a4f`, `f2ccb00`, `b4f9ef8` | `agents/contracts`, `agents/ledger`, `agents/intake`, `agents/notifier`, `agents/telemetry.py`, `agents/aws.py`, the pipeline's Terraform, `tools/build/package.py`, `tools/lab/replay_dead_letters.py`, then doc corrections and the functions' reserved concurrency |
-| PR 4, the session reads through Rancher | not yet committed | `agents/starter`, `agents/session`, `agents/investigator`, `tools/skeleton/verify.py`; in `permanent`, `session.tf`, `gateway.tf`, `starter.tf` and the read server's certificate; in `lab`, `rancher_mcp.tf` and `templates/rancher-mcp.yaml.tftpl`; changes to `agents/aws.py`, two contracts, `tools/build/package.py` (the runtime package) and `tools/lab/configure_rancher.py`; ADR-0007; the runbook's PR 4 steps, burst test, checks, teardown, rollback and failure guide |
+| PR 0, tool gateway spike | #39 | `tools/spikes/gateway/` (probe, stub server, spike agent, kill switch), its tests, `docs/evidence/gateway-spike/`, ADR-0014 (API Management Consumption chosen) |
+| PR 1, Azure CI and Python stack | #42 | `pyproject.toml` and `uv.lock` with the Azure packages, `.python-version` 3.12, the CI workflows planning Azure through GitHub OIDC, `tools/ci/check_plan.py` |
+| PR 2, lab network, AKS and Rancher | #43, #44, #45 | `infra/azure/bootstrap.sh`, `tools/tf.sh`, `infra/azure/permanent`, `infra/aws/dns` (the DNS delegation), then `infra/azure/lab` and `tools/lab/configure_rancher_azure.py`; ADR-0015 (machine size) |
+| PR 3, demo telemetry and alert rule | #48, #49 | `platform/overlays/azure`, `platform/otel-collector/values-azure.yaml`, the Grafana dashboard, the alert rule and its tests; ADR-0016, ADR-0017 |
+| Between PR 3 and PR 4 | #51 to #59, #61, #62 | Licence and security policy, the guard hook fix, checks over every script and workflow, the forecast-spend alert and the Rancher host's nightly stop, the Azure lab runbook and the ADR index, and the AWS infrastructure removed; ADR-0018, ADR-0019 |
+| PR 4, intake, ledger, starter, notifier, sweep | #63, #64, #65 | `agents/functions/` (four Function apps), `agents/intake/{webhook,consumer}.py`, `agents/secure_webhook.py`, the Cosmos DB ledger store, the starter, notifier and sweep on Azure, `agents/azure.py`, the pipeline's Terraform (Service Bus, Cosmos DB, the Function app module), `tools/lab/replay_dead_letters.py` ported; ADR-0020, ADR-0021 |
+| PR 5, keyless session and Rancher read | #67 to #74 | The Foundry project and Claude deployments, the hosted agent `sre-skeleton` (`agents/session/`, `agents/starter/hosted_agent.py`, `tools/deploy/hosted_agent.py`), the session's gateway client `agents/investigator/tool_gateway.py`, the read server `agents/read_server/` on Container Apps, the gateway's policy `infra/azure/permanent/policies/tool-gateway.xml`, `tools/skeleton/verify.py` for Azure, then fixes found while applying; ADR-0022, ADR-0023 |
+| PR 6, retire the AWS build and port telemetry | #75, #76, #77, #78 | The AWS code, fixtures and packages removed; `agents/telemetry.py` exports logs and metrics through OpenTelemetry, each process under its own role, and the read server gets its telemetry settings; ADR-0024 |
 
-Three files that were in the project before this work were changed:
+Files that were in the project before this work and were changed, each in its own reviewed pull request:
 - `.gitignore`, as the plan said;
-- `docs/runbooks/phase-0.md`, in #8, which made its bootstrap steps safe to paste;
-- `docs/plan.md`, in #17: the corrections to the X-Ray exception, the AC2.2.2 check and the model note.
+- `README.md` (#41, #54, #61, #62, #63) and `CLAUDE.md` (#54), for the move to Azure and the build's progress;
+- `docs/plan.md` (#17), and `docs/runbooks/phase-0.md` (#8), during the AWS build;
+- ADR-0001 and ADR-0004 (#61), with the ADR index.
 
 ## Key implementation decisions
 
-- **The path.** A Prometheus rule fires, the alert manager publishes to the lab topic, and the intake Lambda records the alert in the incident table. When the incident needs a session, the intake puts a start on the session-start queue.
-  - The starter Lambda reads that queue and starts one AgentCore Runtime session per incident. The session ID is `sre-lab-incident-<incident ID>`, so a repeated start reaches the same session.
-  - The session runs a Strands agent whose only tool is the Gateway's `k8s-read___listKubernetesResources`.
-  - The Gateway signs callers in with IAM. It reaches the read server through a managed VPC Lattice endpoint and an internal load balancer. The read server is `rancher-ai-mcp` with `--read-only`, in K3s on the Rancher host, and it reads EKS through Rancher as `sre-agent`.
-  - The session records its result on the incident through the ledger and ends the incident `escalated`.
-- **Contracts** are Pydantic v2 models with a JSON Schema export: C1, C3, C4, C5, C7 and the dead-letter item.
-- **The ledger** keeps incidents, open-incident markers and inbound events in one DynamoDB table.
-  - Each alert is applied in one transaction. Idempotency keys are kept 14 days.
-  - State changes are conditional writes against the state machine.
-  - Writes the ledger cannot make are retried, then dead-lettered.
-- **Nothing is dropped.** Bad notifications, store failures and refused session starts go to the dead-letter queue. A CloudWatch alarm posts a fixed Slack notice with no alert content, and `replay_dead_letters.py` replays each shape safely.
-- **The session**:
-  - its model is named in configuration: Claude Haiku 4.5 through its `us.` inference profile (BR5.9);
-  - its instruction is fixed and holds no incident text;
-  - it takes at most 3 steps, with the PD-5 timeouts;
-  - every model and tool call carries the incident ID on its span;
-  - the ReadCheck evidence comes from the tool's response, never from the model.
-- **The Gateway's catalogue is static, with one tool** (C9), so it never synchronizes and offers no other. ADR-0007 (Accepted) records where the read server runs and why.
-- **Least privilege:**
-  - each workload role names its resources;
-  - the runtime may invoke only the skeleton profile and the model it routes to;
-  - the starter may invoke only the runtime's DEFAULT endpoint;
-  - the Gateway's role may read only the `sre-agent` token's secret;
-  - the coding agent's and CI's roles are refused both Rancher secrets.
-- **Packages are named by the hash of their sources**, so CI plans without them, and an apply stops until the matching packages are built. The runtime is deployed as code from S3: the pinned provider supports it, so no image is built.
-- **Telemetry:**
-  - logs carry only allowed fields;
-  - metrics go to `SreLab/Skeleton` (embedded metric lines from the functions, PutMetricData from the runtime);
-  - spans go to AgentCore Observability and X-Ray.
+- **The path.**
+  1. An Azure Monitor alert rule fires. Its action group calls the intake's secure webhook with an Entra token.
+  2. The intake checks the token and the alert rule's name, answering 401, 403 or 503 when they fail, and puts the notification on the Service Bus queue `alerts` (BR1.1).
+  3. The pipeline app's consumer applies the alert to the ledger in Cosmos DB. When the incident needs a session, it puts a start on the queue `session-starts`.
+  4. The starter app starts one run of the Foundry hosted agent `sre-skeleton` per incident, in background mode.
+  5. The session calls Claude Haiku 5.5 (Data Zone Standard) with its managed identity's Entra token. It makes one `tools/call` of `k8s_read` through API Management.
+  6. The gateway adds the Rancher token from Key Vault and calls the read server. The read server lists the namespace's pods through Rancher as `sre-agent`.
+  7. The session records the result on the incident and ends it `escalated`.
+- **The ledger** keeps one state machine over a store port (`agents/ledger/store.py`), with a Cosmos DB store at Strong consistency.
+- **Nothing is dropped.**
+  - A Python function cannot settle a Service Bus message, so the consumer and the starter raise. The queue's delivery limit then dead-letters the message (ADR-0020).
+  - The notifier posts a fixed notice with no alert content.
+  - `replay_dead_letters.py` replays each kind of dead letter safely.
+- **The tool gateway** is API Management Consumption (ADR-0014).
+  - Its catalogue is static, with one tool.
+  - Its policy refuses by kill switch, method and catalogue before it checks the token (ADR-0022), and logs each refusal with the incident ID (BR9.3).
+  - The kill switch is a named value. Measured on the lab: on in 21 s, off in 9 s (REQ-100).
+- **Only the gateway reaches a tool** (BR9.2).
+  - The read server is our own small MCP server on Container Apps, with one replica.
+  - Container Apps authentication and the server itself admit only the gateway's identity (ADR-0022).
+- **Keyless.**
+  - Foundry has `disableLocalAuth`.
+  - The session takes a token for `https://ai.azure.com/.default` and refuses to start if a key is configured (BR10.1).
+  - The three deployments are Haiku, Sonnet and Opus 5.5, version 2, Data Zone Standard (BR10.2).
+- **Telemetry** (ADR-0024).
+  - Each process exports through OpenTelemetry to `appi-sre-lab`, signed in with Entra.
+  - A metric view per name keeps OD-3's names, which the SDK would otherwise lowercase.
+  - The Function apps report under their site names, and the session under the hosted agent's role.
+  - The hosted agent's own telemetry uses its own setting (ADR-0023).
+- **Infrastructure.**
+  - `bootstrap.sh` makes the state storage, the App Configuration store and CI's read-only plan identity.
+  - `permanent` holds what survives a lab rebuild; `lab` reads `permanent`'s applied outputs.
+  - CI plans each root with the read-only identity. You apply from `main`.
+  - The Rancher host stops nightly at 03:00 UTC, and a forecast-spend alert guards the budget.
 
 ## Tests
 
-Run in the project on 2026-11-14:
+Run in the project on 2026-12-09, on `main` at `dd03c0d` (plan Step 38):
 
-- **`uv run pytest tests/u1 -q`:** 142 passed.
-  - contracts 7, ledger 10, intake 13, notifier 8, starter 7;
-  - session 32 (session 11, Gateway client 15, runtime wiring 4, entry point 2);
-  - AWS clients 5, smoke 1;
-  - tools: CI 11, lab 26, build 4, skeleton verification 18.
-- **u1's coverage command** in `unit-test-instructions.md`: 142 passed, at 94.67% over u1's own code (`agents`, `tools/ci`, `tools/lab`, `tools/build`, `tools/skeleton`).
-  - After the review, at your request, the command was scoped to those paths. Its earlier `--cov=tools` also took in the Phase 0 spike scripts under `tools/spikes/` (#21, outside u1), which `tests/u1` does not run, so it reported 66.46%.
-  - The lowest file is `agents/session/session.py`, at 82%. The runtime entry point `agents/session/main.py` is at 100%, with the two tests added after the review.
-- **The full suite** (`make coverage`, the measure CI enforces): 189 passed, which is u1's 142 plus 47 spike tests, at 91.64% against the 80% floor.
-- **Lint and types:**
-  - `make lint`: Ruff check and format, 81 files;
-  - `make typecheck`: mypy strict, 45 source files.
-  - Both pass.
-- **REQ citations:** all 38 REQ IDs in `tests/u1/req-ids.txt` are cited by a test (`check_req_citations.py`).
+- **`make check`** (the measure CI enforces):
+  - 352 passed, 1 skipped, coverage 91.22% against the 80% floor;
+  - Ruff check and format pass on 121 files, and mypy finds no issues in 68 source files;
+  - the guard hook's assertions: 181 passed;
+  - the pin check's tests: 6 passed.
+- **u1's own command** in `unit-test-instructions.md`, `uv run pytest tests/u1 -q`: 341 passed, 1 skipped. Its coverage command gives 96.29% over u1's code (`agents`, `tools/ci`, `tools/lab`, `tools/build`, `tools/skeleton`).
+- **REQ citations:** all 48 REQ IDs in `tests/u1/req-ids.txt` are cited by a test.
 - **Terraform:**
-  - `fmt -check -recursive` on `infra/aws` passes;
-  - `validate` passes on `permanent` and `lab`;
-  - `terraform test` passes 7 of 7 in `permanent` and 6 of 6 in `lab`. It plans with a mock provider and calls no AWS API.
-- **The pin check** on the read server's manifest finds nothing. PR 4's runtime dependencies are pinned exactly.
-- **Run by the developer agent and not repeated here:**
-  - `make package`: the runtime package is 40 MB zipped and 93 MB unzipped, under AgentCore's limits of 250 and 750 MB;
-  - `uv lock --check`;
-  - `bash -n` on the rendered Rancher user data, with the read server on and off.
+  - `fmt -check -recursive` passes on `infra/azure/permanent`, `infra/azure/lab` and `infra/aws/dns`;
+  - `validate` passes on all three;
+  - CI planned each pull request's Terraform with the read-only identity.
+- **CI on `main` at `dd03c0d`:** `python-quality` passed, including the alert rule test with promtool.
+- **On the live lab:**
+  - the skeleton verification passed 6 of 6 three times: at Step 36, after #76, and after #77 and #78;
+  - the last run took 20.5 s from alert to record and 40.6 s to the session's end, with one read of 25 pods and 36 of 36 access reviews;
+  - 0 dead letters after each run;
+  - the telemetry check passed 6 of 6.
 
 ## Tests written but not executed in this stage
 
-- **The skeleton verification against the lab**, `uv run python -m tools.skeleton.verify --since "$SINCE"`. It ran here against stubs only. A live run needs, first:
-  - the packages built;
-  - `permanent` applied;
-  - the read server's image pushed;
-  - the lab rebuilt and Rancher configured;
-  - the demo fault set.
-
-  Its read and end-write steps also need Bedrock. AWS still blocks model calls for the account (Error 002, support case open), so until that is lifted, sessions end `session_error`.
-- **AC3.1.1 to AC3.1.3 on the live lab**, for the same reason.
-- **A live 200-alert burst.** The plan's burst test runs on 200 recorded alerts (PR 3). A live burst needs a publisher tool that the plan never included; the runbook points to the recorded test.
-- **CI on PR 4.** The PR is not open yet. CI runs the same Python checks, the Terraform plans with the read-only role, and the render checks.
-- **Checks that PR 4 does not affect** were not run again here: ShellCheck and `test-check-pins.sh`, `kustomize build`, `helm template`, `promtool`, and the `bootstrap` and `dashboards` roots. CI runs them.
-- **Agent evaluation scenarios.** None exist yet. The evaluation harness belongs to a later unit, and REQ-151's interim check, `check_req_citations.py`, stands in for it.
+- **The alert rule test, on this machine.** promtool is not installed here, so it was skipped. CI installs promtool and ran it on `main`.
+- **`kustomize build`, `helm template` and ShellCheck** were not run here for Step 38. No pull request in Step 37 changed `platform/` or a shell script, and CI ran them on the pull requests that did.
+- **Agent evaluation scenarios.** None exist yet. The evaluation harness belongs to a later unit, and `check_req_citations.py` stands in for it (REQ-151).
+- **A live 200-alert burst.** The burst test runs on 200 recorded single-alert notifications. A live burst waits for performance validation.
 
 ## Deviations from the plan
 
-PR 1:
-- **No deploy key.** The repository is public, so Fleet reads `platform/` on `main` over HTTPS with no credentials (Step 10 said a deploy key).
-- **A fourth SSM parameter**, `/sre-lab/domain-name`.
-- **The bootstrap layer's local state was lost** before its move to S3. #8 added the import recovery to the runbook.
-- **The script skipped registration on the first run**, because the new cluster record read "active" before it had conditions. The cluster was registered from Rancher's UI, and #10 made the script wait for the Ready condition.
-- **Rancher 2.15 refused the v3 admin binding.** #9 binds the operator through `/v1` with the principal name.
-- **A hand-typed Identity Center user ID was wrong**, and the Grafana role association failed. #10 made the runbook look the ID up from the signed-in name.
-- **#12 and #14, the CI plan role's OIDC subject and two read permissions, were applied from their branches before merge**, at your choice. That is a one-time exception to applying from merged `main`: the required plan check could not pass until the role could be assumed.
+Each is recorded with its reason in the stage diary (`memory.md`), and the larger ones in ADRs:
 
-PR 2:
-- **ADR-0006 removed the demo's flag UI.** You set faults by editing the ConfigMap `flagd-base-flags`.
-- **#13 set the Prometheus workspace in the Collector's values** after PR 2 merged.
-- **#17 corrected the runbook and `docs/plan.md`.**
+- **PR 0:** one app registration was the audience of both the gateway and the stub. The stub ran on Container Apps, not on the Rancher host.
+- **PR 1:** the AWS packages stayed until Step 37, because the code still being ported imported them (your decision of 2026-12-02).
+- **PR 2:** split into 2a and 2b, because `lab` reads `permanent`'s applied state. The Rancher script prints the AKS registration commands for you to run.
+- **Between PR 3 and PR 4:** a hardening run, and the AWS infrastructure removed ahead of PR 4 (ADR-0018, ADR-0019).
+- **PR 4:** Service Bus dead-letters through the queue's delivery limit, and session-start retries are spaced inside the function (ADR-0020). ADR-0021 records nine infrastructure departures: the function apps declared with `azapi`, Cosmos DB at Strong consistency, extra data roles, and globally named resources carrying the subscription's suffix among them.
+- **PR 5:**
+  - split into 5a and 5b, as PR 2 was;
+  - the read server is our own MCP server on Container Apps, not `rancher-ai-mcp` on the Rancher host (ADR-0022);
+  - the session calls the gateway with its own small JSON-RPC client;
+  - the verification runs as `uv run python -m tools.skeleton.verify --settings <(permanent output) --settings <(lab output) --since ...`, not the plan's `tools/skeleton/verify.py --cloud azure`;
+  - fixes found while applying: #68, #69 (ADR-0023), #71, #72, #73, #74.
+- **PR 6:** split into 6a (remove the AWS build) and 6b to 6d (port telemetry, ADR-0024), because porting telemetry needed an apply and redeploys.
+- **Process:** a few edits were made through a shell one-liner, not the file tools. Each is noted in the diary and was checked afterwards.
 
-PR 3 (#15) lists its own departures in its PR body:
-- the intake's role has only GetItem and UpdateItem;
-- the notifier reads metrics on `*`;
-- the secret is named by its ARN pattern;
-- the package is named by a hash;
-- C3 and C7 gain additive fields;
-- there is a new `NotificationsRejected` metric, and no "too many series" alarm;
-- the burst fixtures are generated;
-- there is a schema export module.
+## Open for the skeleton sign-off
 
-#19 set the functions' reserved concurrency (intake 10, notifier 2) after the account's Lambda limit was raised. Step 29 had left it unset until then.
+- The recorded verification command still runs `terraform test` in the four AWS roots, which no longer exist. It needs replacing with one for the Azure build.
+- ADR-0023 is Proposed and ADR-0024 is Proposed; both are deployed and verified.
 
-Between PR 3 and PR 4, the Phase 0 spikes ran. ADR-0002 and ADR-0003 were accepted in #24, so PR 4 started after ADR-0002, as the plan requires. The spike scripts (#21) are outside u1.
+## The earlier AWS build (#5 to #34)
 
-PR 4:
-- **Built before Bedrock access.** Its tests use a stub model and a stub tool. No real model call was made.
-- **`agents/aws.py` now uses botocore's `total_max_attempts`.** PR 3 set `max_attempts`, which botocore counts as retries, so each client made one attempt more than RD-3 says. At your choice after the review, that fix went to its own pull request, #26, which changes the intake's and the notifier's clients. PR 4 builds on it and adds the runtime-start and model clients.
-- **The runtime sends its metrics with PutMetricData**, not embedded metric lines (OD-3), because nothing documents AgentCore collecting embedded metrics from the runtime's output.
-- **The starter's queue mapping runs 5 at once**, matching its reserved 5. `scalability-design.md` asked for 3 only while the account's limit was 10.
-- **Where the read server runs (ADR-0007, Accepted).** It runs in K3s on the Rancher host, with TLS and without `--insecure`. It sits behind a third internal load balancer, the only one that keeps invalid header fields, so `R_token` survives.
-  - The token's secret now holds `{"token": ...}`, the form the Gateway's credential provider reads.
-  - The lab's Rancher cluster ID goes to the SSM parameter `/sre-lab/rancher-cluster-id`.
-  - The image is built once from the pinned commit and pushed to a new ECR repository in `permanent`. It is pulled by digest through Kubernetes' ECR credential provider (v1.31.7, SHA-256 pinned).
-  - A second ACM certificate covers `rancher-mcp.<domain>`.
-- **Choices no design document fixed:**
-  - sessions idle out after 120 s and end after 900 s at most;
-  - `AWS_REGION` is set in the runtime's environment;
-  - the runtime's role can get its own workload-identity token and read its code package;
-  - the Gateway sends application logs only;
-  - `verify.py` waits up to 20 minutes for the incident.
-- **The runtime's log group is created in Terraform**, with 14-day retention. If AgentCore creates the group first, the apply stops there, and the runbook gives the `terraform import` that recovers it.
-- **More tests than the plan named:** Step 33 named 6 and there are 7. Step 35 named 8 and there are 32, across four files. Step 38 named 6 and there are 7 test functions, with 18 cases.
-
-## Not proven until the first apply of PR 4
-
-- The shape of the Gateway target's static tool list, `{"tools": [...]}`. AWS documents only that it follows the MCP specification.
-- That the Gateway's role reads the token from our own secret (the `EXTERNAL` source).
-- That Rancher 2.15.3 with external TLS fills `internal-server-url` and `internal-cacerts`.
-- That K3s v1.36 passes the credential provider's default paths to its kubelet.
-- That AgentCore accepts `AWS_REGION` in the runtime's environment.
-- That `opentelemetry-instrument` is found when the runtime starts.
-- That `sre-agent` can read the cluster record when the server looks the cluster up by ID.
-- The shape of the read server's answer to a pod listing. `agents/investigator/k8s_read.py` reads it as `{"llm": ...}`, and ADR-0002 recorded only that HTTP mode returns `uiContext` beside `llm`. Any other shape ends every read `read_failed` (`invalid_response`), so the first live run records a real answer as a test fixture.
-- That AgentCore does not create the runtime's log group before Terraform does. If it does, the apply of `permanent` stops, and runbook step 14 imports the group.
-
-The runbook's "When something fails" section says what to check for most of these.
-
-## Decisions after the review
-
-- **ADR-0007:** you accepted it as written.
-- **The `agents/aws.py` retry fix:** moved to its own pull request, #26, to be merged before PR 4.
-- **A live 200-alert burst:** not in u1. The recorded burst test stays. A live burst waits for performance validation.
-- **The review's minor points:**
-  - u1's coverage command is scoped to u1's own code;
-  - the two items above join the unproven list;
-  - `agents/session/main.py` has tests.
+The first build ran the same path on AWS: SNS, Lambda, DynamoDB and AgentCore, with the read server on the Rancher host behind AgentCore Gateway. It was applied and partly verified, 3 of 5 steps, until Bedrock access was declined on 2026-11-21. ADR-0013 moved the system to Azure, and PR 6 and #62 removed what was left of it. Its decisions and departures are in ADR-0002 to ADR-0009 and in this stage's records up to #34.
