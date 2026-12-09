@@ -9,22 +9,21 @@
   repository's ``agents`` package beside them, and ``requirements.txt``. The
   dependencies are not inside: Azure installs them from ``requirements.txt`` when
   you deploy with a remote build, which is what Microsoft asks for with Python on
-  Flex Consumption (``tools/deploy/functions.md``). boto3 and
-  azure-monitor-opentelemetry are pruned from their requirements, with everything
-  only they need;
+  Flex Consumption (``tools/deploy/functions.md``). azure-monitor-opentelemetry,
+  which no function app imports, is pruned from their requirements, with
+  everything only it needs;
 - ``session`` and ``read-server``: the build context of a container image, the
   hosted agent's (LC6, ``python -m agents.session.main`` on port 8088) and the
   read server's (LC19, ``python -m agents.read_server.server`` on port 8080). Each
   is a folder with a ``Dockerfile``, ``requirements.txt`` and the ``agents``
-  package. Its requirements add the ``runtime`` group and prune what only the AWS
-  build used. The Dockerfile starts from a base image pinned by digest, installs
-  the requirements as binary wheels only, every hash required, with no other
-  dependency, and runs as a user that is not root. You build it in the registry
-  for linux/amd64 and deploy the digest the registry reports, never a tag
-  (``docs/runbooks/phase-1-skeleton.md``).
+  package. Its requirements add the ``runtime`` group. The Dockerfile starts from
+  a base image pinned by digest, installs the requirements as binary wheels only,
+  every hash required, with no other dependency, and runs as a user that is not
+  root. You build it in the registry for linux/amd64 and deploy the digest the
+  registry reports, never a tag (``docs/runbooks/phase-1-skeleton.md``).
 
 Every ``requirements.txt`` is exported from ``uv.lock`` with every version pinned
-and every hash, and none may name a distribution only the AWS build used.
+and every hash, and none may name a distribution of the retired AWS build.
 
 ``make package`` runs this script. CI's python-quality job runs it on every pull
 request and on ``main``, and prints the manifests; you compare yours with them
@@ -79,22 +78,18 @@ ZIP_EPOCH: Final = 315_532_800
 """1980-01-01T00:00:00Z: a zip archive cannot hold an earlier time."""
 REQUIREMENTS: Final = "requirements.txt"
 DOCKERFILE: Final = "Dockerfile"
-PRUNED_FROM_FUNCTION_APPS: Final = ("boto3", "azure-monitor-opentelemetry")
-"""Main dependencies no function app imports, left out with everything only they need.
-
-boto3 is the AWS build's, until it is removed (plan PR 6).
-"""
-PRUNED_FROM_IMAGES: Final = (
-    "boto3",
-    "strands-agents",
-    "bedrock-agentcore",
-    "aws-opentelemetry-distro",
-)
-"""What only the AWS build used, until plan PR 6 removes it from the project."""
+PRUNED_FROM_FUNCTION_APPS: Final = ("azure-monitor-opentelemetry",)
+"""Main dependencies no function app imports, left out with everything only they need."""
 NEVER_PACKAGED: Final = frozenset(
     {"boto3", "botocore", "moto", "strands-agents", "bedrock-agentcore", "aws-opentelemetry-distro"}
 )
-"""Distributions no package's requirements may name: the build fails if one does."""
+"""Distributions of the retired AWS build (plan Step 37), which no package's requirements
+may name: the build fails if one does.
+
+None is in ``uv.lock`` any more. The check stays so that none comes back unnoticed,
+for instance through a dependency's extra (``aws-lambda-powertools[aws-sdk]`` would
+bring boto3).
+"""
 REQUIREMENT_NAME: Final = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)==")
 BASE_IMAGE: Final = (
     "python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016"
@@ -140,9 +135,7 @@ def function_app(name: str) -> PackageKind:
 
 def image(name: str, module: str, port: int) -> PackageKind:
     """The build context of the image that runs ``python -m <module>``."""
-    return PackageKind(
-        name, groups=("runtime",), pruned=PRUNED_FROM_IMAGES, module=module, port=port
-    )
+    return PackageKind(name, groups=("runtime",), module=module, port=port)
 
 
 FUNCTION_APPS: Final = tuple(

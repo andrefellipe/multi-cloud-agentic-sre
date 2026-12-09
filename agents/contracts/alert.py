@@ -10,26 +10,17 @@ dead-letter record says what was wrong:
    Prometheus labels (BR1.3).
 
 :meth:`AlertRecord.from_common_alert` then normalizes it to what the skeleton
-keeps. The common alert schema carries no Prometheus fingerprint, so
-:func:`derive_fingerprint` builds one from the alert rule's resource ID and the
-alert's labels (BR2.1); the firing and the resolved notification of one alert
-therefore share it. The mapping follows the documented schema; assumption A-01
-stays open until a real notification from the lab is recorded as a fixture.
+keeps: the labels cut to 256 characters (BR1.4), the status from the monitor
+condition, a flag on a start time that cannot be right (BR1.7), and the
+idempotency key (BR2.1). The common alert schema carries no Prometheus
+fingerprint, so :func:`derive_fingerprint` builds one from the alert rule's
+resource ID and the alert's labels (BR2.1); the firing and the resolved
+notification of one alert therefore share it. The mapping follows the documented
+schema; assumption A-01 stays open until a real notification from the lab is
+recorded as a fixture.
 
-The Alertmanager shape of the AWS build is kept below until the last AWS module
-that reads it is removed (plan Step 37). The legacy intake reads it in two steps,
-so that one bad alert never blocks the others:
-
-1. :class:`NotificationEnvelope`: the notification's status and its non-empty
-   list of alerts, still unread (BR1.2);
-2. :class:`AlertPayload`: each alert on its own, with its fingerprint, its start
-   time and the five labels the skeleton keeps (BR1.3).
-
-:class:`AlertRecord` is one alert as the intake keeps it: the labels cut to 256
-characters (BR1.4), its own status or the notification's (BR1.6), a flag on a
-start time that cannot be right (BR1.7), and its idempotency key (BR2.1).
-:class:`AlertNotification` is the whole message as C1 defines it, for the JSON
-Schema export.
+:class:`CommonAlertNotification` is also what the JSON Schema export writes for
+C1. The Alertmanager shape the AWS build read left with that build (plan Step 37).
 """
 
 from __future__ import annotations
@@ -79,35 +70,6 @@ class AlertLabels(ContractModel):
     service: NonEmptyStr
     cluster: NonEmptyStr
     cloud: NonEmptyStr
-
-
-class AlertPayload(ContractModel):
-    """One alert of a notification (contract C1). Annotations and other fields are ignored."""
-
-    labels: AlertLabels
-    starts_at: Instant = Field(alias="startsAt")
-    fingerprint: NonEmptyStr
-    status: AlertStatus | None = None
-
-
-class AlertNotification(ContractModel):
-    """A whole alert notification, as contract C1 defines it."""
-
-    receiver: NonEmptyStr
-    status: AlertStatus
-    alerts: tuple[AlertPayload, ...] = Field(min_length=1)
-
-
-class NotificationEnvelope(ContractModel):
-    """The first step of reading a notification: its status and its alerts, still unread.
-
-    A message that is not JSON, or lacks the status or a non-empty list of alerts,
-    fails here and is dead-lettered whole (BR1.2). Each alert is then read on its
-    own with :class:`AlertPayload` (BR1.3).
-    """
-
-    status: AlertStatus
-    alerts: tuple[JsonValue, ...] = Field(min_length=1)
 
 
 class MonitorCondition(StrEnum):
@@ -260,29 +222,16 @@ class AlertRecord(ContractModel):
         return self.idempotency_key[:KEY_PREFIX_LENGTH]
 
     @classmethod
-    def from_payload(
-        cls, payload: AlertPayload, notification_status: AlertStatus, received_at: datetime
-    ) -> AlertRecord:
-        """Reduce one C1 alert to what the skeleton keeps.
-
-        - BR1.4: the five labels are kept, each cut to 256 characters, and every
-          cut label is named in ``truncated_labels``.
-        - BR1.6: the alert's own status, or the notification's when it has none.
-        - BR1.7: the start time is kept, and flagged when it cannot be right.
-        - BR2.1: the key comes from the fingerprint, the start time and the status.
-        """
-        status = payload.status or notification_status
-        return cls._build(
-            payload.labels, payload.fingerprint, payload.starts_at, status, received_at
-        )
-
-    @classmethod
     def from_common_alert(cls, alert: CommonAlert, received_at: datetime) -> AlertRecord:
         """Normalize one Azure Monitor alert to what the skeleton keeps (C1, A-01).
 
-        The same rules as :meth:`from_payload`; the fingerprint is derived
-        (BR2.1), the start time is ``firedDateTime``, which a resolved
-        notification repeats, and the status comes from ``monitorCondition``.
+        - BR1.4: the five labels are kept, each cut to 256 characters, and every
+          cut label is named in ``truncated_labels``.
+        - The status comes from ``monitorCondition``.
+        - BR1.7: the start time is ``firedDateTime``, which a resolved
+          notification repeats; it is kept, and flagged when it cannot be right.
+        - BR2.1: the fingerprint is derived, and the key comes from the
+          fingerprint, the start time and the status.
         """
         essentials = alert.essentials
         return cls._build(

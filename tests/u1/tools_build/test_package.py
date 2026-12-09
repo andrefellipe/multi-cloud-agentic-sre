@@ -38,21 +38,7 @@ IMPORTED_BY_THE_FUNCTION_APPS = {
     "python-ulid",
 }
 """The distributions agents/functions/ imports, directly or through the agents package."""
-AWS_ONLY_IMPORTS = ("boto3", "botocore", "s3transfer", "moto", "strands", "bedrock_agentcore")
-"""Modules of what only the AWS build used, which no image's requirements hold."""
-BLOCKED_IMPORTS = (
-    "boto3",
-    "botocore",
-    "s3transfer",
-    "moto",
-    "strands",
-    "bedrock_agentcore",
-    "mcp",
-    "anthropic",
-    "agent_framework",
-    "opentelemetry",
-    "azure.monitor",
-)
+BLOCKED_IMPORTS = ("mcp", "anthropic", "agent_framework", "opentelemetry", "azure.monitor")
 """Modules of what a function app's requirements leave out, and of the other groups."""
 
 
@@ -241,12 +227,12 @@ def test_req_112_function_app_package_is_refused_when_it_could_not_run(
 def test_req_112_function_app_requirements_are_the_lock_without_what_no_app_imports(
     package_script: ModuleType,
 ) -> None:
-    """REQ-112.1: a function app's requirements come from uv.lock, pruned of the AWS build's.
+    """REQ-112.1: a function app's requirements come from uv.lock, pruned of what no app imports.
 
-    The export takes the main dependencies only, with hashes, and prunes boto3
-    and azure-monitor-opentelemetry. Run on this repository's own lock file
-    (no network: --frozen), it pins every distribution the function apps import
-    and none they must not hold.
+    The export takes the main dependencies only, with hashes, and prunes
+    azure-monitor-opentelemetry. Run on this repository's own lock file (no
+    network: --frozen), it pins every distribution the function apps import and
+    none they must not hold.
     """
     intake = app_kind(package_script, "intake")
     arguments = package_script.export_arguments(intake)
@@ -254,7 +240,7 @@ def test_req_112_function_app_requirements_are_the_lock_without_what_no_app_impo
     assert "--group" not in arguments
     assert "--no-hashes" not in arguments
     pruned = [arguments[i + 1] for i, value in enumerate(arguments) if value == "--prune"]
-    assert pruned == ["boto3", "azure-monitor-opentelemetry"]
+    assert pruned == ["azure-monitor-opentelemetry"]
     exported = subprocess.run(  # noqa: S603 - fixed arguments
         ["uv", *arguments],  # noqa: S607 - uv is what runs the tests
         cwd=REPO_ROOT,
@@ -272,9 +258,9 @@ def test_req_112_function_app_requirements_are_the_lock_without_what_no_app_impo
 def test_req_112_function_app_imports_without_what_its_requirements_leave_out(app: str) -> None:
     """REQ-112.1: no function app needs a distribution its requirements leave out.
 
-    In a fresh interpreter where boto3, botocore, moto, the agent runtime's
-    group and the OpenTelemetry packages cannot be imported, the app's module
-    still imports and declares its functions.
+    In a fresh interpreter where the agent runtime's group and the OpenTelemetry
+    packages cannot be imported, the app's module still imports and declares its
+    functions.
     """
     program = (
         "import importlib, sys\n"
@@ -368,19 +354,17 @@ def test_req_112_image_context_holds_a_pinned_dockerfile_the_code_and_hashed_req
 def test_req_112_image_requirements_are_the_lock_with_the_runtime_and_without_aws(
     package_script: ModuleType, name: str
 ) -> None:
-    """REQ-112.1, REQ-107: an image's requirements add the runtime group and drop the AWS build.
+    """REQ-112.1, REQ-107: an image's requirements are the main dependencies and the runtime group.
 
-    Run on this repository's own lock file (no network: --frozen), the export
-    pins Agent Framework, the Anthropic SDK, the Responses host, mcp and
-    uvicorn, every one with its hash, and no distribution only the AWS build
-    used. In a fresh interpreter where those cannot be imported, the image's
-    module still imports.
+    Nothing is pruned. Run on this repository's own lock file (no network:
+    --frozen), the export pins Agent Framework, the Anthropic SDK, the Responses
+    host, mcp and uvicorn, every one with its hash, and no distribution of the
+    retired AWS build. In a fresh interpreter, the image's module imports.
     """
     kind = app_kind(package_script, name)
     arguments = package_script.export_arguments(kind)
     assert arguments[arguments.index("--group") + 1] == "runtime"
-    pruned = [arguments[i + 1] for i, value in enumerate(arguments) if value == "--prune"]
-    assert pruned == ["boto3", "strands-agents", "bedrock-agentcore", "aws-opentelemetry-distro"]
+    assert "--prune" not in arguments
 
     exported = subprocess.run(  # noqa: S603 - fixed arguments
         ["uv", *arguments],  # noqa: S607 - uv is what runs the tests
@@ -402,12 +386,7 @@ def test_req_112_image_requirements_are_the_lock_with_the_runtime_and_without_aw
     assert not pinned & package_script.NEVER_PACKAGED
     assert exported.count("--hash=sha256:") >= len(pinned)
 
-    program = (
-        "import importlib, sys\n"
-        f"for blocked in {AWS_ONLY_IMPORTS!r}:\n"
-        "    sys.modules[blocked] = None\n"
-        f"importlib.import_module({kind.module!r})\n"
-    )
+    program = f"import importlib\nimportlib.import_module({kind.module!r})\n"
     done = subprocess.run(  # noqa: S603 - this interpreter, a fixed program
         [sys.executable, "-c", program], cwd=REPO_ROOT, check=False, capture_output=True, text=True
     )
