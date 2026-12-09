@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 
 import azure.functions as func
@@ -17,16 +18,25 @@ SERVICE_BUS_CONNECTION = "ServiceBusConnection"
 namespace and the managed identity (``ServiceBusConnection__fullyQualifiedNamespace``,
 ``__credential`` and ``__clientId``). There is no connection string."""
 
+SITE_NAME_SETTING = "WEBSITE_SITE_NAME"
+"""The app's own name, which the platform sets. The Functions host reports its
+requests under it, and the app's metrics and logs take it as their role."""
 
-def start_telemetry() -> bool:
+
+def start_telemetry(environ: Mapping[str, str] | None = None) -> bool:
     """Export the app's metrics and ``sre`` logs to Application Insights (ADR-0024).
 
     Called once, when the host imports the app. It reads the
     ``APPLICATIONINSIGHTS_CONNECTION_STRING`` the host itself uses and signs in
-    as ``AZURE_CLIENT_ID``. It never raises, so a missing setting cannot stop the
-    host from indexing the functions; it is logged instead.
+    as ``AZURE_CLIENT_ID``. It names the role after the app
+    (``WEBSITE_SITE_NAME``), as the host names its requests: on Functions, the
+    distro's own resource detectors name no role, and the four apps would share
+    ``unknown_service:python``. It never raises, so a missing setting cannot
+    stop the host from indexing the functions; it is logged instead.
     """
-    return configure_export()
+    environ = os.environ if environ is None else environ
+    site_name = environ.get(SITE_NAME_SETTING, "").strip()
+    return configure_export(environ, service_name=site_name or None)
 
 
 @contextmanager

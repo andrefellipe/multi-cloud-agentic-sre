@@ -39,12 +39,13 @@ Three more facts about the export:
    - it signs in as the app's user-assigned identity (`ManagedIdentityCredential` with `AZURE_CLIENT_ID`);
    - it collects logs from the `sre` logger only;
    - it exports metrics and logs only. Tracing, library instrumentation, performance counters and live metrics are off;
-   - it is given the metric views.
+   - it is given the metric views;
+   - it names its role (`service.name`): the read server `read-server`, and each function app its site name (`WEBSITE_SITE_NAME`), the name the host reports its own requests under. On Functions, the distro's resource detectors name no role: its App Service detector leaves Functions to a Functions detector that is not among its defaults. The four apps would otherwise all report as `unknown_service:python`, as they did at the first deployment.
 
    The Functions host stays in its default mode, and `PYTHON_APPLICATIONINSIGHTS_ENABLE_TELEMETRY` stays unset. Without a connection string, nothing is exported and the component still runs.
 3. **The session adds to its host's setup.**
    - **Logs.** It puts a log handler on `sre` that uses the logger provider its host installed, so its records leave through the host's export.
-   - **Metrics.** The host's meter provider has no views, so the session builds a metrics-only provider of its own, with the views. It exports to the same connection string, signed in as the agent's identity, as the host does (ADR-0023). It holds only the session's own instruments, so nothing is exported twice.
+   - **Metrics.** The host's meter provider has no views, so the session builds a metrics-only provider of its own, with the views. It exports to the same connection string, signed in as the agent's identity, as the host does (ADR-0023). It holds only the session's own instruments, so nothing is exported twice. It takes the resource of the host's logger provider, so the session's metrics and logs share the agent's role.
 4. **Flushing.**
    - Each function invocation ends by flushing metrics and logs. The flush is bounded at 2 seconds and never fails the invocation.
    - The session flushes when a session ends.
@@ -76,12 +77,15 @@ Three more facts about the export:
 - **A count can still be lost.** A process that crashes between a count and its flush loses that count; an embedded-metric line would not have been lost.
 - **The function apps' records are not tied to the host's request records** by operation ID. The incident ID on each log line is the link.
 - **Volume stays small.** The metrics are a few series, aggregated each minute, and the logs are the lines written today. The demo-log-volume panel shows any change against REQ-130.2's 0.2 GB a day.
+- **The session's log lines carry more than OD-2's fields.** The host's logger provider adds its own attributes to every record it exports, the session's included: the agent server's request, response and session IDs, the agent's name and version, and the Foundry project, tenant and user IDs. They stay in `appi-sre-lab`, as the host's own records do. The function apps' and the read server's lines carry OD-2's fields alone.
+- **The exporter reports its own deliveries.** The Azure Monitor exporter sends counts of the items it delivered, dropped and retried to `appi-sre-lab`, and with the namespace opt-in they appear under a namespace named after its module. They are a few series a process, and show whether telemetry is being lost.
 - **Alerts on these metrics are not built yet.** Only the dead-letter alert of OD-4 is built in u1. A metric alert can split by a custom metric's dimensions only when `appi-sre-lab` has alerting on custom metric dimensions turned on, a choice left for when those alerts are built.
 - **Watch at the check after deployment:**
-  - `AppMetrics` rows for `AlertsReceived` and `AlertToRecordSeconds` with the namespace `SreLab/Skeleton` and `component` set;
+  - `AppMetrics` rows for `AlertsReceived` and `AlertToRecordSeconds`, under these names, with `component` set, and under the role of the process that recorded them;
+  - `SreLab/Skeleton` among the metric namespaces of `appi-sre-lab`, which Metrics Explorer's namespace picker shows. `AppMetrics` has no namespace column, so the namespace cannot be seen in Log Analytics;
   - `AppTraces` rows from the intake with `component` and `incident_id` in their properties;
   - the read server's lines in `AppTraces` instead of its console logs.
 
 ## AI involvement
 
-Claude read the code, the u1 monitoring design, Microsoft's Functions OpenTelemetry page and the source of the locked host, distro and exporter packages. It proposed this decision and the options it rejects. The person chose to port the telemetry in its own pull request after the AWS removal, and approved the first draft. While building it, Claude found that the SDK lowercases metric names and offered two ways out. The person chose to keep OD-3's names, which changed point 3: the session builds its own meter provider. Whether this record is accepted is the person's call at review.
+Claude read the code, the u1 monitoring design, Microsoft's Functions OpenTelemetry page and the source of the locked host, distro and exporter packages. It proposed this decision and the options it rejects. The person chose to port the telemetry in its own pull request after the AWS removal, and approved the first draft. While building it, Claude found that the SDK lowercases metric names and offered two ways out. The person chose to keep OD-3's names, which changed point 3: the session builds its own meter provider. The first deployment, checked on 2026-12-09, showed the names, values, components and incident IDs as intended, and two things this record had missed, which Claude then fixed and wrote into points 2 and 3: the function apps reported under no role of their own, and the session's metrics under a role other than its logs'. The same check found that `AppMetrics` keeps no namespace, which corrected the list of what to watch. Whether this record is accepted is the person's call at review.

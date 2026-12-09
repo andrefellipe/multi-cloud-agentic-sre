@@ -72,6 +72,7 @@ METRIC_NAMES: Final = frozenset(
 )
 """Every metric the components record. One that is not here is exported in lower case."""
 SESSION_SERVICE_NAME: Final = "session"
+"""The session's role when its host's logger provider carries no resource."""
 LOGGER_NAME: Final = "sre"
 """The logger every component's records go through, and the only one exported."""
 
@@ -204,8 +205,8 @@ def configure_export(
     user-assigned identity named by ``AZURE_CLIENT_ID``: the lab's Application
     Insights takes Entra sign-ins only. Tracing, library instrumentation,
     performance counters and live metrics stay off (ADR-0024). ``service_name``
-    names the role where Azure does not (the read server; a function app is
-    named by its host).
+    names the role where Azure does not: the read server, and each function
+    app, which passes its site name.
 
     Never raises: without the settings, or if the distro refuses, it logs why
     and returns False, and the component runs without exporting. Only the first
@@ -264,14 +265,17 @@ def export_through_host(connection_string: str | None) -> None:
     host builds its meter provider with no views, which would export the
     metrics in lower case, so with a connection string the session builds a
     metrics-only provider of its own, with :func:`metric_views`, signed in as
-    the agent's identity, as the host is (ADR-0023). Without one, its metrics
-    are not exported. Call it after the host has set up telemetry; a second call
-    adds nothing.
+    the agent's identity, as the host is (ADR-0023). It takes the resource of
+    the host's logger provider, so the session's metrics and logs share the
+    host's role; a host with none leaves the role ``session``. Without a
+    connection string, its metrics are not exported. Call it after the host has
+    set up telemetry; a second call adds nothing.
     """
     global _meter, _own_meter_provider
     os.environ[NAMESPACE_OPT_IN_SETTING] = "true"
+    host_loggers = get_logger_provider()
     if not any(isinstance(handler, LoggingHandler) for handler in _sre.handlers):
-        _sre.addHandler(LoggingHandler(logger_provider=get_logger_provider()))
+        _sre.addHandler(LoggingHandler(logger_provider=host_loggers))
     if not connection_string or _own_meter_provider is not None:
         return
     try:
@@ -281,13 +285,19 @@ def export_through_host(connection_string: str | None) -> None:
         from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
         from opentelemetry.sdk.resources import SERVICE_NAME, Resource
 
+        host_resource = getattr(host_loggers, "resource", None)
+        resource = (
+            host_resource
+            if isinstance(host_resource, Resource)
+            else Resource.create({SERVICE_NAME: SESSION_SERVICE_NAME})
+        )
         exporter = AzureMonitorMetricExporter(
             connection_string=connection_string, credential=ManagedIdentityCredential()
         )
         provider = SdkMeterProvider(
             metric_readers=[PeriodicExportingMetricReader(exporter)],
             views=metric_views(),
-            resource=Resource.create({SERVICE_NAME: SESSION_SERVICE_NAME}),
+            resource=resource,
         )
     except Exception as error:
         _internal.error("session metrics export could not be set up: %s", type(error).__name__)
