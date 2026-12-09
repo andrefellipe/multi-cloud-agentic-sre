@@ -9,9 +9,8 @@ it read has changed since (BR3.8). The ledger then starts a new attempt.
 Every write of one commit concerns one service, so a store that partitions by
 ``service`` can put them in one transaction.
 
-Stores: :mod:`agents.ledger.cosmos` (Cosmos DB, the incident store of the Azure
-build) and :mod:`agents.ledger.dynamodb` (DynamoDB, kept until the AWS session
-and its tools are ported or removed, plan Step 37).
+The store is :mod:`agents.ledger.cosmos` (Cosmos DB). The AWS build's DynamoDB
+store left the project with the rest of that build (plan Step 37).
 """
 
 from __future__ import annotations

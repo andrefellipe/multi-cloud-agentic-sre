@@ -25,7 +25,7 @@ from typing import Any, Final
 
 from pydantic import BaseModel
 
-from agents.contracts.alert import AlertNotification
+from agents.contracts.alert import CommonAlertNotification
 from agents.contracts.dead_letter import DeadLetterItem
 from agents.contracts.incident import InboundEvent, Incident
 from agents.contracts.notify import NotifyRequest
@@ -33,7 +33,7 @@ from agents.contracts.session import AgentResult, SessionStartRequest
 
 CONTRACT_MODELS: Final[Mapping[str, type[BaseModel]]] = MappingProxyType(
     {
-        "c1-alert-notification": AlertNotification,
+        "c1-alert-notification": CommonAlertNotification,
         "c3-incident": Incident,
         "c3-inbound-event": InboundEvent,
         "c4-session-start-request": SessionStartRequest,

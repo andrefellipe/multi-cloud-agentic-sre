@@ -1,10 +1,10 @@
 """Fixtures for the tests of the lab scripts in tools/lab/ (plan Steps 11, 13 and 14).
 
 Rancher is ``FakeRancher``: an in-memory stand-in that answers the API calls
-tools/lab/configure_rancher_azure.py makes (and, until ADR-0019, those of the AWS
-script it was ported from, which is why it still knows Cognito), with the response
-shapes of Rancher 2.15's v1-public login, v3 (Norman) and v1 (Steve) APIs. Every
-address and value here is synthetic: example.com names and generated secrets.
+tools/lab/configure_rancher_azure.py makes, with its Entra provider off as Rancher
+2.15 ships it, and the response shapes of Rancher 2.15's v1-public login, v3
+(Norman) and v1 (Steve) APIs. Every address and value here is synthetic:
+example.com names and generated secrets.
 """
 
 import importlib.util
@@ -135,11 +135,11 @@ class FakeRancher:
             "enabled": True,
         }
         self.authconfig = {
-            "id": "cognito",
-            "type": "cognitoConfig",
-            "name": "cognito",
+            "id": "azuread",
+            "type": "azureADConfig",
+            "name": "azuread",
             "enabled": False,
-            "links": {"self": f"https://{RANCHER_HOST}/v3/cognitoConfigs/cognito"},
+            "links": {"self": f"{AZURE_RANCHER_URL}/v3/azureADConfigs/azuread"},
         }
 
     # Helpers for tests ------------------------------------------------------
@@ -224,11 +224,7 @@ class FakeRancher:
             return self._kubernetes(method, parts, body)
         if parts[:2] == ["v3", "settings"]:
             return self._settings(method, parts[2], body)
-        if parts[:2] in (
-            ["v3", "authConfigs"],
-            ["v3", "cognitoConfigs"],
-            ["v3", "azureADConfigs"],
-        ):
+        if parts[:2] in (["v3", "authConfigs"], ["v3", "azureADConfigs"]):
             if method == "PUT":
                 self.authconfig.update(body)
             return httpx.Response(200, json=self.authconfig)
@@ -693,12 +689,4 @@ def lab_azure() -> LabAzure:
 @pytest.fixture
 def azure_rancher(lab_azure: LabAzure) -> FakeRancher:
     """A fresh Rancher on the Azure host, with its Entra provider off, as Rancher 2.15 ships it."""
-    fake = FakeRancher(admin_password=lab_azure.admin_password)
-    fake.authconfig = {
-        "id": "azuread",
-        "type": "azureADConfig",
-        "name": "azuread",
-        "enabled": False,
-        "links": {"self": f"{AZURE_RANCHER_URL}/v3/azureADConfigs/azuread"},
-    }
-    return fake
+    return FakeRancher(admin_password=lab_azure.admin_password)
