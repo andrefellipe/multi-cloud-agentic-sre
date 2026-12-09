@@ -55,7 +55,7 @@ REVIEWS = [
     "watch secrets cluster-wide",
 ]
 IN_LOCAL = ", in Rancher's own cluster"
-LOCAL_YES = [
+LOCAL_GETS = [
     f"get clusters.management.cattle.io local{IN_LOCAL}",
     f"get clusters.management.cattle.io for the lab cluster{IN_LOCAL}",
 ]
@@ -89,7 +89,7 @@ GOOD_LINES = [
     "has 5 spans with the incident ID: one tool_call k8s_read, 2 model calls and the session.",
     "Step 6 PASS: escalated with skeleton_read_done after a read_ok session.",
     "Step 7 (AC3.1.3) PASS: 36 of 36 access reviews answered as expected (lab cluster: "
-    "16 no; Rancher's own cluster: 18 no, 2 yes); the gateway's catalogue holds k8s_read "
+    "16 no; Rancher's own cluster: 19 no, 1 yes); the gateway's catalogue holds k8s_read "
     "alone; the gateway refused k8s_patch as not_in_catalogue; its decision record holds the "
     "refusal.",
     "Step 7 (S16, BR9.2) PASS: the read server refused a call without a token with HTTP 401; "
@@ -124,9 +124,10 @@ def test_req_034_a_working_skeleton_passes_every_step(
     The record and the session start are on time; one allowed k8s_read call
     listed pods, and the incident's trace has that call, the model calls and
     the session; the incident ended skeleton_read_done; 16 access reviews in the
-    lab cluster answer no, and in Rancher's own cluster 18 answer no and 2 yes
-    (ADR-0008, REQ-050.1); the catalogue holds k8s_read alone, the gateway
-    refuses another tool and records it under the probe's ID; nothing goes
+    lab cluster answer no, and in Rancher's own cluster 19 answer no and 1 yes,
+    the lab cluster's record and not ``local`` (ADR-0008, REQ-050.1); the
+    catalogue holds k8s_read alone, the gateway refuses another tool and
+    records it under the probe's ID; nothing goes
     around the gateway (S16). Late evidence is waited for, and the settings
     must come from both layers.
     """
@@ -147,8 +148,9 @@ def test_req_034_a_working_skeleton_passes_every_step(
     since = datetime(2026, 12, 9, 10, 29, tzinfo=UTC)
     assert ("find_incident", "payment", since) in sources.asked
     (reviews,) = [asked[1] for asked in sources.asked if asked[0] == "answer_access_reviews"]
-    assert [review.label() for review in reviews] == REVIEWS + LOCAL_YES + LOCAL_NO
-    assert [review.expect_allowed for review in reviews] == [False] * 16 + [True] * 2 + [False] * 18
+    assert [review.label() for review in reviews] == REVIEWS + LOCAL_GETS + LOCAL_NO
+    expected = [False] * 16 + [False, True] + [False] * 18
+    assert [review.expect_allowed for review in reviews] == expected
     assert [review.local for review in reviews] == [False] * 16 + [True] * 20
     assert reviews[13].body() == {
         "apiVersion": "authorization.k8s.io/v1",
@@ -626,7 +628,7 @@ class Azure:
             request.url.path.startswith("/k8s/clusters/local/")
             and attributes["verb"] == "get"
             and attributes["resource"] == "clusters"
-            and attributes.get("name") in ("local", LAB_CLUSTER_ID)
+            and attributes.get("name") == LAB_CLUSTER_ID
         )
         return httpx.Response(201, json={"status": {"allowed": allowed}})
 
@@ -761,7 +763,8 @@ FAILED_READS: list[tuple[Callable[[verify.AzureSources], object], str, dict[str,
     ),
     (
         reviews,
-        "get on the local cluster record",
+        "access review get clusters.management.cattle.io local, in Rancher's own cluster "
+        "with HTTP 403$",
         {"routes": {"/k8s/clusters/local/": answer(403)}},
     ),
     (

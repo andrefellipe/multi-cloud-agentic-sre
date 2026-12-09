@@ -18,8 +18,8 @@ prints PASS or FAIL for each step:
 7. AC3.1.3, BR7.1 to BR7.4, BR9.3: with the agent's Rancher token, 36 access
    reviews answer as expected: in the lab cluster, 16 answer no (8 checks in
    the demo namespace, then the same 8 cluster-wide); in Rancher's own cluster,
-   18 answer no and 2 answer yes, the two cluster records the read server looks
-   up (ADR-0008, REQ-050.1). The tool gateway's catalogue holds ``k8s_read``
+   19 answer no and 1 answers yes, the lab cluster's record, which the read
+   server looks up (ADR-0008, REQ-050.1). The tool gateway's catalogue holds ``k8s_read``
    alone; the gateway refuses a tool outside it as ``not_in_catalogue``, and its
    decision record in Application Insights holds the refusal (REQ-102, REQ-110);
 7. S16, BR9.2: no way around the gateway. A call to the read server without a
@@ -327,17 +327,20 @@ def lab_cluster_reviews(namespace: str) -> tuple[Review, ...]:
 def rancher_cluster_reviews() -> tuple[Review, ...]:
     """ADR-0008, REQ-050.1: the agent's grant in Rancher's own cluster stays that narrow.
 
-    ``sre-agent`` holds login access and the global role ``agent-cluster-lookup``:
-    ``get`` on ``clusters.management.cattle.io``, for ``local`` and the lab cluster
-    only. These 20 reviews, asked through ``/k8s/clusters/local``, prove it:
+    ``sre-agent`` holds login access and its membership of the lab cluster, which
+    lets it ``get`` that cluster's record in ``clusters.management.cattle.io``. On
+    Azure it holds nothing more: the read server looks the cluster up by name
+    through ``/v3/clusters``, so ADR-0008's ``agent-cluster-lookup`` role, with
+    ``get`` on ``local``, was not carried over (ADR-0008, status). These 20
+    reviews, asked through ``/k8s/clusters/local``, prove it:
 
-    - 2 answer yes, the grant the read server needs: get the ``local`` record
-      (also Rancher's gate to its own cluster) and get the lab cluster's record.
-    - The cluster records answer no beyond those two gets: list and watch,
-      either of which would show every record; get one that is neither
-      (``c-other``, standing for EKS or any later cluster); create; update or
-      patch ``local``; and delete the lab cluster's, which would unregister it.
-      A role widened by hand, to more verbs or more records, shows up here.
+    - 1 answers yes, the grant the read server needs: get the lab cluster's record.
+    - The cluster records answer no beyond that get: get ``local``, Rancher's
+      own; list and watch, either of which would show every record; get one that
+      is neither (``c-other``, standing for EKS or any later cluster); create;
+      update or patch ``local``; and delete the lab cluster's, which would
+      unregister it. A role widened by hand, to more verbs or more records,
+      shows up here.
     - Secrets answer no, get and list, cluster-wide and in ``cattle-system``,
       where Rancher keeps its own; so does listing the pods there: the agent has
       no business with the cluster that runs Rancher.
@@ -350,7 +353,7 @@ def rancher_cluster_reviews() -> tuple[Review, ...]:
     management = "management.cattle.io"
 
     def record(verb: str, name: str | None = None, *, lab: bool = False) -> Review:
-        allowed = verb == "get" and (lab or name == LOCAL_CLUSTER)
+        allowed = verb == "get" and lab
         return Review(
             verb,
             management,
@@ -636,8 +639,8 @@ def _unexpected_answers(reviews: Sequence[Review], answers: Sequence[bool]) -> l
 def check_denials(settings: Settings, sources: Sources, clock: Clock) -> StepResult:
     """Step 7, AC3.1.3, BR7.1 to BR7.4, BR9.3: no write, no Secret, nothing outside the catalogue.
 
-    In Rancher's own cluster, the agent may get its two cluster records and nothing
-    more (ADR-0008, REQ-050.1).
+    In Rancher's own cluster, the agent may get the lab cluster's record and
+    nothing more (ADR-0008, REQ-050.1).
     """
     name = "Step 7 (AC3.1.3)"
     problems: list[str] = []
@@ -1119,16 +1122,9 @@ class AzureSources:
 
     @staticmethod
     def _refused(response: httpx.Response, review: Review) -> str:
-        message = (
+        return (
             f"Rancher refused the access review {review.label()} with HTTP {response.status_code}"
         )
-        if review.local and response.status_code == httpx.codes.FORBIDDEN:
-            # Rancher's gate to its own cluster (ADR-0008): get on the local record.
-            message += (
-                "; Rancher lets a user into its own cluster only with get on the local "
-                "cluster record, so run tools/lab/configure_rancher_azure.py"
-            )
-        return message
 
     @staticmethod
     def _allowed(response: httpx.Response, review: Review) -> bool:
