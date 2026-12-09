@@ -180,6 +180,33 @@ def test_req_110_gateway_refuses_before_the_token_check_and_keeps_its_switches()
     assert assigned(workspace, "retention_in_days") == "30"
 
 
+def test_req_100_gateway_never_writes_an_empty_trace_value() -> None:
+    """REQ-100, REQ-110: every refusal is the gateway's own answer, never a 500.
+
+    API Management answers 500 instead of the refusal when a trace value is
+    empty, which is what tools/list, a method with no tool, met under the kill
+    switch on 2026-12-09. So every value a decision record holds is a literal,
+    or a variable whose last word is "none" when the call has nothing for it.
+    """
+    rules = policy()
+    metadata = re.findall(r'<metadata name="(\w+)" value="(.*?)" />', rules)
+    assert len(metadata) == 4 * 5
+    variables = set()
+    for name, value in metadata:
+        variable = re.fullmatch(r'@\(\(string\)context\.Variables\["([a-z-]+)"\]\)', value)
+        if variable is None:
+            assert value, name
+            assert not value.startswith("@"), name
+        else:
+            variables.add(variable.group(1))
+    assert variables == {"incident-id", "logged-method", "logged-tool"}
+    for variable in sorted(variables):
+        found = re.search(rf'<set-variable name="{variable}" value="@\{{(.*?)\}}" />', rules, re.S)
+        assert found is not None, variable
+        last = re.findall(r"return [^;]*;", found.group(1))[-1]
+        assert '"none"' in last, variable
+
+
 def test_req_103_gateway_alone_reads_the_rancher_token_from_key_vault() -> None:
     """REQ-103, SD-4: the Rancher token travels from Key Vault to the read server, nowhere else.
 
