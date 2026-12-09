@@ -509,3 +509,32 @@ def test_req_050_settings_name_rancher_the_caller_and_the_namespaces() -> None:
         ReadServerSettings.from_environ({"ALLOWED_CALLER_OID": GATEWAY_OID})
     with pytest.raises(ValueError, match="https"):
         RancherReader("http://rancher.example.test", "aks-sre-lab")
+
+
+def test_req_140_the_read_server_exports_its_telemetry_as_itself_and_flushes_on_exit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """REQ-140.4, ADR-0024: the export is set up before it serves, under the role ``read-server``.
+
+    When the server stops, even on an error, what it holds is flushed.
+    """
+    import agents.read_server.server as server
+
+    events: list[str] = []
+    monkeypatch.setenv("RANCHER_URL", RANCHER_URL)
+    monkeypatch.setenv("ALLOWED_CALLER_OID", GATEWAY_OID)
+    monkeypatch.setattr(
+        server, "configure_export", lambda *, service_name: events.append(f"export {service_name}")
+    )
+    monkeypatch.setattr(server, "flush", lambda: events.append("flush"))
+
+    def serve(app: Any, **_: Any) -> None:
+        events.append("serve")
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(server.uvicorn, "run", serve)
+
+    with pytest.raises(KeyboardInterrupt):
+        server.main()
+
+    assert events == ["export read-server", "serve", "flush"]

@@ -1,20 +1,46 @@
-"""What the four function apps share: building a component once, and plain answers."""
+"""What the four function apps share: telemetry, building a component once, plain answers."""
 
 from __future__ import annotations
 
 import json
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 
 import azure.functions as func
 
 from agents.contracts.settings import SettingsError
-from agents.telemetry import Telemetry
+from agents.telemetry import Telemetry, configure_export, flush
 
 SERVICE_BUS_CONNECTION = "ServiceBusConnection"
 """The trigger's connection name: the app settings that start with it name the
 namespace and the managed identity (``ServiceBusConnection__fullyQualifiedNamespace``,
 ``__credential`` and ``__clientId``). There is no connection string."""
+
+
+def start_telemetry() -> bool:
+    """Export the app's metrics and ``sre`` logs to Application Insights (ADR-0024).
+
+    Called once, when the host imports the app. It reads the
+    ``APPLICATIONINSIGHTS_CONNECTION_STRING`` the host itself uses and signs in
+    as ``AZURE_CLIENT_ID``. It never raises, so a missing setting cannot stop the
+    host from indexing the functions; it is logged instead.
+    """
+    return configure_export()
+
+
+@contextmanager
+def flushed() -> Iterator[None]:
+    """Ends an invocation by exporting its telemetry, whatever the outcome.
+
+    Metrics are kept in memory between exports, and an idle instance can be
+    removed before the next one. The flush waits at most 2 seconds and never
+    raises (ADR-0024).
+    """
+    try:
+        yield
+    finally:
+        flush()
 
 
 class Lazy[T]:

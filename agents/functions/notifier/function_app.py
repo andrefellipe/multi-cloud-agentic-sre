@@ -24,7 +24,7 @@ import azure.functions as func
 import httpx
 
 from agents import azure
-from agents.functions.runtime import Lazy, answer, unavailable
+from agents.functions.runtime import Lazy, answer, flushed, start_telemetry, unavailable
 from agents.notifier.notifier import Notifier, NotifierSettings
 from agents.secure_webhook import EntraSigningKeys, GateSettings, SecureWebhookGate
 from agents.telemetry import Telemetry
@@ -32,6 +32,7 @@ from agents.telemetry import Telemetry
 SLACK_TIMEOUT_SECONDS = 5
 
 app = func.FunctionApp(http_auth_level=func.AuthLevel.ANONYMOUS)
+start_telemetry()
 
 
 @dataclass(frozen=True)
@@ -64,12 +65,13 @@ endpoint = Lazy(build_endpoint, "notifier")
 
 @app.route(route="notify", methods=["POST"])
 def notify(req: func.HttpRequest) -> func.HttpResponse:
-    try:
-        built = endpoint.get()
-    except Exception:  # logged by Lazy; the action group retries on 503
-        return unavailable()
-    body = req.get_body()
-    verdict = built.gate.admit(req.headers.get("Authorization"), body)
-    if verdict.refusal is not None:
-        return answer(verdict.status_code, verdict.refusal.value)
-    return answer(200, built.notifier.handle(body))
+    with flushed():
+        try:
+            built = endpoint.get()
+        except Exception:  # logged by Lazy; the action group retries on 503
+            return unavailable()
+        body = req.get_body()
+        verdict = built.gate.admit(req.headers.get("Authorization"), body)
+        if verdict.refusal is not None:
+            return answer(verdict.status_code, verdict.refusal.value)
+        return answer(200, built.notifier.handle(body))

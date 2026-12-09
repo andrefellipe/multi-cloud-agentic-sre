@@ -21,6 +21,10 @@ The Rancher token arrives with each call from the gateway, in ``X-Rancher-Token`
 outcome, namespace, count or error kind, duration and incident ID (from the
 gateway's ``X-Sre-Incident-Id``): never a pod name, never the token.
 
+Its logs and metrics go to Application Insights as ``read-server``, signed in as
+its own identity: ``APPLICATIONINSIGHTS_CONNECTION_STRING`` and ``AZURE_CLIENT_ID``
+(ADR-0024). Without them it serves and exports nothing.
+
 Run in its container with ``python -m agents.read_server.server``; it listens on
 port 8080.
 """
@@ -42,7 +46,7 @@ from agents.contracts.incident import ReadErrorKind
 from agents.contracts.k8s_read import TOOL_NAME, PodListing
 from agents.read_server.rancher import RancherReader
 from agents.read_server.settings import ReadServerSettings
-from agents.telemetry import Telemetry
+from agents.telemetry import Telemetry, configure_export, flush
 
 if TYPE_CHECKING:
     from starlette.types import ASGIApp, Receive, Scope, Send
@@ -183,10 +187,18 @@ def create_app(
     return app, server
 
 
+SERVICE_NAME: Final = "read-server"
+"""The role name its telemetry carries in Application Insights."""
+
+
 def main() -> None:
     """Read the settings and serve on port 8080, behind Container Apps authentication."""
+    configure_export(service_name=SERVICE_NAME)
     app, _ = create_app(ReadServerSettings.from_environ(os.environ))
-    uvicorn.run(app, host="0.0.0.0", port=PORT)  # noqa: S104 - in a container behind its ingress
+    try:
+        uvicorn.run(app, host="0.0.0.0", port=PORT)  # noqa: S104 - in a container behind its ingress
+    finally:
+        flush()
 
 
 if __name__ == "__main__":

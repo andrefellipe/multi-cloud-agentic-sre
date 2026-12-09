@@ -5,6 +5,7 @@ with the trigger's input. The components behind it run on the in-memory fakes;
 :meth:`FakeQueue.run` settles Service Bus messages as the host does.
 """
 
+import ast
 import json
 from datetime import timedelta
 from pathlib import Path
@@ -16,6 +17,7 @@ import pytest
 from azure.cosmos.exceptions import CosmosHttpResponseError
 
 from agents.contracts.settings import SettingsError
+from agents.functions import runtime
 from agents.functions.intake import function_app as intake_app
 from agents.functions.notifier import function_app as notifier_app
 from agents.functions.pipeline import function_app as pipeline_app
@@ -137,6 +139,64 @@ def test_req_140_app_that_cannot_start_fails_loudly_and_loses_nothing(
     named = {line["message"].split()[3] for line in failures}
     assert named == {"ENTRA_TENANT_ID", "AZURE_CLIENT_ID"}
     assert len(telemetry.metrics("StartupErrors", component="webhook")) == 1
+
+
+def test_req_140_every_function_exports_its_telemetry_when_it_ends(
+    monkeypatch: pytest.MonkeyPatch, fake_clock: Any, telemetry: Any
+) -> None:
+    """REQ-140.4, ADR-0024: each invocation ends with one flush, also when it fails.
+
+    Metrics wait in memory for the next export, and an idle instance can be
+    removed first. Here every app fails to start: the HTTP functions answer 503,
+    the queue and timer functions raise, and each has flushed once.
+    """
+    for name in SETTINGS:
+        monkeypatch.delenv(name, raising=False)
+    flushes: list[str] = []
+    monkeypatch.setattr(runtime, "flush", lambda: flushes.append("flushed"))
+    token = tokens.bearer(fake_clock.now())
+
+    call(intake_app, "alerts", post("alerts", b"{}", token))
+    call(notifier_app, "notify", post("notify", b"{}", token))
+    for module, name, argument in (
+        (pipeline_app, "consume_alert", FakeMessage("{}", "m-1", delivery_count=1)),
+        (pipeline_app, "recovery_sweep", object()),
+        (starter_app, "start_session", FakeMessage("{}", "m-2", delivery_count=1)),
+    ):
+        with pytest.raises(SettingsError):
+            call(module, name, argument)
+
+    assert flushes == ["flushed"] * 5
+
+
+@pytest.mark.parametrize("module", [intake_app, notifier_app, pipeline_app, starter_app])
+def test_req_140_every_app_starts_its_telemetry_export_when_it_is_loaded(module: Any) -> None:
+    """REQ-140.4, ADR-0024: each app calls ``start_telemetry()`` at the top of its module.
+
+    That is when the host loads it, once per instance; the call never raises,
+    so a missing setting cannot stop the host from indexing the functions.
+    """
+    tree = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
+    calls = [
+        statement.value.func.id
+        for statement in tree.body
+        if isinstance(statement, ast.Expr)
+        and isinstance(statement.value, ast.Call)
+        and isinstance(statement.value.func, ast.Name)
+    ]
+
+    assert calls == ["start_telemetry"]
+
+
+def test_req_140_start_telemetry_sets_up_the_export_from_the_app_settings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """REQ-140.4: the app's export reads the settings the Functions host is given."""
+    setups: list[str] = []
+    monkeypatch.setattr(runtime, "configure_export", lambda: setups.append("set up") or True)
+
+    assert runtime.start_telemetry() is True
+    assert setups == ["set up"]
 
 
 def test_req_141_pipeline_app_applies_a_redelivered_message_once(

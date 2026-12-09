@@ -22,12 +22,13 @@ import os
 import azure.functions as func
 
 from agents import azure
-from agents.functions.runtime import SERVICE_BUS_CONNECTION, Lazy
+from agents.functions.runtime import SERVICE_BUS_CONNECTION, Lazy, flushed, start_telemetry
 from agents.ledger.ledger import IncidentLedger
 from agents.starter.hosted_agent import HostedAgentRuntime
 from agents.starter.starter import SessionStarter, StarterSettings
 
 app = func.FunctionApp()
+start_telemetry()
 
 
 def build_starter() -> SessionStarter:
@@ -46,4 +47,5 @@ starter = Lazy(build_starter, "starter")
     arg_name="message", connection=SERVICE_BUS_CONNECTION, queue_name="%SESSION_STARTS_QUEUE%"
 )
 def start_session(message: func.ServiceBusMessage) -> None:
-    starter.get().handle(message.get_body(), delivery_count=message.delivery_count or 1)
+    with flushed():
+        starter.get().handle(message.get_body(), delivery_count=message.delivery_count or 1)

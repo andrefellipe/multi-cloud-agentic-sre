@@ -48,7 +48,7 @@ from agents.ledger.errors import StoreUnavailable
 from agents.ledger.ledger import IncidentLedger
 from agents.session.session import AcceptedStart, SkeletonSession
 from agents.session.settings import MODEL_SCOPE, TELEMETRY_SETTING, SessionSettings
-from agents.telemetry import Telemetry
+from agents.telemetry import Telemetry, export_through_host, flush
 
 if TYPE_CHECKING:
     from azure.ai.agentserver.responses import ResponseProviderProtocol
@@ -172,6 +172,9 @@ async def session_events(
     yield stream.emit_created()
     yield stream.emit_in_progress()
     ending = await session.run(start)
+    # The session's counts are held in memory until the next export; send them
+    # now, before the idle session can be stopped (ADR-0024).
+    await asyncio.to_thread(flush)
     message = stream.add_output_item_message()
     yield message.emit_added()
     content = message.add_text_content()
@@ -203,12 +206,17 @@ def observability_without_content(
     identity: the lab's Application Insights refuses its key. Foundry keeps
     ``APPLICATIONINSIGHTS_AUTH_MODE`` out of a version's settings, so the
     session sets it in its own process, before the host reads it.
+
+    Then the session's own ``sre`` logs go through the logger provider the
+    host has just installed, and its metrics through a provider of its own that
+    keeps their names (ADR-0024).
     """
     if connection_string:
         os.environ[AUTH_MODE_VARIABLE] = "Entra"
     configure_observability(
         connection_string=connection_string, log_level=log_level, enable_sensitive_data=False
     )
+    export_through_host(connection_string)
 
 
 def create_app(

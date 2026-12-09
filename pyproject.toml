@@ -10,14 +10,13 @@ requires-python = ">=3.12"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 dependencies = [
-    # agents/telemetry.py still writes its JSON logs and embedded metrics with
-    # Powertools; plan PR 6b ports it to Azure Monitor and drops this.
-    "aws-lambda-powertools>=3",
     "azure-cosmos>=4.17.1",
     # 1.x is the line for Python 3.12; 2.x needs Python 3.13 or later.
     "azure-functions>=1.26.0",
     "azure-identity>=1.27.1",
     "azure-keyvault-secrets>=4.12.0",
+    # agents/telemetry.py exports through it (ADR-0024), and imports the
+    # OpenTelemetry API and logging handler that come with it.
     "azure-monitor-opentelemetry>=1.8.12",
     "azure-servicebus>=7.15.0",
     "httpx>=0.28.1",

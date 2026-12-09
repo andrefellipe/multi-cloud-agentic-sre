@@ -9,9 +9,9 @@
   repository's ``agents`` package beside them, and ``requirements.txt``. The
   dependencies are not inside: Azure installs them from ``requirements.txt`` when
   you deploy with a remote build, which is what Microsoft asks for with Python on
-  Flex Consumption (``tools/deploy/functions.md``). azure-monitor-opentelemetry,
-  which no function app imports, is pruned from their requirements, with
-  everything only it needs;
+  Flex Consumption (``tools/deploy/functions.md``). Their requirements are the
+  project's main dependencies, azure-monitor-opentelemetry included: the apps
+  export their own telemetry (ADR-0024);
 - ``session`` and ``read-server``: the build context of a container image, the
   hosted agent's (LC6, ``python -m agents.session.main`` on port 8088) and the
   read server's (LC19, ``python -m agents.read_server.server`` on port 8080). Each
@@ -78,8 +78,6 @@ ZIP_EPOCH: Final = 315_532_800
 """1980-01-01T00:00:00Z: a zip archive cannot hold an earlier time."""
 REQUIREMENTS: Final = "requirements.txt"
 DOCKERFILE: Final = "Dockerfile"
-PRUNED_FROM_FUNCTION_APPS: Final = ("azure-monitor-opentelemetry",)
-"""Main dependencies no function app imports, left out with everything only they need."""
 NEVER_PACKAGED: Final = frozenset(
     {"boto3", "botocore", "moto", "strands-agents", "bedrock-agentcore", "aws-opentelemetry-distro"}
 )
@@ -87,8 +85,7 @@ NEVER_PACKAGED: Final = frozenset(
 may name: the build fails if one does.
 
 None is in ``uv.lock`` any more. The check stays so that none comes back unnoticed,
-for instance through a dependency's extra (``aws-lambda-powertools[aws-sdk]`` would
-bring boto3).
+for instance through a dependency's extra.
 """
 REQUIREMENT_NAME: Final = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)==")
 BASE_IMAGE: Final = (
@@ -101,15 +98,13 @@ IMAGE_USER: Final = 65532
 
 @dataclass(frozen=True)
 class PackageKind:
-    """What one package holds, and what its requirements leave out."""
+    """What one package holds, and which dependency groups its requirements add."""
 
     name: str
     groups: tuple[str, ...] = ()
     """The dependency groups added to the project's main dependencies."""
     root_files: tuple[tuple[str, str], ...] = ()
     """``(path in the package, path in the repository)`` of each file copied to the root."""
-    pruned: tuple[str, ...] = ()
-    """Dependencies left out of the export, with everything only they need."""
     module: str = ""
     """For a container image, the module ``python -m`` starts; empty for a zip package."""
     port: int = 0
@@ -129,7 +124,6 @@ def function_app(name: str) -> PackageKind:
             ("function_app.py", f"{folder}/function_app.py"),
             ("host.json", f"{folder}/host.json"),
         ),
-        pruned=PRUNED_FROM_FUNCTION_APPS,
     )
 
 
@@ -211,13 +205,11 @@ def _run(command: Sequence[str], root: Path) -> str:
 def export_arguments(kind: PackageKind) -> list[str]:
     """The ``uv export`` arguments for a kind's locked dependencies, hashes included."""
     groups = [argument for group in kind.groups for argument in ("--group", group)]
-    pruned = [argument for name in kind.pruned for argument in ("--prune", name)]
     return [
         "export",
         "--frozen",
         "--no-default-groups",
         *groups,
-        *pruned,
         "--no-emit-project",
         "--no-header",
         "--no-annotate",
