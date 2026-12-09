@@ -16,6 +16,7 @@ literally in it. ``terraform validate`` and the plan check in CI judge the rest.
 import ipaddress
 import re
 
+from agents import telemetry
 from agents.read_server import server
 from agents.read_server.settings import ReadServerSettings
 from tests.u1.infra.terraform_text import (
@@ -51,9 +52,10 @@ def test_req_103_read_server_admits_the_gateway_alone() -> None:
 def test_req_109_read_server_starts_from_its_container_and_serves_its_image_port() -> None:
     """REQ-109, REQ-050, LC19: the container app gives the read server settings it accepts.
 
-    Every name in the container's environment is one the read server reads; with
-    placeholders for the references and the literals as written, its settings
-    start, for the demo namespace and a 10-second Rancher timeout. Its ingress,
+    Every name in the container's environment is one the read server or its
+    telemetry reads; with placeholders for the references and the literals as
+    written, its settings start, for the demo namespace and a 10-second Rancher
+    timeout. Its ingress,
     probes and image all use port 8080, the server's own and the image's, over
     HTTPS only. The probes and the transport are written as Azure answers them,
     so a plan of the applied lab shows no change. The image is pulled by digest
@@ -69,6 +71,8 @@ def test_req_109_read_server_starts_from_its_container_and_serves_its_image_port
         "RANCHER_CLUSTER_NAME": "aks-sre-lab",
         "ALLOWED_CALLER_OID": "11111111-2222-3333-4444-555555555555",
         "ALLOWED_NAMESPACES": "otel-demo",
+        telemetry.CONNECTION_STRING_SETTING: "InstrumentationKey=placeholder",
+        telemetry.CLIENT_ID_SETTING: "66666666-7777-8888-9999-000000000000",
     }
     values = {
         name: value.strip('"') if value.startswith('"') else placeholders[name]
@@ -81,8 +85,9 @@ def test_req_109_read_server_starts_from_its_container_and_serves_its_image_port
     assert settings.timeout_seconds == 10
     assert settings.rancher_address == "10.40.1.4"
     reader = text(REPO_ROOT / "agents/read_server/settings.py")
+    exporter = {telemetry.CONNECTION_STRING_SETTING, telemetry.CLIENT_ID_SETTING}
     for name in environment:
-        assert f'"{name}"' in reader, name
+        assert f'"{name}"' in reader or name in exporter, name
 
     port = int(assigned(block(lab, "locals"), "read_server_port"))
     images = {kind.name: kind for kind in package_script.IMAGES}
@@ -180,3 +185,18 @@ def test_req_140_read_server_may_send_its_telemetry_as_its_own_identity() -> Non
     assert assigned(role, "principal_id") == (
         "azurerm_user_assigned_identity.read_server.principal_id"
     )
+
+
+def test_req_140_read_server_is_told_where_to_send_its_telemetry() -> None:
+    """REQ-140.4, ADR-0024: the lab hands the read server the permanent layer's two values.
+
+    The connection string of appi-sre-lab and the client ID of the identity
+    that may publish there, under the names agents/telemetry.py reads.
+    """
+    lab = without_comments(text(LAB / "read_server.tf"))
+    app = block(lab, 'resource "azapi_resource" "read_server"')
+    environment = dict(re.findall(r'\{ name = "([A-Z_]+)", value = ([^}]+?) \}', app))
+    assert environment[telemetry.CONNECTION_STRING_SETTING] == (
+        "local.read_server.telemetry_connection"
+    )
+    assert environment[telemetry.CLIENT_ID_SETTING] == "local.read_server.identity_client_id"

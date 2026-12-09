@@ -182,7 +182,9 @@ resource "azapi_resource" "read_server" {
               memory = "0.5Gi"
             }
             # The settings agents/read_server/settings.py reads. No token: the
-            # gateway sends Rancher's with each call (SD-4).
+            # gateway sends Rancher's with each call (SD-4). The last two are
+            # where its logs and metrics go and the identity it signs in with
+            # there (agents/telemetry.py, ADR-0024).
             env = [
               { name = "RANCHER_URL", value = local.read_server.rancher_url },
               { name = "RANCHER_ADDRESS", value = azurerm_network_interface.rancher.private_ip_address },
@@ -190,6 +192,8 @@ resource "azapi_resource" "read_server" {
               { name = "ALLOWED_CALLER_OID", value = local.read_server.gateway_principal_id },
               { name = "ALLOWED_NAMESPACES", value = local.read_server_namespace },
               { name = "RANCHER_TIMEOUT_SECONDS", value = "10" },
+              { name = "APPLICATIONINSIGHTS_CONNECTION_STRING", value = local.read_server.telemetry_connection },
+              { name = "AZURE_CLIENT_ID", value = local.read_server.identity_client_id },
             ]
             # TCP, so that no probe needs a path that authentication leaves open.
             # In the order Azure answers them, by type, so that a plan does
