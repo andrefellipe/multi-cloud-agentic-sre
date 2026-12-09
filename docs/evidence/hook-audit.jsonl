@@ -10,3 +10,7 @@
 {"ts":"2026-12-03T17:51:51Z","event":"blocked","rule":"az"}
 {"ts":"2026-12-04T04:06:00Z","event":"blocked","rule":"az"}
 {"ts":"2026-12-04T05:02:17Z","event":"blocked","rule":"terraform test"}
+{"ts":"2026-12-08T17:15:03Z","event":"blocked","rule":"az"}
+{"ts":"2026-12-08T17:34:03Z","event":"blocked","rule":"az"}
+{"ts":"2026-12-08T20:12:13Z","event":"blocked","rule":"az"}
+{"ts":"2026-12-09T18:30:04Z","event":"blocked","rule":"terraform test"}

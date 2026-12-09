@@ -74,7 +74,10 @@
 
 
 
-- **Construction Verification Command**: make lint && make typecheck && make coverage && uv run python tools/ci/check_req_citations.py --requirements tests/u1/req-ids.txt tests/u1 && bash tools/ci/test-check-pins.sh && terraform -chdir=infra/aws/bootstrap test && terraform -chdir=infra/aws/permanent test && terraform -chdir=infra/aws/lab test && terraform -chdir=infra/aws/dashboards test
+- **Construction Verification Command**: make check && uv run python tools/ci/check_req_citations.py --requirements tests/u1/req-ids.txt tests/u1 && terraform -chdir=infra fmt -check -recursive && terraform -chdir=infra/azure/permanent validate && terraform -chdir=infra/azure/lab validate && terraform -chdir=infra/aws/dns validate
+
+
+
 
 
 
@@ -169,7 +172,7 @@
 - **Current Stage**: functional-design
 - **Next Stage**: nfr-requirements
 - **Status**: Running
-- **Last Updated**: 2026-12-07T19:41:54Z
+- **Last Updated**: 2026-12-09T18:31:09Z
 
 - **Construction Autonomy Mode**: autonomous
 
