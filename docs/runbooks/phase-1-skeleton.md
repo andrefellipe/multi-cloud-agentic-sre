@@ -163,7 +163,7 @@ tools/tf.sh lab apply lab.tfplan
 
 It must end with `Apply complete!`. Send back the last line.
 
-The lab first applied on 2026-12-08 was planned before the read server's probes and transport were written as Azure answers them (in another order, and capitalised). Its next plan shows two updates once, and one apply records them: `Plan: 0 to add, 2 to change, 0 to destroy.` (the read server and the gateway's `read-server-url`, whose value stays the same), and the plan after it shows `No changes.`
+The lab first applied on 2026-12-08 was planned before the read server's probes and transport were written as Azure answers them (in another order, and capitalised). Its next plan shows one update once, `ignore_casing` on the read server, which leaves the app as it is: `Plan: 0 to add, 1 to change, 0 to destroy.` Apply it, and the plan after it shows `No changes.`
 
 ### 7. Point the gateway at the current Rancher token (you)
 

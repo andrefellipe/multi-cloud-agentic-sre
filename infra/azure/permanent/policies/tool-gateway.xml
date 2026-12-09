@@ -19,7 +19,9 @@
       record from your terminal without an identity the gateway admits (ADR-0022).
 
       Every refusal and every allowed tools/call writes a trace (decision, reason, method,
-      tool, incident ID) to appi-sre-lab, which nothing samples away. The trace never holds a
+      tool, incident ID) to appi-sre-lab, which nothing samples away. A value the call does
+      not have is written as "none", never empty: an empty trace value makes the gateway
+      answer 500 instead of its refusal, as tools/list did under the kill switch (2026-12-09). The trace never holds a
       header's value other than the incident ID, never the body, never a token.
 
       Named values (gateway.tf): kill-switch, tool-catalogue, tenant-id, agent-oid,
@@ -54,11 +56,13 @@
         }" />
         <set-variable name="logged-method" value="@{
             var text = System.Text.RegularExpressions.Regex.Replace((string)context.Variables["rpc-method"], "[^A-Za-z0-9_./-]", "?");
-            return text.Length > 64 ? text.Substring(0, 64) : text;
+            text = text.Length > 64 ? text.Substring(0, 64) : text;
+            return text.Length == 0 ? "none" : text;
         }" />
         <set-variable name="logged-tool" value="@{
             var text = System.Text.RegularExpressions.Regex.Replace((string)context.Variables["rpc-tool"], "[^A-Za-z0-9_./-]", "?");
-            return text.Length > 64 ? text.Substring(0, 64) : text;
+            text = text.Length > 64 ? text.Substring(0, 64) : text;
+            return text.Length == 0 ? "none" : text;
         }" />
         <choose>
             <when condition="@("{{kill-switch}}" != "off")">
