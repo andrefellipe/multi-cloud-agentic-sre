@@ -6,9 +6,11 @@
 # changes a Terraform input (REQ-152), this workflow or the plan check, and
 # only on the roots that exist; otherwise they do nothing and pass. Terraform
 # inputs are the .tf, .tfvars, .tftest.hcl and .terraform.lock.hcl files under
-# infra/, the templates/ folders there, and the two files outside infra/ that a
-# root reads (the Key Vault helper and the alert rules). A README or a script
-# under infra/ is not an input, so it does not wait for a plan and an approval.
+# infra/, the templates/ and policies/ folders there, and the two files outside
+# infra/ that a root reads (the Key Vault helper and the alert rules). A README
+# or a script under infra/ is not an input, so it does not wait for a plan and
+# an approval. tests/u1/tools_ci/test_terraform_inputs.py fails when a root
+# reads a file that the list below leaves out.
 # There is deliberately no `paths:` filter under `on:`: a workflow that does not
 # start never reports, and its required checks would block the merge.
 #
@@ -92,14 +94,16 @@ jobs:
         run: |
           # HEAD is the pull request merged into its base, and HEAD^1 is that base.
           # In a git pathspec, * also matches /, so infra/*.tf covers every depth.
-          # Keep the last two in step with the file() and filebase64() calls in
-          # infra/azure/permanent/monitoring.tf and infra/azure/lab/rancher.tf.
+          # The templates/ and policies/ folders and the two files outside infra/
+          # are what the roots read with file(), filebase64() and templatefile();
+          # tests/u1/tools_ci/test_terraform_inputs.py keeps them in step.
           inputs=(
             'infra/*.tf'
             'infra/*.tfvars'
             'infra/*.tftest.hcl'
             'infra/*/.terraform.lock.hcl'
             'infra/*/templates/*'
+            'infra/*/policies/*'
             platform/alerts/demo-fault.yaml
             tools/lab/rancher_host/key_vault.py
             .github/workflows/terraform.yml
