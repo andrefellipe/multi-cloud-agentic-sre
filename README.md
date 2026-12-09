@@ -74,21 +74,21 @@ AWS keeps only the EKS cluster, its VPC and a read-only CI role.
 
 Current phase: **1, Foundation on Azure**. Phase 0 closed on 2026-11-14.
 
-The walking skeleton (one alert becomes an incident record, an agent session opens, the agent makes one read through Rancher) was built on AWS in November 2026 and is being rebuilt on Azure. It has not yet run end to end with a model on either cloud: on AWS every step passed except the two that call the model, which AWS then declined to provide ([ADR-0013](docs/adr/0013-move-to-azure-with-claude-on-foundry.md)).
+The walking skeleton (one alert becomes an incident record, an agent session opens, the agent makes one read through Rancher) runs end to end on Azure. It was first built on AWS in November 2026, where every step passed except the two that call the model, which AWS then declined to provide ([ADR-0013](docs/adr/0013-move-to-azure-with-claude-on-foundry.md)). The Azure rebuild passed its verification on the live lab on 2026-12-09: the incident record was written 20.5 s after the alert fired, the agent called Claude with its managed identity and read 25 pods through the tool gateway and Rancher, and all 36 access reviews passed. The skeleton was signed off the same day.
 
 The rebuild on Azure, step by step:
 
-| Step | What it delivers | State on 2026-12-07 |
+| Step | What it delivers | State on 2026-12-09 |
 | --- | --- | --- |
 | 0 | Tool gateway spike and the gateway decision ([ADR-0014](docs/adr/0014-tool-gateway-choice.md)) | Merged (#39), [evidence](docs/evidence/gateway-spike/) |
 | 1 | Python stack and CI moved to Azure, keyless plan identity | Merged (#42) |
 | 2 | The lab: network, AKS, Rancher on a VM, DNS, Key Vault | Merged (#43 to #45), applied |
 | 3 | The demo, its telemetry and the alert rule | Merged (#48, #49), applied; traces, metrics and the dashboard checked on the live lab |
-| 4 | Alert intake and the incident ledger | Merged (#63); not yet applied or deployed |
-| 5 | Keyless agent session and the first read through Rancher | Not started |
-| 6 | Removal of the AWS build | Brought forward ([ADR-0018](docs/adr/0018-harden-the-repository-before-pr-4.md)) |
+| 4 | Alert intake and the incident ledger | Merged (#63 to #65), applied and deployed |
+| 5 | Keyless agent session and the first read through Rancher | Merged (#67 to #74), applied and deployed; verified end to end on the live lab |
+| 6 | Removal of the AWS build, and the pipeline's logs and metrics sent to Application Insights ([ADR-0024](docs/adr/0024-pipeline-logs-and-metrics-through-opentelemetry-in-each-process.md)) | Merged (#62, #75 to #78), applied and deployed; verified again on the live lab |
 
-Until steps 4 and 5 land, the code under `agents/` is still the AWS version.
+The code under `agents/` is the Azure version. What is left of AWS is the DNS delegation in `infra/aws/dns`. Next is the coding agent's guardrails, the second unit of work.
 
 A review of the whole repository on 2026-12-03 led to a run of hardening pull requests before step 4; [ADR-0018](docs/adr/0018-harden-the-repository-before-pr-4.md) lists what it found and what is still owed.
 

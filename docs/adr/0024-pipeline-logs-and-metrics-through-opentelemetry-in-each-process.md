@@ -1,6 +1,6 @@
 # ADR-0024: Each process sends the pipeline's logs and metrics to Application Insights through OpenTelemetry
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-09
 - Requirements: REQ-103.2, REQ-140.4, REQ-120.6
 
