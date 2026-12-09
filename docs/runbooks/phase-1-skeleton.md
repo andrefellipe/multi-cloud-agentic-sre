@@ -139,7 +139,17 @@ It must print `read-server digest stored`.
 
 ### 6. Apply the lab layer (you) (PR 5b)
 
-Run this step once PR 5b is merged and your checkout is at it. Set the Rancher host's image version as in [azure-lab.md](azure-lab.md), step 8, if this terminal does not hold it. Then:
+Run this step once PR 5b is merged and your checkout is at it. Set the Rancher host's image version to the one the running host was built from. The newest version, as in [azure-lab.md](azure-lab.md), step 8, is for a build from zero: on a lab that is up, a newer image would make the plan replace the Rancher host.
+
+```
+export TF_VAR_rancher_image_version="$(az vm show --resource-group rg-sre-lab-env --name vm-sre-rancher --query storageProfile.imageReference.exactVersion --output tsv)"
+```
+
+```
+echo "$TF_VAR_rancher_image_version"
+```
+
+It must print one version, such as `24.04.202611301`. Then:
 
 ```
 tools/tf.sh lab plan -out=lab.tfplan
@@ -152,6 +162,8 @@ tools/tf.sh lab apply lab.tfplan
 ```
 
 It must end with `Apply complete!`. Send back the last line.
+
+The lab first applied on 2026-12-08 was planned before the read server's probes and transport were written as Azure answers them (in another order, and capitalised). Its next plan shows two updates once, and one apply records them: `Plan: 0 to add, 2 to change, 0 to destroy.` (the read server and the gateway's `read-server-url`, whose value stays the same), and the plan after it shows `No changes.`
 
 ### 7. Point the gateway at the current Rancher token (you)
 

@@ -55,7 +55,9 @@ def test_req_109_read_server_starts_from_its_container_and_serves_its_image_port
     placeholders for the references and the literals as written, its settings
     start, for the demo namespace and a 10-second Rancher timeout. Its ingress,
     probes and image all use port 8080, the server's own and the image's, over
-    HTTPS only. The image is pulled by digest with the read server's identity.
+    HTTPS only. The probes and the transport are written as Azure answers them,
+    so a plan of the applied lab shows no change. The image is pulled by digest
+    with the read server's identity.
     """
     lab = without_comments(text(LAB / "read_server.tf"))
     app = block(lab, 'resource "azapi_resource" "read_server"')
@@ -88,6 +90,12 @@ def test_req_109_read_server_starts_from_its_container_and_serves_its_image_port
     assert assigned(app, "targetPort") == "local.read_server_port"
     assert app.count("tcpSocket     = { port = local.read_server_port }") == 3
     assert assigned(app, "allowInsecure") == "false"
+
+    # Written as Azure answers them, so that a plan of the applied lab is clean:
+    # the probes sorted by type, and the transport's case ignored ("Http").
+    probes = re.findall(r'type\s*=\s*"(Liveness|Readiness|Startup)"', app)
+    assert probes == sorted(probes) == ["Liveness", "Readiness", "Startup"]
+    assert assigned(app, "ignore_casing") == "true"
 
     image = quoted(block(lab, "locals"), "read_server_image")
     assert image == (
