@@ -26,3 +26,9 @@ REQ-011.3
 REQ-012.1
 REQ-012.2
 REQ-012.3
+
+# PR 3 (feat/REQ-013-agent-read-only-role): the agent's read-only role and the
+# plan check's one exception for its assignment.
+REQ-013.2
+REQ-102.1
+REQ-152.1

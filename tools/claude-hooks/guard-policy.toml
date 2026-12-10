@@ -192,16 +192,19 @@ awsEnabled = false
 
 # The secret reads (BR3.8, SD-5): an az command whose words start with one of
 # these, or that has a word matching a cliWordPattern, is blocked even though it
-# reads. Plan Step 20 adds each entry's Azure operation (armOperation), which
-# the role's notActions must exclude.
+# reads. armOperation is the Azure operation behind an entry, confirmed with
+# `az provider operation show` (plan Step 20), which the coding agent's role
+# lists in not_actions (infra/azure/permanent/coding_agent_role.tf). The token,
+# Key Vault and storage data entries have none: Entra issues the token, and the
+# others are data actions, which the role does not grant at all.
 secretReads = [
   { cliCommands = ["account get-access-token"] },
   { cliCommands = ["keyvault secret", "keyvault key", "keyvault certificate"] },
-  { cliCommands = ["storage account keys list", "storage account show-connection-string"] },
+  { cliCommands = ["storage account keys list", "storage account show-connection-string"], armOperation = "Microsoft.Storage/storageAccounts/listKeys/action" },
   { cliCommands = ["storage blob download", "storage blob download-batch", "storage file download", "storage file download-batch", "storage message get", "storage message peek"] },
-  { cliCommands = ["aks get-credentials"] },
-  { cliCommands = ["acr login", "acr credential show"] },
-  { cliCommands = ["webapp deployment list-publishing-credentials", "webapp config appsettings list", "webapp config connection-string list"], cliWordPattern = "keys|secret|credential|connection-string|appsettings|sas|token" },
+  { cliCommands = ["aks get-credentials"], armOperation = "Microsoft.ContainerService/managedClusters/listClusterUserCredential/action" },
+  { cliCommands = ["acr login", "acr credential show"], armOperation = "Microsoft.ContainerRegistry/registries/listCredentials/action" },
+  { cliCommands = ["webapp deployment list-publishing-credentials", "webapp config appsettings list", "webapp config connection-string list"], cliWordPattern = "keys|secret|credential|connection-string|appsettings|sas|token", armOperation = "Microsoft.Web/sites/config/list/action" },
 ]
 
 # The ways a command can pick other credentials, another CLI folder or another

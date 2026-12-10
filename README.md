@@ -131,7 +131,7 @@ The coding agent works under the same rule as the SRE agent: it plans and propos
 
 ## Getting started
 
-[docs/runbooks/phase-0.md](docs/runbooks/phase-0.md) sets up the repository and its guardrails. [docs/runbooks/azure-lab.md](docs/runbooks/azure-lab.md) builds, checks and tears down the Azure lab. [docs/runbooks/phase-1-skeleton.md](docs/runbooks/phase-1-skeleton.md) is the AWS runbook and can no longer be run.
+[docs/runbooks/phase-0.md](docs/runbooks/phase-0.md) sets up the repository and its guardrails. [docs/runbooks/azure-lab.md](docs/runbooks/azure-lab.md) builds, checks and tears down the Azure lab. [docs/runbooks/u2-coding-agent-guardrails.md](docs/runbooks/u2-coding-agent-guardrails.md) sets up the coding agent's own read-only Azure identity. [docs/runbooks/phase-1-skeleton.md](docs/runbooks/phase-1-skeleton.md) is the AWS runbook and can no longer be run.
 
 To run the checks a pull request is held to (needs [uv](https://docs.astral.sh/uv/)):
 
