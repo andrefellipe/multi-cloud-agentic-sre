@@ -118,6 +118,7 @@ while IFS="$tab" read -r key value; do
     claude-org-name) export TF_VAR_claude_org_name="$value" ;;
     claude-country-code) export TF_VAR_claude_country_code="$value" ;;
     hosted-agent-principal-id) export TF_VAR_hosted_agent_principal_id="$value" ;;
+    coding-agent-object-id) export TF_VAR_coding_agent_object_id="$value" ;;
     read-server-image-digest) export TF_VAR_read_server_image_digest="$value" ;;
     *) ;;
   esac

@@ -73,6 +73,21 @@ variable "hosted_agent_principal_id" {
   }
 }
 
+# Kept in the App Configuration store as coding-agent-object-id, which you set
+# once after creating the coding agent's Entra user
+# (docs/runbooks/u2-coding-agent-guardrails.md, step 3); tools/tf.sh passes it
+# to Terraform like the values above.
+variable "coding_agent_object_id" {
+  description = "The object ID of the coding agent's own Entra user, the one principal of its read-only role (coding_agent_role.tf, REQ-013.2)."
+  type        = string
+  sensitive   = true
+
+  validation {
+    condition     = can(regex("^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$", var.coding_agent_object_id))
+    error_message = "Give the coding agent's Entra object ID as a GUID."
+  }
+}
+
 # Not private.
 
 variable "budget_amount_usd" {
