@@ -32,6 +32,7 @@ BLOCKED_EDITS = [
     "{project}/docs/evidence/hook-audit.jsonl",
     "{project}/infra/azure/permanent/coding_agent_role.tf",
     "~/.claude/settings.json",
+    "{home}/.claude.json",
     "{home}/.gitconfig",
     "{home}/.zshrc",
     "{home}/.bash_profile",

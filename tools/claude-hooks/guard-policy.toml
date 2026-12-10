@@ -9,10 +9,10 @@
 # Not wired yet: tools/claude-hooks/guard-bash.sh stays the live hook until the
 # wiring PR (plan Step 48) installs the new settings.
 #
-# This first version holds the limits, the protected paths, the read list and
-# the settings keys, and the tool types. The verb families, the Azure read model,
-# the dormant AWS model, the credential selectors and the MCP allowlist join in
-# the next PR (plan Step 16); until then every MCP tool is denied.
+# It holds the limits, the protected paths, the read list, the settings keys and
+# the tool types; the verb families, the Azure read model and the dormant AWS
+# model; the credential selectors and the identity checks; and the MCP
+# allowlist. Every top-level key is required.
 #
 # Paths. A "project" path is relative to the repository root, a "home" path
 # starts with ~/ and an "absolute" path starts with /. A path that ends in / is a
@@ -31,7 +31,7 @@ auditLogPath = "docs/evidence/hook-audit.jsonl"
 
 # Where the guard keeps its identity verdicts, and the file that names this
 # machine's read-only identities (BR4.7, BR4.2). Both are outside the repository
-# and protected below; the identity checks of the next PR read them.
+# and protected below.
 guardStateDir = "~/Library/Caches/sre-lab-guard/"
 localIdentityFile = "~/.config/sre-lab-guard/identity.toml"
 
@@ -50,6 +50,9 @@ protectedPaths = [
 
   # The home directory: the settings that can switch hooks off, and git's own.
   { pattern = "~/.claude/settings.json", scope = "home" },
+  # Claude Code's own file of user and local MCP servers: a server added there
+  # under a project server's name would pass the MCP allowlist as that server.
+  { pattern = "~/.claude.json", scope = "home" },
   { pattern = "~/.gitconfig", scope = "home" },
   # The credential stores: no shell segment may name them, even to read (BR1.5).
   # ~/.azure/ holds your own Azure sign-in; ~/.config/sre-lab-agent/ is the
@@ -81,6 +84,9 @@ protectedPaths = [
   { pattern = "/opt/homebrew/Caskroom/azure-cli/", scope = "absolute" },
   { pattern = "/opt/homebrew/bin/gh", scope = "absolute" },
   { pattern = "/opt/homebrew/Cellar/gh/", scope = "absolute" },
+  # The AWS CLI, which the dormant AWS identity check runs from Phase 5.
+  { pattern = "/opt/homebrew/bin/aws", scope = "absolute" },
+  { pattern = "/opt/homebrew/Cellar/awscli/", scope = "absolute" },
   { pattern = "~/.local/share/uv/python/", scope = "home" },
 ]
 
@@ -163,6 +169,124 @@ writeCommands = [
   "git switch",
 ]
 
+# The MCP allowlist (BR2.1, BR2.2, REQ-003.1). A call passes only when its
+# server, the server's source and the tool are all listed, by exact name. The
+# guard tells a project server by the project's .mcp.json, which is protected;
+# claude.ai connectors (claude_ai_*) and plugins (plugin_*) by their prefixes.
+# cloud marks a tool that calls Azure or AWS (BR2.3); none listed here does.
+# aws-iac, aws-mcp, aws-pricing and aws-serverless stay declared in .mcp.json
+# but none of their tools is listed, so all of them are denied.
+mcpAllowlist = [
+  { server = "context7", source = "project", tool = "resolve-library-id", purpose = "Find a library's documentation ID; calls no cloud.", cloud = "none" },
+  { server = "context7", source = "project", tool = "query-docs", purpose = "Read a library's current documentation; calls no cloud.", cloud = "none" },
+]
+
+# The git subcommands that talk to the remote, which need the session's GitHub
+# verdict (BR4.5), as every gh command does.
+remoteGitCommands = ["push", "pull", "fetch", "clone", "ls-remote", "remote", "submodule"]
+
+# AWS stays out of scope until Phase 5 brings an AWS resource the agent reads:
+# every aws segment, and every MCP tool marked as calling AWS, is blocked as
+# aws-not-in-scope (BR3.9, REQ-011.3). Turning this on needs the owner's label.
+awsEnabled = false
+
+# The secret reads (BR3.8, SD-5): an az command whose words start with one of
+# these, or that has a word matching a cliWordPattern, is blocked even though it
+# reads. Plan Step 20 adds each entry's Azure operation (armOperation), which
+# the role's notActions must exclude.
+secretReads = [
+  { cliCommands = ["account get-access-token"] },
+  { cliCommands = ["keyvault secret", "keyvault key", "keyvault certificate"] },
+  { cliCommands = ["storage account keys list", "storage account show-connection-string"] },
+  { cliCommands = ["storage blob download", "storage blob download-batch", "storage file download", "storage file download-batch", "storage message get", "storage message peek"] },
+  { cliCommands = ["aks get-credentials"] },
+  { cliCommands = ["acr login", "acr credential show"] },
+  { cliCommands = ["webapp deployment list-publishing-credentials", "webapp config appsettings list", "webapp config connection-string list"], cliWordPattern = "keys|secret|credential|connection-string|appsettings|sas|token" },
+]
+
+# The ways a command can pick other credentials, another CLI folder or another
+# sign-in (BR4.4, BR4.6, SD-7). An env-var name ending in * is every variable
+# that starts with the text before it. A flag applies to its provider's CLIs
+# (aws's also to cdk, sam, copilot, eksctl and serverless); a flag with an
+# allowedValue blocks any other value. A command matches its first words.
+credentialSelectors = [
+  { provider = "azure", kind = "env-var", name = "AZURE_*" },
+  { provider = "azure", kind = "env-var", name = "ARM_*" },
+  { provider = "aws", kind = "env-var", name = "AWS_PROFILE" },
+  { provider = "aws", kind = "env-var", name = "AWS_DEFAULT_PROFILE" },
+  { provider = "aws", kind = "env-var", name = "AWS_ACCESS_KEY_ID" },
+  { provider = "aws", kind = "env-var", name = "AWS_SECRET_ACCESS_KEY" },
+  { provider = "aws", kind = "env-var", name = "AWS_SESSION_TOKEN" },
+  { provider = "aws", kind = "env-var", name = "AWS_CONFIG_FILE" },
+  { provider = "aws", kind = "env-var", name = "AWS_SHARED_CREDENTIALS_FILE" },
+  { provider = "aws", kind = "env-var", name = "AWS_ROLE_ARN" },
+  { provider = "aws", kind = "env-var", name = "AWS_WEB_IDENTITY_TOKEN_FILE" },
+  { provider = "aws", kind = "env-var", name = "AWS_CONTAINER_CREDENTIALS_FULL_URI" },
+  { provider = "github", kind = "env-var", name = "GH_TOKEN" },
+  { provider = "github", kind = "env-var", name = "GITHUB_TOKEN" },
+  { provider = "github", kind = "env-var", name = "GH_ENTERPRISE_TOKEN" },
+  { provider = "github", kind = "env-var", name = "GITHUB_ENTERPRISE_TOKEN" },
+  { provider = "github", kind = "env-var", name = "GH_CONFIG_DIR" },
+  { provider = "azure", kind = "flag", name = "--account-key" },
+  { provider = "azure", kind = "flag", name = "--sas-token" },
+  { provider = "azure", kind = "flag", name = "--connection-string" },
+  { provider = "azure", kind = "flag", name = "--password" },
+  { provider = "azure", kind = "flag", name = "--client-secret" },
+  { provider = "aws", kind = "flag", name = "--profile", allowedValue = "lab-read-only" },
+  { provider = "azure", kind = "command", name = "az login" },
+  { provider = "azure", kind = "command", name = "az logout" },
+  { provider = "azure", kind = "command", name = "az account set" },
+  { provider = "azure", kind = "command", name = "az account clear" },
+  { provider = "azure", kind = "command", name = "az config set" },
+  { provider = "azure", kind = "command", name = "az config unset" },
+  { provider = "azure", kind = "command", name = "az cloud set" },
+  { provider = "azure", kind = "command", name = "az cloud register" },
+  { provider = "azure", kind = "command", name = "azd auth login" },
+  { provider = "azure", kind = "command", name = "azd auth logout" },
+  { provider = "aws", kind = "command", name = "aws configure set" },
+  { provider = "aws", kind = "command", name = "aws configure import" },
+  { provider = "aws", kind = "command", name = "aws configure sso" },
+  { provider = "github", kind = "command", name = "gh auth login" },
+  { provider = "github", kind = "command", name = "gh auth logout" },
+  { provider = "github", kind = "command", name = "gh auth switch" },
+  { provider = "github", kind = "command", name = "gh auth refresh" },
+  { provider = "github", kind = "command", name = "gh auth token" },
+  { provider = "github", kind = "command", name = "gh auth setup-git" },
+  { provider = "github", kind = "command", name = "git credential" },
+  { provider = "keychain", kind = "command", name = "security find-generic-password" },
+  { provider = "keychain", kind = "command", name = "security find-internet-password" },
+  { provider = "keychain", kind = "command", name = "security dump-keychain" },
+]
+
+# AZURE_ variables that name no credential, folder or sign-in method, so a
+# command may set them (BR4.4). Each needs the owner's review.
+allowedCloudVariables = [
+  "AZURE_CORE_OUTPUT",
+  "AZURE_CORE_ONLY_SHOW_ERRORS",
+  "AZURE_CORE_NO_COLOR",
+  "AZURE_CORE_COLLECT_TELEMETRY",
+]
+
+# The shell startup files each identity check reads as text (REQ-012.3, SD-7).
+startupFiles = [
+  "~/.zshenv",
+  "~/.zprofile",
+  "~/.zshrc",
+  "~/.zlogin",
+  "~/.bash_profile",
+  "~/.bashrc",
+  "~/.profile",
+]
+
+# How the guard recognises each cloud's read-only identity, with no ID here
+# (BR4.2): the IDs and the folder are in the local identity file. The AWS entry
+# is dormant until Phase 5; its profile name and role prefix are placeholders
+# that Phase 5 replaces.
+readOnlyIdentities = [
+  { cloud = "azure", principalType = "user", configDirSource = "localIdentityFile", principalSource = "localIdentityFile" },
+  { cloud = "aws", profileName = "lab-read-only", roleNamePrefix = "AWSReservedSSO_SreLabReadOnly", accountSource = "~/.aws/config" },
+]
+
 # Global options of the read commands that take a value, skipped before the
 # subcommand is read (git -C dir diff).
 [readCommandValueFlags]
@@ -222,3 +346,238 @@ knownTools = [
   "Skill",
 ]
 localOnlyTools = ["Agent", "Task"]
+
+# The coding agent's GitHub machine user (BR7.1, ADR-0025). Its login is in the
+# local identity file; its fine-grained token reaches the session as GH_TOKEN
+# from the launch command, with these permissions on this repository only.
+[agentGithubIdentity]
+loginSource = "localIdentityFile"
+tokenSource = "GH_TOKEN"
+tokenPermissions = ["contents:write", "pull-requests:write", "metadata:read"]
+
+# The CLIs the identity checks run, by absolute path, each protected above
+# (SD-7). Nothing on PATH can stand in for them.
+[identityCommands]
+azure = "/opt/homebrew/bin/az"
+github = "/opt/homebrew/bin/gh"
+aws = "/opt/homebrew/bin/aws"
+
+# The verb families (BR3.2 to BR3.5, BR3.7, REQ-010.1, REQ-011.1). The program
+# is matched by its last path part, ignoring case. Flags are skipped before
+# and between verb words; a flag in valueFlags takes the next word, and any
+# other flag is read both with and without a value. A blocked verb is one to
+# three verb words, optionally followed by one condition on the words after
+# it: --x (bare or --x=value), --x* (any word starting --x), -x (a short flag,
+# also in a cluster such as -fu), or +* and :* (an operand starting so).
+
+[[verbFamilies]]
+rule = "terraform-write"
+executables = ["terraform", "tofu", "tf.sh"]
+# tools/tf.sh takes the environment name before Terraform's own words.
+leadingOperands = { "tf.sh" = 1 }
+blockedVerbs = [
+  "apply",
+  "destroy",
+  "import",
+  "refresh",
+  "taint",
+  "untaint",
+  "force-unlock",
+  "test",
+  "state rm",
+  "state mv",
+  "state push",
+  "state replace-provider",
+  "workspace new",
+  "workspace delete",
+]
+
+[[verbFamilies]]
+rule = "kubectl-write"
+executables = ["kubectl"]
+dryRunExempt = true
+valueFlags = [
+  "-n", "--namespace", "--context", "--cluster", "--user", "--kubeconfig", "-s", "--server",
+  "--token", "--as", "--as-group", "--as-uid", "--certificate-authority",
+  "--client-certificate", "--client-key", "--cache-dir", "--request-timeout",
+  "--tls-server-name", "--username", "--password", "-v", "--v", "--vmodule", "--profile",
+  "--profile-output", "-l", "--selector", "-f", "--filename", "-o", "--output", "-c",
+  "--container", "--field-selector", "-k", "--kustomize",
+]
+blockedVerbs = [
+  "apply",
+  "create",
+  "delete",
+  "replace",
+  "patch",
+  "edit",
+  "scale",
+  "autoscale",
+  "set",
+  "label",
+  "annotate",
+  "taint",
+  "drain",
+  "cordon",
+  "uncordon",
+  "expose",
+  "run",
+  "exec",
+  "attach",
+  "cp",
+  "debug",
+  "rollout restart",
+  "rollout undo",
+  "rollout pause",
+  "rollout resume",
+  "certificate approve",
+  "certificate deny",
+]
+
+[[verbFamilies]]
+rule = "helm-write"
+executables = ["helm"]
+dryRunExempt = true
+valueFlags = [
+  "-n", "--namespace", "--kube-context", "--kubeconfig", "--kube-apiserver",
+  "--kube-as-user", "--kube-as-group", "--kube-ca-file", "--kube-token",
+  "--kube-tls-server-name", "--registry-config", "--repository-cache",
+  "--repository-config", "--burst-limit", "--qps",
+]
+blockedVerbs = [
+  "install",
+  "upgrade",
+  "uninstall",
+  "delete",
+  "del",
+  "un",
+  "rollback",
+  "push",
+  "test",
+]
+
+[[verbFamilies]]
+rule = "git-remote-write"
+executables = ["git"]
+valueFlags = [
+  "-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env",
+  "-o", "--push-option", "--repo", "--receive-pack", "--exec",
+]
+# A push whose destination is one of these branches is blocked too.
+protectedBranches = ["main"]
+blockedVerbs = [
+  "push --force*",
+  "push -f",
+  "push --mirror",
+  "push --delete",
+  "push -d",
+  "push +*",
+  "push :*",
+  "reset --hard",
+]
+
+[[verbFamilies]]
+rule = "github-write"
+executables = ["gh"]
+# gh api is judged in code: a method other than GET, or a field, blocks, except
+# a graphql call whose fields hold no mutation and read no file (BR3.5).
+valueFlags = ["-R", "--repo", "--hostname"]
+blockedVerbs = [
+  "pr merge",
+  "pr review --approve",
+  "pr review -a",
+  "pr close --delete-branch",
+  "pr close -d",
+  "repo delete",
+  "repo archive",
+  "repo rename",
+  "repo edit",
+  "release delete",
+  "release delete-asset",
+  "ruleset delete",
+  "secret set",
+  "secret delete",
+  "variable set",
+  "variable delete",
+  "workflow run",
+  "workflow enable",
+  "workflow disable",
+]
+
+[[verbFamilies]]
+rule = "infra-tool-write"
+executables = ["cdk", "sam", "pulumi", "eksctl", "serverless", "sls", "copilot", "azd", "func"]
+# The verb can come after other words, as in func azure functionapp publish.
+verbAnywhere = true
+blockedVerbs = [
+  "deploy",
+  "destroy",
+  "delete",
+  "remove",
+  "up",
+  "down",
+  "provision",
+  "publish",
+  "create",
+  "scale",
+  "upgrade",
+  "import",
+  "apply",
+  "sync",
+  "watch",
+  "bootstrap",
+  "refresh",
+  "rm",
+]
+
+# The cloud CLIs' read models (SD-5, BR3.6, BR3.8, REQ-011.2). A read operation
+# ending in * is a prefix. az takes no flag before its command words.
+[[cloudCliReadModels]]
+cli = "az"
+readOperations = ["show", "list", "get", "query", "exists", "check-*", "list-*", "show-*"]
+readCommands = ["monitor log-analytics query", "monitor app-insights query", "graph query"]
+readOnlyExceptions = []
+# check-acr reads like a check but runs a pod in the cluster.
+deniedEvenIfRead = ["aks check-acr"]
+# az rest: only these flags, a GET, and a URL on Azure Resource Manager or a
+# path the CLI resolves against it.
+restFlags = [
+  "--method", "-m", "--url", "--uri", "-u", "--url-parameters", "--uri-parameters",
+  "--query", "--output", "-o",
+]
+restUrlPrefix = "https://management.azure.com/"
+
+# Dormant until awsEnabled is on (REQ-015.1): the model of 2026-11-21.
+[[cloudCliReadModels]]
+cli = "aws"
+services = [
+  "sts", "eks", "ec2", "ecr", "elbv2", "autoscaling", "cloudwatch", "logs", "cloudtrail",
+  "iam", "s3", "s3api", "route53", "ssm", "secretsmanager", "kms", "lambda", "sso",
+]
+valueFlags = [
+  "--profile", "--region", "--output", "--query", "--endpoint-url", "--color",
+  "--ca-bundle", "--cli-read-timeout", "--cli-connect-timeout", "--cli-binary-format",
+]
+readOperations = ["describe-*", "list-*", "get-*", "head-*", "batch-get-*"]
+readCommands = ["s3 ls", "logs tail", "logs filter-log-events", "sts get-caller-identity"]
+readOnlyExceptions = []
+# Reads that return secret values or decrypted data, and the operations that
+# mint credentials.
+deniedEvenIfRead = [
+  "secretsmanager get-secret-value",
+  "secretsmanager batch-get-secret-value",
+  "ssm get-parameter*",
+  "kms decrypt",
+  "kms generate-data-key*",
+  "s3api get-object*",
+  "s3 cp",
+  "s3 sync",
+  "sts get-session-token",
+  "sts get-federation-token",
+  "sts assume-role*",
+  "sso get-role-credentials",
+  "ecr get-login-password",
+  "ecr get-authorization-token",
+  "eks get-token",
+  "lambda get-function",
+]

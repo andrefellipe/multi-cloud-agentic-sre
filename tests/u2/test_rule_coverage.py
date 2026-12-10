@@ -1,8 +1,9 @@
 """The meta-tests: every rule has an allowed and a blocked case (BR6.4, REQ-015.1),
 and every u2 test cites a requirement (REQ-151.1).
 
-The judged rules' cases live in ``fixtures/rule-cases.json``; the guard-level
-rules' cases are the in-process scenarios in ``test_main.py``. A rule with no
+The judged rules' cases live in ``fixtures/rule-cases.json``; the identity
+rules' and the guard-level rules' cases are the in-process scenarios in
+``test_main.py``, one per rule in ``IDENTITY_RULES`` and ``GUARD_RULES``. A rule with no
 blocked case, or no allowed case, fails these tests, and so does a case whose
 call is not decided as it says.
 """
@@ -14,17 +15,14 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from sre_guard.model import GuardPolicy, Outcome
-from sre_guard.reasons import _REASONS, GUARD_RULES, JUDGED_RULES, MCP_NOT_ALLOWLISTED
+from sre_guard.model import Outcome
+from sre_guard.reasons import _REASONS, GUARD_RULES, IDENTITY_RULES, JUDGED_RULES
 from sre_guard.tools import HookCall, Judge
 
-from tests.u2.support import SESSION
+from tests.u2.support import SESSION, write_mcp_json
 from tools.ci.check_req_citations import citations_of, find_test_files, iter_tests
 
 CASES_FILE = Path(__file__).parent / "fixtures" / "rule-cases.json"
-
-PENDING_ALLOWED = {MCP_NOT_ALLOWLISTED: "the MCP allowlist comes with PR 2 (BR2.6)"}
-"""Rules with no allowed case yet, and why. Each entry must stay justified, see below."""
 
 
 def _cases() -> list[dict[str, Any]]:
@@ -51,26 +49,21 @@ def test_req_015_1_every_judged_rule_has_both_cases() -> None:
     for rule in JUDGED_RULES:
         kinds = {case["expect"] for case in cases if case["rule"] == rule}
         assert "block" in kinds, f"{rule} has no blocked case"
-        if rule not in PENDING_ALLOWED:
-            assert "allow" in kinds, f"{rule} has no allowed case"
+        assert "allow" in kinds, f"{rule} has no allowed case"
     assert {case["rule"] for case in cases} <= set(JUDGED_RULES)
 
 
-def test_req_015_1_pending_allowed_cases_stay_justified(policy: GuardPolicy) -> None:
-    """The MCP exemption ends when the policy gains an allowlist (REQ-015.1)."""
-    assert set(PENDING_ALLOWED) == {MCP_NOT_ALLOWLISTED}
-    assert policy.mcp_allowlist == (), "the allowlist exists: add an allowed MCP case"
-
-
 def test_req_015_1_every_rule_has_a_fixed_reason() -> None:
-    """Every rule, judged or guard-level, has its fixed reason (BR5.4, REQ-015.1)."""
-    assert set(_REASONS) == set(JUDGED_RULES) | set(GUARD_RULES)
-    assert not set(JUDGED_RULES) & set(GUARD_RULES)
+    """Every rule, judged, identity or guard-level, has its fixed reason (BR5.4, REQ-015.1)."""
+    assert set(_REASONS) == set(JUDGED_RULES) | set(IDENTITY_RULES) | set(GUARD_RULES)
+    groups = [set(JUDGED_RULES), set(IDENTITY_RULES), set(GUARD_RULES)]
+    assert sum(len(group) for group in groups) == len(set().union(*groups))
 
 
 @pytest.mark.parametrize("case", _cases(), ids=_id)
 def test_req_015_1_rule_case(judge: Judge, project: Path, home: Path, case: dict[str, Any]) -> None:
     """Each listed case is decided as it says, by the rule it names (REQ-015.1)."""
+    write_mcp_json(project)
     tool_input = _fill(case["input"], project, home)
     assert isinstance(tool_input, dict)
     decision = judge.judge(HookCall(SESSION, case["tool"], str(project), tool_input))

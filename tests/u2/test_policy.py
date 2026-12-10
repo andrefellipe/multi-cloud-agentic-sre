@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from sre_guard.model import PathScope
+from sre_guard.model import Cloud, McpSource, PathScope, Provider
 from sre_guard.policy import MAX_POLICY_BYTES, PolicyError, load_policy, parse_policy
 
 from tests.u2.support import POLICY_FILE
@@ -32,7 +32,34 @@ def test_req_004_repository_policy_loads() -> None:
     assert policy.limits.max_nesting == 5
     assert policy.limits.max_command_bytes == 64 * 1024
     assert set(policy.settings_keys) == {"disableAllHooks", "allowManagedHooksOnly"}
-    assert policy.mcp_allowlist == ()
+    assert not policy.aws_enabled
+
+
+def test_req_003_1_repository_allowlist_is_context7_documentation_only() -> None:
+    """The first allowlist is context7's two documentation tools, calling no cloud (BR2.2)."""
+    allowlist = load_policy(POLICY_FILE).mcp_allowlist
+    assert {(ref.server, ref.source, ref.tool, ref.cloud) for ref in allowlist} == {
+        ("context7", McpSource.PROJECT, "resolve-library-id", Cloud.NONE),
+        ("context7", McpSource.PROJECT, "query-docs", Cloud.NONE),
+    }
+
+
+def test_req_012_1_repository_identity_settings() -> None:
+    """The identity checks run protected CLIs and read no ID from the policy (SD-7, REQ-012.1)."""
+    policy = load_policy(POLICY_FILE)
+    protected = {entry.pattern for entry in policy.protected_paths}
+    assert set(policy.identity_commands) == set(Provider)
+    assert set(policy.identity_commands.values()) <= protected
+    assert {ref.cloud for ref in policy.read_only_identity_refs} == {Cloud.AZURE, Cloud.AWS}
+    assert policy.agent_github_identity is not None
+    assert policy.agent_github_identity.token_source == "GH_TOKEN"  # noqa: S105 - a name
+    names = {entry.pattern for entry in policy.startup_files}
+    assert names == {f"~/{n}" for n in (".zshenv", ".zprofile", ".zshrc", ".zlogin")} | {
+        "~/.bash_profile",
+        "~/.bashrc",
+        "~/.profile",
+    }
+    assert names <= protected
 
 
 def test_repository_policy_protects_br1_2_paths() -> None:
@@ -84,7 +111,7 @@ def test_repository_policy_marks_the_credential_stores() -> None:
 
 
 def test_repository_policy_protects_the_tools_the_guard_runs() -> None:
-    """uv, az and gh, their Homebrew folders and uv's Python folder are protected (REQ-005.2)."""
+    """uv, az, gh and aws, their Homebrew folders and uv's Python are protected (REQ-005.2)."""
     policy = load_policy(POLICY_FILE)
     absolute = {
         entry.pattern for entry in policy.protected_paths if entry.scope is PathScope.ABSOLUTE
@@ -96,6 +123,8 @@ def test_repository_policy_protects_the_tools_the_guard_runs() -> None:
         "/opt/homebrew/Caskroom/azure-cli/",
         "/opt/homebrew/bin/gh",
         "/opt/homebrew/Cellar/gh/",
+        "/opt/homebrew/bin/aws",
+        "/opt/homebrew/Cellar/awscli/",
     }
 
 
@@ -125,8 +154,30 @@ def put(data: dict[str, Any], value: object, *path: str | int) -> None:
 
 
 INVALID_CHANGES: list[tuple[str, tuple[str | int, ...], object]] = [
-    ("unknown key", ("mcpAllowlist",), []),
-    ("unknown key", ("awsEnabled",), True),
+    ("unknown key", ("mcpAllowlistExtra",), []),
+    ("unknown key in an MCP entry", ("mcpAllowlist", 0, "wildcard"), True),
+    ("unknown key in a verb family", ("verbFamilies", 0, "allowedVerbs"), ["plan"]),
+    ("unknown key in a read model", ("cloudCliReadModels", 0, "writes"), ["create"]),
+    ("unknown key in a selector", ("credentialSelectors", 0, "value"), "x"),
+    ("unknown key in identity commands", ("identityCommands", "keychain"), "/usr/bin/x"),
+    ("wrong type", ("awsEnabled",), "no"),
+    ("wrong type", ("mcpAllowlist",), {"server": "context7"}),
+    ("wrong value", ("mcpAllowlist", 0, "source"), "anywhere"),
+    ("wrong value", ("mcpAllowlist", 0, "cloud"), "gcp"),
+    ("wrong value", ("mcpAllowlist", 0, "server"), "context 7"),
+    ("wrong type", ("verbFamilies", 0, "leadingOperands"), ["tf.sh"]),
+    ("wrong value", ("verbFamilies", 0, "leadingOperands", "tf.sh"), 9),
+    ("wrong value", ("verbFamilies", 0, "blockedVerbs"), ["a b c d"]),
+    ("wrong value", ("verbFamilies", 1, "rule"), "terraform-write"),
+    ("wrong value", ("cloudCliReadModels", 0, "restUrlPrefix"), "http://management.azure.com/"),
+    ("wrong value", ("cloudCliReadModels", 0, "cli"), "gcloud"),
+    ("wrong value", ("secretReads", 6, "cliWordPattern"), "(unclosed"),
+    ("wrong value", ("credentialSelectors", 0, "kind"), "file"),
+    ("wrong value", ("allowedCloudVariables",), ["NOT A NAME"]),
+    ("wrong value", ("startupFiles",), ["/etc/profile"]),
+    ("wrong value", ("readOnlyIdentities", 0, "principalType"), "servicePrincipal"),
+    ("wrong value", ("agentGithubIdentity", "tokenSource"), "GH TOKEN"),
+    ("wrong value", ("identityCommands", "azure"), "az"),
     ("unknown key in a path", ("protectedPaths", 0, "caseInsensitive"), False),
     ("unknown key in limits", ("limits", "maxSegments"), 10),
     ("unknown key in tool types", ("toolTypes", "powershell"), ["PowerShell"]),
@@ -182,6 +233,24 @@ def test_invalid_policy_is_refused(
         ("protectedPaths", 0, "scope"),
         ("limits", "maxNesting"),
         ("toolTypes", "localOnlyTools"),
+        ("mcpAllowlist",),
+        ("verbFamilies",),
+        ("remoteGitCommands",),
+        ("cloudCliReadModels",),
+        ("secretReads",),
+        ("awsEnabled",),
+        ("credentialSelectors",),
+        ("allowedCloudVariables",),
+        ("startupFiles",),
+        ("readOnlyIdentities",),
+        ("agentGithubIdentity",),
+        ("identityCommands",),
+        ("identityCommands", "github"),
+        ("mcpAllowlist", 0, "purpose"),
+        ("verbFamilies", 0, "blockedVerbs"),
+        ("cloudCliReadModels", 0, "readOperations"),
+        ("credentialSelectors", 0, "name"),
+        ("agentGithubIdentity", "tokenPermissions"),
     ],
 )
 def test_missing_key_or_section_is_refused(

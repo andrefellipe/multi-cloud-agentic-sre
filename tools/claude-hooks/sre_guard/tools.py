@@ -1,32 +1,49 @@
 """Dispatch by tool type (GC3, SD-6, REQ-005.1).
 
 - **Shell:** the policy's shell tools (``Bash``), and ``Monitor`` when it runs a
-  ``command``. The command goes through the shell analyser and the path rules.
-  ``Monitor``'s WebSocket form is denied (``monitor-not-command``).
+  ``command``. The command goes through the shell analyser, then each rule
+  over every segment, in this order: the path rules (credential stores, then
+  protected paths), the credential rule, the verb families, then the Azure
+  read model and the AWS switch. ``Monitor``'s WebSocket form is denied
+  (``monitor-not-command``).
 - **File edit:** ``Write``, ``Edit``, ``MultiEdit`` and ``NotebookEdit``, judged
   by the path they write (``file_path``, or ``notebook_path``).
 - **Read tools:** ``Read``, ``Grep`` and ``Glob`` are known tools, also judged by
   the path they read against the credential stores (:data:`READ_TOOLS`).
 - **MCP:** any name that starts with ``mcp__``, split as
-  ``mcp__<server>__<tool>``. The allowlist comes with the next PR, so until then
-  every MCP call is denied (``mcp-not-allowlisted``).
+  ``mcp__<server>__<tool>`` and judged against the allowlist (``rules_mcp``).
 - **Known tools:** any other tool passes only if the policy's known-tools list
   names it (``unknown-tool`` otherwise). An ``Agent`` or ``Task`` call that asks
   to run remotely is denied (``remote-agent``), because a remote agent's own
   tool calls never reach this guard.
 
+An allowed call can still need a session's identity verdict (SD-7): an ``az``
+segment the Azure one, an ``aws`` segment (once AWS is on) the AWS one, and a
+``gh`` segment or a git command that talks to the remote the GitHub one.
+:meth:`Judge.assess` returns those providers with the decision, and ``main``
+runs the identity gate.
+
 Claude Code documents no field for a remote run, so :func:`asks_remote` looks
 for one by name and value; see its docstring.
 """
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
-from sre_guard.model import GuardDecision, GuardPolicy, ToolCallRequest, ToolType
+from sre_guard.commands import Command, UnreadableError, command_of, leading_words, values
+from sre_guard.model import (
+    CommandSegment,
+    GuardDecision,
+    GuardPolicy,
+    Outcome,
+    Provider,
+    ToolCallRequest,
+    ToolType,
+)
 from sre_guard.paths import ProtectedSet
 from sre_guard.reasons import (
+    CREDENTIAL_SWITCH,
     GUARD_INPUT,
-    MCP_NOT_ALLOWLISTED,
     MONITOR_NOT_COMMAND,
     REMOTE_AGENT,
     UNKNOWN_TOOL,
@@ -34,8 +51,17 @@ from sre_guard.reasons import (
     allow,
     block,
 )
+from sre_guard.rules_aws import AwsRules
+from sre_guard.rules_azure import AzureRules, is_ungated
+from sre_guard.rules_credentials import GIT_VALUE_FLAGS, CredentialRules
+from sre_guard.rules_mcp import McpRules
 from sre_guard.rules_paths import PathRules
-from sre_guard.shell import UnparsedCommandError, analyse
+from sre_guard.rules_verbs import VerbRules
+from sre_guard.shell import UnparsedCommandError, analyse, walk
+
+PROVIDER_ORDER = (Provider.AZURE, Provider.AWS, Provider.GITHUB)
+GH_UNGATED: tuple[list[str], ...] = ([], ["--version"], ["version"], ["--help"], ["-h"], ["help"])
+"""Whole gh commands that call no GitHub API, so they need no identity check."""
 
 PATH_FIELDS = ("file_path", "notebook_path")
 """The fields that name the file a file-edit tool writes."""
@@ -76,6 +102,14 @@ class HookCall:
     agent_id: str | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class Assessment:
+    """The decision on a call, and the providers whose verdicts an allowed call needs."""
+
+    decision: GuardDecision
+    providers: tuple[Provider, ...] = ()
+
+
 def _request(
     call: HookCall,
     tool_type: ToolType,
@@ -83,6 +117,7 @@ def _request(
     command: str | None = None,
     target_paths: tuple[str, ...] = (),
     mcp_server: str | None = None,
+    mcp_server_source: str | None = None,
     mcp_tool: str | None = None,
 ) -> ToolCallRequest:
     return ToolCallRequest(
@@ -93,6 +128,7 @@ def _request(
         command=command,
         target_paths=target_paths,
         mcp_server=mcp_server,
+        mcp_server_source=mcp_server_source,
         mcp_tool=mcp_tool,
         agent_id=call.agent_id,
     )
@@ -128,6 +164,12 @@ class Judge:
         self.env = env
         self.protected = ProtectedSet(policy.protected_paths, project_root, home)
         self.paths = PathRules(policy, self.protected, home)
+        self.credentials = CredentialRules(policy)
+        self.verbs = VerbRules(policy)
+        self.azure = AzureRules(policy)
+        self.aws = AwsRules(policy)
+        self.mcp = McpRules(policy, project_root)
+        self.remote_git = frozenset(name.casefold() for name in policy.remote_git_commands)
 
     def classify(self, call: HookCall) -> ToolCallRequest | GuardDecision:
         """Return the call as a request of one tool type, or the block that ends it here."""
@@ -137,7 +179,10 @@ class Judge:
             server, separator, tool = name[len("mcp__") :].partition("__")
             if not server or not separator or not tool:
                 return block(GUARD_INPUT, ToolType.UNKNOWN)
-            return _request(call, ToolType.MCP, mcp_server=server, mcp_tool=tool)
+            source = self.mcp.source(server)
+            return _request(
+                call, ToolType.MCP, mcp_server=server, mcp_server_source=source, mcp_tool=tool
+            )
         if name in types.monitor and "ws" in call.tool_input:
             return block(MONITOR_NOT_COMMAND, ToolType.OTHER)
         if name in types.shell or name in types.monitor:
@@ -159,29 +204,43 @@ class Judge:
         return block(UNKNOWN_TOOL, ToolType.UNKNOWN, tool=name)
 
     def judge(self, call: HookCall) -> GuardDecision:
-        """Return the guard's decision on ``call``."""
+        """Return the guard's decision on ``call``, before any identity check."""
+        return self.assess(call).decision
+
+    def assess(self, call: HookCall) -> Assessment:
+        """Return the decision on ``call`` and the providers whose verdicts it needs."""
         classified = self.classify(call)
         if isinstance(classified, GuardDecision):
-            return classified
+            return Assessment(classified)
         request = classified
         if request.tool_type is ToolType.SHELL:
             return self._shell(request)
         if request.tool_type is ToolType.FILE_EDIT:
             finding = self.paths.check_edit(request.target_paths, request.cwd)
             if finding is None:
-                return allow(ToolType.FILE_EDIT)
-            return block(finding.rule, ToolType.FILE_EDIT, pattern=finding.pattern)
+                return Assessment(allow(ToolType.FILE_EDIT))
+            return Assessment(block(finding.rule, ToolType.FILE_EDIT, pattern=finding.pattern))
         if request.tool_type is ToolType.MCP:
-            return block(
-                MCP_NOT_ALLOWLISTED,
+            return self._mcp(request)
+        if call.tool_name in READ_TOOLS:
+            return Assessment(self._read(call, READ_TOOLS[call.tool_name]))
+        return Assessment(allow(ToolType.OTHER))
+
+    def _mcp(self, request: ToolCallRequest) -> Assessment:
+        server, tool = request.mcp_server or "", request.mcp_tool or ""
+        verdict = self.mcp.check(server, tool)
+        if verdict.rule is not None:
+            decision = block(
+                verdict.rule,
                 ToolType.MCP,
                 tool=request.tool_name,
-                mcp_server=request.mcp_server,
-                mcp_tool=request.mcp_tool,
+                mcp_server=server,
+                mcp_tool=tool,
             )
-        if call.tool_name in READ_TOOLS:
-            return self._read(call, READ_TOOLS[call.tool_name])
-        return allow(ToolType.OTHER)
+            return Assessment(decision)
+        allowed = GuardDecision(Outcome.ALLOW, ToolType.MCP, mcp_server=server, mcp_tool=tool)
+        providers = () if verdict.provider is None else (verdict.provider,)
+        return Assessment(allowed, providers)
 
     def _read(self, call: HookCall, spec: ReadTool) -> GuardDecision:
         path = call.tool_input.get(spec.path_field)
@@ -203,7 +262,7 @@ class Judge:
             return allow(ToolType.OTHER)
         return block(finding.rule, ToolType.OTHER, pattern=finding.pattern)
 
-    def _shell(self, request: ToolCallRequest) -> GuardDecision:
+    def _shell(self, request: ToolCallRequest) -> Assessment:
         try:
             segments = analyse(
                 request.command or "",
@@ -212,9 +271,50 @@ class Judge:
                 env=self.env,
                 limits=self.policy.limits,
             )
-        except UnparsedCommandError:
-            return block(UNPARSED_COMMAND, ToolType.SHELL)
-        finding = self.paths.check_shell(segments)
-        if finding is None:
-            return allow(ToolType.SHELL)
-        return block(finding.rule, ToolType.SHELL, pattern=finding.pattern)
+            finding = self.paths.check_shell(segments)
+            if finding is not None:
+                return Assessment(block(finding.rule, ToolType.SHELL, pattern=finding.pattern))
+            all_segments = list(walk(segments))
+            commands = [command_of(segment) for segment in all_segments]
+            if any(self.credentials.check(command) for command in commands):
+                return Assessment(block(CREDENTIAL_SWITCH, ToolType.SHELL))
+            for check in (self.verbs.check, self._cloud):
+                for command in commands:
+                    rule = check(command)
+                    if rule is not None:
+                        return Assessment(block(rule, ToolType.SHELL))
+            providers = self._providers(all_segments)
+        except (UnparsedCommandError, UnreadableError):
+            return Assessment(block(UNPARSED_COMMAND, ToolType.SHELL))
+        return Assessment(allow(ToolType.SHELL), providers)
+
+    def _cloud(self, command: Command) -> str | None:
+        if command.name == "az":
+            return self.azure.check(command)
+        if command.name == "aws":
+            return self.aws.check(command)
+        return None
+
+    def _providers(self, segments: Sequence[CommandSegment]) -> tuple[Provider, ...]:
+        """Return the providers whose verdicts the allowed segments need (BR4.1, BR4.5)."""
+        needed: set[Provider] = set()
+        for segment in segments:
+            command = command_of(segment)
+            if command.name == "az" and not is_ungated(command):
+                needed.add(Provider.AZURE)
+            elif command.name == "aws" and self.policy.aws_enabled:
+                needed.add(Provider.AWS)
+            elif command.name == "gh" and not self._gh_ungated(command):
+                needed.add(Provider.GITHUB)
+            elif command.name == "git":
+                words = leading_words(command.args, 1, GIT_VALUE_FLAGS)
+                if words and words[0] in self.remote_git:
+                    needed.add(Provider.GITHUB)
+        return tuple(provider for provider in PROVIDER_ORDER if provider in needed)
+
+    @staticmethod
+    def _gh_ungated(command: Command) -> bool:
+        try:
+            return values(command.args) in GH_UNGATED
+        except UnreadableError:
+            return False

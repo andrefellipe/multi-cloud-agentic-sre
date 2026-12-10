@@ -312,7 +312,7 @@ def test_tool_types_reject_overlaps_and_mcp_names(changes: dict[str, Any]) -> No
 
 
 def test_guard_policy_defaults_and_credential_stores() -> None:
-    """The policy keeps the allowlist empty until the next PR and lists its stores (REQ-004.1)."""
+    """A policy built without the command-rule fields leaves them empty (REQ-004.1)."""
     built = policy()
     assert built.mcp_allowlist == ()
     assert built.aws_enabled is False

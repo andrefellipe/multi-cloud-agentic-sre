@@ -6,24 +6,37 @@ the load with :class:`PolicyError`, and the guard then blocks the call as
 the wrong type, a path that its scope does not allow, or a file too large to be
 the policy. The error names the key, never a value from the hook input.
 
-This PR knows the limits, the paths, the read list, the settings keys, the
-write commands and the tool types. The keys of the command rules, the identity
-checks and the MCP allowlist are unknown until the next PR adds them, so a
-policy that holds them is refused rather than half-read.
+Every top-level key is required, those of the command rules, the identity
+checks and the MCP allowlist included, so a policy that leaves one out is
+refused rather than read with an empty list.
 """
 
 import tomllib
 from collections.abc import Mapping
+from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
 from sre_guard.model import (
+    AgentIdentityRef,
+    Cloud,
+    CloudCli,
+    CloudCliReadModel,
+    CredentialProvider,
+    CredentialSelector,
     GuardLimits,
     GuardPolicy,
+    McpSource,
+    McpToolRef,
     ModelError,
     PathPattern,
     PathScope,
+    Provider,
+    ReadOnlyIdentityRef,
+    SecretReadRef,
+    SelectorKind,
     ToolTypes,
+    VerbFamily,
 )
 
 MAX_POLICY_BYTES = 256 * 1024
@@ -45,8 +58,53 @@ TOP_LEVEL_KEYS = frozenset(
         "readCommandDeniedFlags",
         "limits",
         "toolTypes",
+        "mcpAllowlist",
+        "verbFamilies",
+        "remoteGitCommands",
+        "cloudCliReadModels",
+        "secretReads",
+        "awsEnabled",
+        "credentialSelectors",
+        "allowedCloudVariables",
+        "startupFiles",
+        "readOnlyIdentities",
+        "agentGithubIdentity",
+        "identityCommands",
     }
 )
+MCP_KEYS = frozenset({"server", "source", "tool", "purpose", "cloud"})
+FAMILY_KEYS = {
+    "rule": "rule",
+    "executables": "executables",
+    "blockedVerbs": "blocked_verbs",
+    "dryRunExempt": "dry_run_exempt",
+    "valueFlags": "value_flags",
+    "leadingOperands": "leading_operands",
+    "verbAnywhere": "verb_anywhere",
+    "protectedBranches": "protected_branches",
+}
+FAMILY_REQUIRED = frozenset({"rule", "executables", "blockedVerbs"})
+MODEL_LISTS = {
+    "readOperations": "read_operations",
+    "readCommands": "read_commands",
+    "readOnlyExceptions": "read_only_exceptions",
+    "deniedEvenIfRead": "denied_even_if_read",
+    "services": "services",
+    "valueFlags": "value_flags",
+    "restFlags": "rest_flags",
+}
+SECRET_KEYS = frozenset({"cliCommands", "armOperation", "cliWordPattern"})
+SELECTOR_KEYS = frozenset({"provider", "kind", "name", "allowedValue"})
+IDENTITY_KEYS = {
+    "cloud": "cloud",
+    "principalType": "principal_type",
+    "configDirSource": "config_dir_source",
+    "principalSource": "principal_source",
+    "profileName": "profile_name",
+    "roleNamePrefix": "role_name_prefix",
+    "accountSource": "account_source",
+}
+AGENT_KEYS = frozenset({"loginSource", "tokenSource", "tokenPermissions"})
 PATH_KEYS = frozenset({"pattern", "scope", "credentialStore"})
 PATH_REQUIRED = frozenset({"pattern", "scope"})
 LIMIT_KEYS = {
@@ -105,6 +163,26 @@ def parse_policy(data: Mapping[str, Any]) -> GuardPolicy:
             read_command_denied_flags=_flag_table(data, "readCommandDeniedFlags"),
             limits=_limits(data["limits"]),
             tool_types=_tool_types(data["toolTypes"]),
+            mcp_allowlist=tuple(_mcp_tool(e, i) for i, e in _tables(data, "mcpAllowlist")),
+            verb_families=tuple(_family(e, i) for i, e in _tables(data, "verbFamilies")),
+            remote_git_commands=_texts(data, "remoteGitCommands"),
+            cloud_cli_read_models=tuple(
+                _read_model(e, i) for i, e in _tables(data, "cloudCliReadModels")
+            ),
+            secret_reads=tuple(_secret_read(e, i) for i, e in _tables(data, "secretReads")),
+            aws_enabled=_boolean(data, "awsEnabled", default=False),
+            credential_selectors=tuple(
+                _selector(e, i) for i, e in _tables(data, "credentialSelectors")
+            ),
+            allowed_cloud_variables=_texts(data, "allowedCloudVariables"),
+            startup_files=tuple(
+                PathPattern(path, PathScope.HOME) for path in _texts(data, "startupFiles")
+            ),
+            read_only_identity_refs=tuple(
+                _identity(e, i) for i, e in _tables(data, "readOnlyIdentities")
+            ),
+            agent_github_identity=_agent(data["agentGithubIdentity"]),
+            identity_commands=_identity_commands(data["identityCommands"]),
         )
     except ModelError as error:
         raise PolicyError(f"the policy is out of shape: {error}") from None
@@ -187,3 +265,104 @@ def _limits(value: object) -> GuardLimits:
 def _tool_types(value: object) -> ToolTypes:
     table = _check_keys(value, frozenset(TOOL_TYPE_KEYS), frozenset(TOOL_TYPE_KEYS), "toolTypes")
     return ToolTypes(**{field: _texts(table, key) for key, field in TOOL_TYPE_KEYS.items()})
+
+
+def _tables(data: Mapping[str, Any], key: str) -> list[tuple[str, Any]]:
+    """Return the entries of a list of tables, each with the name errors use for it."""
+    value = data[key]
+    if not isinstance(value, list):
+        raise PolicyError(f"{key} must be a list of tables")
+    return [(f"{key}[{index}]", entry) for index, entry in enumerate(value)]
+
+
+def _member[E: StrEnum](table: Mapping[str, Any], key: str, kind: type[E], where: str) -> E:
+    text = _text(table, key)
+    if text not in {member.value for member in kind}:
+        names = ", ".join(member.value for member in kind)
+        raise PolicyError(f"{where}.{key} must be one of {names}")
+    return kind(text)
+
+
+def _optional_text(table: Mapping[str, Any], key: str) -> str | None:
+    return _text(table, key) if key in table else None
+
+
+def _mcp_tool(entry: object, where: str) -> McpToolRef:
+    table = _check_keys(entry, MCP_KEYS, MCP_KEYS - {"cloud"}, where)
+    return McpToolRef(
+        server=_text(table, "server"),
+        source=_member(table, "source", McpSource, where),
+        tool=_text(table, "tool"),
+        purpose=_text(table, "purpose"),
+        cloud=_member(table, "cloud", Cloud, where) if "cloud" in table else Cloud.NONE,
+    )
+
+
+def _family(entry: object, where: str) -> VerbFamily:
+    table = _check_keys(entry, frozenset(FAMILY_KEYS), FAMILY_REQUIRED, where)
+    fields: dict[str, Any] = {"rule": _text(table, "rule")}
+    for key in ("executables", "blockedVerbs", "valueFlags", "protectedBranches"):
+        if key in table:
+            fields[FAMILY_KEYS[key]] = _texts(table, key)
+    for key in ("dryRunExempt", "verbAnywhere"):
+        fields[FAMILY_KEYS[key]] = _boolean(table, key, default=False)
+    if "leadingOperands" in table:
+        operands = table["leadingOperands"]
+        if not isinstance(operands, Mapping):
+            raise PolicyError(f"{where}.leadingOperands must be a table")
+        fields["leading_operands"] = {name: _integer(operands, name) for name in operands}
+    return VerbFamily(**fields)
+
+
+def _read_model(entry: object, where: str) -> CloudCliReadModel:
+    known = frozenset({"cli", "restUrlPrefix", *MODEL_LISTS})
+    table = _check_keys(entry, known, frozenset({"cli", "readOperations"}), where)
+    fields: dict[str, Any] = {"cli": _member(table, "cli", CloudCli, where)}
+    for key, field in MODEL_LISTS.items():
+        if key in table:
+            fields[field] = _texts(table, key)
+    fields["rest_url_prefix"] = _optional_text(table, "restUrlPrefix")
+    return CloudCliReadModel(**fields)
+
+
+def _secret_read(entry: object, where: str) -> SecretReadRef:
+    table = _check_keys(entry, SECRET_KEYS, frozenset({"cliCommands"}), where)
+    return SecretReadRef(
+        cli_commands=_texts(table, "cliCommands"),
+        arm_operation=_optional_text(table, "armOperation"),
+        cli_word_pattern=_optional_text(table, "cliWordPattern"),
+    )
+
+
+def _selector(entry: object, where: str) -> CredentialSelector:
+    table = _check_keys(entry, SELECTOR_KEYS, SELECTOR_KEYS - {"allowedValue"}, where)
+    return CredentialSelector(
+        provider=_member(table, "provider", CredentialProvider, where),
+        kind=_member(table, "kind", SelectorKind, where),
+        name=_text(table, "name"),
+        allowed_value=_optional_text(table, "allowedValue"),
+    )
+
+
+def _identity(entry: object, where: str) -> ReadOnlyIdentityRef:
+    table = _check_keys(entry, frozenset(IDENTITY_KEYS), frozenset({"cloud"}), where)
+    fields: dict[str, Any] = {"cloud": _member(table, "cloud", Cloud, where)}
+    for key, field in IDENTITY_KEYS.items():
+        if key != "cloud":
+            fields[field] = _optional_text(table, key)
+    return ReadOnlyIdentityRef(**fields)
+
+
+def _agent(value: object) -> AgentIdentityRef:
+    table = _check_keys(value, AGENT_KEYS, AGENT_KEYS, "agentGithubIdentity")
+    return AgentIdentityRef(
+        login_source=_text(table, "loginSource"),
+        token_source=_text(table, "tokenSource"),
+        token_permissions=_texts(table, "tokenPermissions"),
+    )
+
+
+def _identity_commands(value: object) -> dict[Provider, str]:
+    keys = frozenset(member.value for member in Provider)
+    table = _check_keys(value, keys, keys, "identityCommands")
+    return {Provider(key): _text(table, key) for key in table}

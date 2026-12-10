@@ -215,28 +215,74 @@ class McpToolRef:
 
 @dataclass(frozen=True, slots=True)
 class VerbFamily:
-    """Shell commands whose verbs are blocked (BR3.4, BR3.5, BR3.7)."""
+    """Shell commands whose verbs are blocked (BR3.2 to BR3.5, BR3.7).
+
+    Each blocked verb is one to three verb words, optionally followed by one
+    argument condition checked on the words after the verb: ``--x`` (the flag,
+    bare or with ``=value``), ``--x*`` (any word starting ``--x``), ``-x`` (a
+    short flag, also inside a cluster such as ``-fu``), or ``+*`` and ``:*``
+    (an operand starting with ``+`` or ``:``). The fields after
+    ``dry_run_exempt`` are additions to the entity:
+
+    - ``value_flags``: the flags whose value is the next word, skipped wherever
+      they appear (BR3.2); any other flag may or may not take a value, so the
+      guard reads the words both ways;
+    - ``leading_operands``: per executable, operands that come before the verb,
+      such as the environment name of ``tools/tf.sh lab apply``;
+    - ``verb_anywhere``: a blocked verb counts as any of the first four verb
+      words, as in ``func azure functionapp publish`` (BR3.7);
+    - ``protected_branches``: branches a push may not name as its destination.
+    """
 
     rule: str
     executables: tuple[str, ...]
     blocked_verbs: tuple[str, ...]
     dry_run_exempt: bool = False
+    value_flags: tuple[str, ...] = ()
+    leading_operands: Mapping[str, int] = MappingProxyType({})
+    verb_anywhere: bool = False
+    protected_branches: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         _require_pattern(RULE_ID, self.rule, "verb family rule")
         _require_texts(self.executables, "a verb family's executables")
         _require_texts(self.blocked_verbs, "a verb family's blocked verbs")
+        _require_texts(self.value_flags, "a verb family's value flags", allow_empty=True)
+        _require_texts(self.protected_branches, "a family's protected branches", allow_empty=True)
+        _require(type(self.dry_run_exempt) is bool, "dryRunExempt must be true or false")
+        _require(type(self.verb_anywhere) is bool, "verbAnywhere must be true or false")
+        for entry in self.blocked_verbs:
+            words = entry.split()
+            verbs = words[:-1] if words[-1][0] in "-+:" else words
+            _require(1 <= len(verbs) <= 3, "a blocked verb has one to three verb words")
+            _require(len(words) - len(verbs) <= 1, "a blocked verb has at most one condition")
+        _require(isinstance(self.leading_operands, Mapping), "leadingOperands must be a table")
+        for name, count in self.leading_operands.items():
+            _require(name in self.executables, "leadingOperands names an executable of the family")
+            _require(type(count) is int and 0 < count <= 3, "leadingOperands are 1 to 3")
+        object.__setattr__(self, "leading_operands", MappingProxyType(dict(self.leading_operands)))
 
 
 @dataclass(frozen=True, slots=True)
 class CloudCliReadModel:
-    """The allow-reads-only model of one cloud CLI (BR3.6, BR3.8)."""
+    """The allow-reads-only model of one cloud CLI (BR3.6, BR3.8, SD-5).
+
+    A read operation ending in ``*`` is a prefix (``list-*``). The fields after
+    ``denied_even_if_read`` are additions to the entity: for ``aws``, the
+    reviewed ``services`` and the global ``value_flags`` skipped before the
+    service; for ``az``, the only flags ``az rest`` may carry (``rest_flags``)
+    and the endpoint its URL must be on (``rest_url_prefix``).
+    """
 
     cli: CloudCli
     read_operations: tuple[str, ...]
     read_commands: tuple[str, ...] = ()
     read_only_exceptions: tuple[str, ...] = ()
     denied_even_if_read: tuple[str, ...] = ()
+    services: tuple[str, ...] = ()
+    value_flags: tuple[str, ...] = ()
+    rest_flags: tuple[str, ...] = ()
+    rest_url_prefix: str | None = None
 
     def __post_init__(self) -> None:
         _require_member(CloudCli, self.cli, "a read model's CLI")
@@ -244,6 +290,18 @@ class CloudCliReadModel:
         _require_texts(self.read_commands, "a read model's read commands", allow_empty=True)
         _require_texts(self.read_only_exceptions, "a read model's exceptions", allow_empty=True)
         _require_texts(self.denied_even_if_read, "a read model's denied reads", allow_empty=True)
+        _require_texts(self.services, "a read model's services", allow_empty=True)
+        _require_texts(self.value_flags, "a read model's value flags", allow_empty=True)
+        _require_texts(self.rest_flags, "a read model's az rest flags", allow_empty=True)
+        if self.rest_url_prefix is not None:
+            _require(
+                isinstance(self.rest_url_prefix, str)
+                and self.rest_url_prefix.startswith("https://")
+                and self.rest_url_prefix.endswith("/"),
+                "the az rest endpoint is an https:// URL ending in /",
+            )
+        if self.cli is CloudCli.AWS:
+            _require(self.rest_url_prefix is None and not self.rest_flags, "az rest is az's")
 
 
 @dataclass(frozen=True, slots=True)
@@ -260,6 +318,10 @@ class SecretReadRef:
             _require_text(self.arm_operation, "a secret read's Azure operation")
         if self.cli_word_pattern is not None:
             _require_text(self.cli_word_pattern, "a secret read's word pattern")
+            try:
+                re.compile(self.cli_word_pattern)
+            except re.error:
+                raise ModelError("a secret read's word pattern does not compile") from None
 
 
 @dataclass(frozen=True, slots=True)
@@ -373,9 +435,13 @@ class GuardPolicy:
 
     It holds no secret and no tenant, subscription, object or account ID. The
     fields after ``tool_types`` belong to the command rules, the identity checks
-    and the MCP allowlist of the next PR; until then they keep their defaults.
-    ``settings_keys``, ``write_commands``, the read-command flag tables, ``limits``
-    and ``tool_types`` are additions to the entity's attributes.
+    and the MCP allowlist; they default to empty so that a test can build a
+    policy without them, but the policy file must name every one. Additions to
+    the entity's attributes: ``settings_keys``, ``write_commands``, the
+    read-command flag tables, ``limits``, ``tool_types``, ``remote_git_commands``
+    (the git subcommands that talk to the remote, which need the GitHub verdict,
+    BR4.5) and ``identity_commands`` (the absolute path of the CLI each identity
+    check runs, SD-7).
     """
 
     policy_version: int
@@ -401,6 +467,8 @@ class GuardPolicy:
     startup_files: tuple[PathPattern, ...] = ()
     read_only_identity_refs: tuple[ReadOnlyIdentityRef, ...] = ()
     agent_github_identity: AgentIdentityRef | None = None
+    remote_git_commands: tuple[str, ...] = ()
+    identity_commands: Mapping[Provider, str] = MappingProxyType({})
 
     def __post_init__(self) -> None:
         _require(type(self.policy_version) is int and self.policy_version >= 1, "bad version")
@@ -429,6 +497,27 @@ class GuardPolicy:
         _require(type(self.aws_enabled) is bool, "awsEnabled must be true or false")
         clouds = [ref.cloud for ref in self.read_only_identity_refs]
         _require(len(clouds) == len(set(clouds)), "one read-only identity per cloud")
+        rules = [family.rule for family in self.verb_families]
+        _require(len(rules) == len(set(rules)), "each verb family has its own rule")
+        names = [name.casefold() for family in self.verb_families for name in family.executables]
+        _require(len(names) == len(set(names)), "an executable belongs to one verb family")
+        clis = [model.cli for model in self.cloud_cli_read_models]
+        _require(len(clis) == len(set(clis)), "one read model per CLI")
+        keys = [(ref.server, ref.source, ref.tool) for ref in self.mcp_allowlist]
+        _require(len(keys) == len(set(keys)), "each MCP tool is listed once")
+        _require_texts(self.remote_git_commands, "remoteGitCommands", allow_empty=True)
+        _require_texts(self.allowed_cloud_variables, "allowedCloudVariables", allow_empty=True)
+        for name in self.allowed_cloud_variables:
+            _require_pattern(VARIABLE_NAME, name, "allowed cloud variable")
+        for entry in self.startup_files:
+            _require(entry.scope is PathScope.HOME and not entry.is_folder, "startup files")
+        _require(isinstance(self.identity_commands, Mapping), "identityCommands is a table")
+        for provider, path in self.identity_commands.items():
+            _require_member(Provider, provider, "an identity command's provider")
+            _require_text(path, "an identity command", limit=MAX_PATH_LENGTH)
+            _require(path.startswith("/") and "/../" not in path, "identity commands are absolute")
+        commands = MappingProxyType(dict(self.identity_commands))
+        object.__setattr__(self, "identity_commands", commands)
 
     @property
     def credential_stores(self) -> tuple[PathPattern, ...]:
@@ -483,8 +572,11 @@ class CommandSegment:
     """One simple command inside a shell call, after splitting and unwrapping (BR3.1).
 
     The entity's fields come first. ``global_flags``, ``verb_path`` and
-    ``has_dry_run`` depend on each verb family's flag table, which the next PR
-    adds; this PR leaves them empty. ``write_targets`` holds what a command
+    ``has_dry_run`` depend on each verb family's flag table, so the analyser
+    leaves them empty and the verb rules (``rules_verbs``) read them from
+    ``own_args`` instead. ``env_assignments`` names every variable the segment
+    sets or unsets: ``VAR=x cmd``, ``env VAR=x``, ``env -u VAR``, a bare ``VAR=x``
+    and a ``for`` loop's variable. ``write_targets`` holds what a command
     writes by its own arguments where the analyser models it (``find -delete``
     and ``-fprint``), with ``"\\x00"`` for an unknown part. ``nested`` holds the
     segments run by a ``-c`` string, an ``eval``, a heredoc fed to a shell, a
@@ -501,7 +593,11 @@ class CommandSegment:
     - ``path_changed``: PATH was set earlier in the command or for this segment;
     - ``args_from_input``: the command also gets arguments the guard cannot see,
       from ``xargs`` or ``find -exec``;
-    - ``depth``: how deeply the segment is nested.
+    - ``depth``: how deeply the segment is nested;
+    - ``own_args``: the command's own words, without the words of the wrappers
+      around it (``timeout 5``, ``nice -n 5``), which ``args`` adds at its end;
+    - ``env_cleared``: the command runs with an emptied environment
+      (``env -i``, ``exec -c``), so the launch command's variables are gone.
     """
 
     executable: str
@@ -520,6 +616,8 @@ class CommandSegment:
     path_changed: bool = False
     args_from_input: bool = False
     depth: int = 0
+    own_args: tuple[ExpandedWord, ...] = ()
+    env_cleared: bool = False
 
     def __post_init__(self) -> None:
         _require(isinstance(self.executable, str), "a segment's executable must be text")

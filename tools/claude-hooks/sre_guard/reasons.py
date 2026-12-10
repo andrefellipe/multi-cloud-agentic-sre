@@ -16,6 +16,18 @@ MCP_NOT_ALLOWLISTED = "mcp-not-allowlisted"
 UNKNOWN_TOOL = "unknown-tool"
 REMOTE_AGENT = "remote-agent"
 MONITOR_NOT_COMMAND = "monitor-not-command"
+TERRAFORM_WRITE = "terraform-write"
+KUBECTL_WRITE = "kubectl-write"
+HELM_WRITE = "helm-write"
+GIT_REMOTE_WRITE = "git-remote-write"
+GITHUB_WRITE = "github-write"
+INFRA_TOOL_WRITE = "infra-tool-write"
+CLOUD_CLI_NOT_READ = "cloud-cli-not-read"
+AWS_NOT_IN_SCOPE = "aws-not-in-scope"
+CREDENTIAL_SWITCH = "credential-switch"
+IDENTITY_NOT_READ_ONLY = "identity-not-read-only"
+GITHUB_IDENTITY = "github-identity"
+IDENTITY_CHECK_FAILED = "identity-check-failed"
 GUARD_INPUT = "guard-input"
 GUARD_POLICY = "guard-policy"
 GUARD_RUNTIME = "guard-runtime"
@@ -31,8 +43,20 @@ JUDGED_RULES = (
     UNKNOWN_TOOL,
     REMOTE_AGENT,
     MONITOR_NOT_COMMAND,
+    TERRAFORM_WRITE,
+    KUBECTL_WRITE,
+    HELM_WRITE,
+    GIT_REMOTE_WRITE,
+    GITHUB_WRITE,
+    INFRA_TOOL_WRITE,
+    CLOUD_CLI_NOT_READ,
+    AWS_NOT_IN_SCOPE,
+    CREDENTIAL_SWITCH,
 )
 """The rules that judge a tool call once the guard is running with a valid policy."""
+
+IDENTITY_RULES = (IDENTITY_NOT_READ_ONLY, GITHUB_IDENTITY, IDENTITY_CHECK_FAILED)
+"""The rules of the per-session identity gate, after a call passed the judged rules (SD-7)."""
 
 GUARD_RULES = (GUARD_INPUT, GUARD_POLICY, GUARD_RUNTIME, GUARD_DEADLINE, GUARD_FAILURE)
 """The rules that block when the guard itself cannot judge the call (BR5.1)."""
@@ -71,6 +95,64 @@ _REASONS = {
     ),
     MONITOR_NOT_COMMAND: (
         "Monitor may only run a shell command, which the guard can judge. Use its command form."
+    ),
+    TERRAFORM_WRITE: (
+        "Terraform and OpenTofu changes (apply, destroy, import, state changes and the like) "
+        "are the human's. Propose the change in a pull request with its plan; the human "
+        "applies it."
+    ),
+    KUBECTL_WRITE: (
+        "Cluster changes reach the clusters only through Git and Fleet. Use kubectl get, "
+        "describe or diff, or --dry-run=client or server, and propose the change in a pull "
+        "request."
+    ),
+    HELM_WRITE: (
+        "Helm installs, upgrades, rollbacks and deletes are the human's; changes reach the "
+        "clusters through Git and Fleet. Use helm template or --dry-run, and propose the "
+        "change in a pull request."
+    ),
+    GIT_REMOTE_WRITE: (
+        "Force pushes, remote branch deletes, pushes to a protected branch and hard resets are "
+        "blocked. Push a feature branch and open a pull request."
+    ),
+    GITHUB_WRITE: (
+        "Merging or approving pull requests, deleting branches, releases or repositories, "
+        "GitHub settings, secrets and workflow runs, and gh api writes are the human's. Open "
+        "or update a pull request and ask the human."
+    ),
+    INFRA_TOOL_WRITE: (
+        "This infrastructure tool's deploy, delete and other change verbs are blocked; cloud "
+        "resources change only through reviewed Terraform pull requests. Ask the human."
+    ),
+    CLOUD_CLI_NOT_READ: (
+        "Only Azure CLI reads that return no secret, key or token are allowed: show, list, "
+        "get, query and exists, and az rest as a GET on Azure Resource Manager, without "
+        "--debug. Ask the human to run anything else."
+    ),
+    AWS_NOT_IN_SCOPE: (
+        "AWS commands and the MCP tools that call AWS are run by the human until Phase 5 "
+        "brings an AWS resource the agent reads."
+    ),
+    CREDENTIAL_SWITCH: (
+        "The command picks other credentials, another CLI folder or another sign-in, or reads "
+        "stored credentials. The agent uses only the identities its launch command gives it; "
+        "ask the human if another one is needed."
+    ),
+    IDENTITY_NOT_READ_ONLY: (
+        "This session is not signed in to the cloud as the agent's read-only identity, so that "
+        "cloud's tools are blocked for the rest of the session. Restart Claude Code with the "
+        "launch command; if the agent's user is signed out, sign it in again from your own "
+        "terminal first."
+    ),
+    GITHUB_IDENTITY: (
+        "This session does not act as the agent's GitHub machine user, so GitHub commands are "
+        "blocked for the rest of the session. Restart Claude Code with the launch command; if "
+        "the agent's token is missing or expired, store a new one from your own terminal first."
+    ),
+    IDENTITY_CHECK_FAILED: (
+        "The guard could not finish the identity check: a timeout, a network error, "
+        "throttling, or its state folder could not be written. Retry the call; if it keeps "
+        "failing, ask the human to check the guard."
     ),
     GUARD_INPUT: (
         "The guard could not read this tool call's input. Retry the call; if it keeps "

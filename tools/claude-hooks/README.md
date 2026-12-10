@@ -82,26 +82,50 @@ CI runs the same tests on every pull request. To change a rule, change the scrip
 
 > **Not wired yet.** Nothing runs `guard.py` today: `settings.hooks.json` and `.claude/settings.json` still run only `guard-bash.sh`, which stays the live hook. A later u2 pull request wires the new guard in and retires `guard-bash.sh`. Until then, the guard is code and tests only.
 
-`guard.py` is the guardrails unit's replacement for `guard-bash.sh` (u2, REQ-001 to REQ-006). Claude Code will start it once per tool call, for every tool, through one catch-all matcher. It judges the call against `guard-policy.toml` beside it. It prints Claude Code's JSON deny when the call is blocked; an allowed call prints nothing, so Claude Code's own permission rules still apply.
+`guard.py` is the guardrails unit's replacement for `guard-bash.sh` (u2, REQ-001 to REQ-006, REQ-010 to REQ-012). Claude Code will start it once per tool call, for every tool, through one catch-all matcher. It judges the call against `guard-policy.toml` beside it. It prints Claude Code's JSON deny when the call is blocked; an allowed call prints nothing, so Claude Code's own permission rules still apply.
 
 ### What it blocks today
 
-This first part covers paths, credential stores and tool types. The command rules (Terraform, kubectl, Helm, cloud CLIs, `gh`), the identity checks and the MCP allowlist come in the next pull request.
+Paths, credential stores and tool types, the command rules, the MCP allowlist and the identity checks. A shell command is read by the analyser into the segments it runs, nested ones included. The path rules go first, then the credential rule over every segment, then the verb families and the cloud CLI rules segment by segment; the first rule that blocks names the block. The identity checks run last, and only for a call every rule allowed.
 
 | Rule | Blocks |
 |---|---|
 | `protected-path` | `Write`, `Edit`, `MultiEdit` or `NotebookEdit` on a protected path, in any spelling: relative, absolute, `~`, another case, `..`, or through a link (REQ-001.1) |
 | `protected-path-shell` | a shell command that names a protected path, or one of the settings keys `disableAllHooks` and `allowManagedHooksOnly`, unless it is a plain read on the policy's list (`cat`, `grep`, `ls`, `git diff` and the like); a write whose target the guard cannot work out before it runs (REQ-002.1) |
 | `credential-store` | a shell command that names `~/.azure/`, the agent's Azure CLI folder, `~/.aws/credentials`, `~/.aws/sso/cache/` or `~/.config/gh/`, reads included; a `Read`, `Grep` or `Glob` inside one of them, and a `Grep` from a folder above one (REQ-002.1) |
-| `unparsed-command` | a command the analyser cannot split with confidence: over 64 KiB, nested more than five levels, or a shell construct it does not model (`case`, functions, `$'...'`, a pipe into a shell) |
-| `mcp-not-allowlisted` | every MCP tool, until the allowlist arrives |
+| `credential-switch` | a command that picks other credentials, another CLI folder or another sign-in: setting, exporting, unsetting or reading into a listed variable (`AZURE_*` and `ARM_*` but the reviewed `allowedCloudVariables`, the AWS profile and key variables, `GH_TOKEN`, `GITHUB_TOKEN`, `GH_CONFIG_DIR`, git's `GIT_CONFIG_*` and `GIT_ASKPASS`) in any form; `env -i` and `exec -c`; `az login`, `az account set`, `gh auth login`, `aws configure` and the rest of the selector list; the credential flags; git's credential settings and helpers; the Keychain reads. A heredoc body that does one of these counts too (REQ-012.2) |
+| `terraform-write` | `terraform`, `tofu` and `tools/tf.sh` writes: `apply`, `destroy`, `import`, `refresh`, `taint`, `untaint`, `force-unlock`, `test`, `state rm`/`mv`/`push`/`replace-provider`, `workspace new`/`delete` (REQ-010.1) |
+| `kubectl-write` | every `kubectl` verb that changes a cluster or reaches into a pod, unless it is a dry run: every `--dry-run` among its own words is bare, `client` or `server` (REQ-010.1) |
+| `helm-write` | `helm install`, `upgrade`, `uninstall` (and `delete`, `del`, `un`), `rollback`, `push`, `test`, with the same dry-run rule (REQ-010.1) |
+| `git-remote-write` | a forced or mirror push, a push that deletes a branch, a push to `main`, and `git reset --hard` (REQ-011.1) |
+| `github-write` | `gh pr merge`, approving a review, deleting a branch on close, repository, release, ruleset, secret, variable and workflow changes; `gh api` with a method other than GET, or with a field, except a GraphQL query with no mutation (REQ-011.1) |
+| `infra-tool-write` | `deploy`, `destroy`, `up`, `publish` and the other write verbs of `cdk`, `sam`, `pulumi`, `eksctl`, `serverless`, `copilot`, `azd` and `func` (REQ-011.1) |
+| `cloud-cli-not-read` | an `az` command that is not a read, or that reads a secret: the `secretReads` list (tokens, Key Vault, storage keys and contents, cluster and registry credentials, app settings) and any command word holding `keys`, `secret`, `credential`, `connection-string`, `appsettings`, `sas` or `token`; `--debug`; `az rest` but a GET on Azure Resource Manager with its few flags (REQ-011.2) |
+| `aws-not-in-scope` | every `aws` command, and every MCP tool marked as calling AWS, while the policy's `awsEnabled` is off, until Phase 5 (REQ-011.3) |
+| `unparsed-command` | a command the analyser cannot split with confidence: over 64 KiB, nested more than five levels, or a shell construct it does not model (`case`, functions, `$'...'`, a pipe into a shell); and a word the guard cannot know (a variable, a command substitution, words xargs adds) where it could change a command rule's decision |
+| `mcp-not-allowlisted` | an MCP tool whose server, source and name are not all on the allowlist: today only `context7`'s `resolve-library-id` and `query-docs`, from the project's `.mcp.json` (REQ-003.1) |
 | `unknown-tool` | a tool not on the policy's known-tools list |
 | `remote-agent` | an `Agent` or `Task` call that asks to run remotely, where the guard would not see its calls |
 | `monitor-not-command` | `Monitor` with a WebSocket instead of a command |
+| `identity-not-read-only` | an Azure read when the session's Azure CLI is signed in as anyone but the agent's read-only user, in its own folder (REQ-012.1) |
+| `github-identity` | a `gh` call, or a git command that talks to the remote, when `GH_TOKEN` is not the agent's machine user (REQ-012.1) |
+| `identity-check-failed` | an identity check that cannot finish: a timeout, a network error, a CLI that is missing, or a verdict that cannot be stored (REQ-012.1) |
 
 The guard itself blocks with `guard-runtime`, `guard-input`, `guard-policy`, `guard-deadline` or `guard-failure` when it cannot judge the call: the wrong interpreter, input it cannot read, a missing or invalid policy, more than 10 seconds, or any error (BR5.1, REQ-005.1). Each block appends one line to `docs/evidence/hook-audit.jsonl` with the time, the tool type, the rule, and for MCP the server and tool, nothing else (REQ-006.1).
 
-The policy lists the protected paths, the reads allowed on them, the write commands, the analyser's limits and the tool types. It is itself a protected path, and nothing outside the guard's own folder can point the guard at another policy.
+The policy lists the protected paths, the reads allowed on them, the write commands, the analyser's limits and the tool types; the verb families, the Azure read model and the dormant AWS one; the credential selectors and the startup files; the identity settings; and the MCP allowlist. Every key is required. It is itself a protected path, and nothing outside the guard's own folder can point the guard at another policy.
+
+### The identity checks
+
+Before the first Azure read of a session, and before the first GitHub use, the guard checks who the CLI is signed in as (SD-7, BR4.1 to BR4.5):
+
+- **Azure.** `AZURE_CONFIG_DIR` must be the agent's own folder. The guard runs `az account get-access-token --output json`, decodes the token in memory and compares its object ID, tenant and delegated scope with the identity file. The token and any error text are dropped at once.
+- **GitHub.** `gh api user --jq .login` must print the agent's machine user.
+- **First, both.** The guard's environment and the shell startup files (`~/.zshenv`, `~/.zprofile`, `~/.zshrc`, `~/.zlogin`, `~/.bash_profile`, `~/.bashrc`, `~/.profile`) must not set a listed variable, other than the two the launch command sets.
+
+The CLIs run by the absolute paths in the policy's `[identityCommands]`, each a protected path, with a fixed argument list and a 3-second timeout. The verdict is kept per session and provider in `~/Library/Caches/sre-lab-guard/` (folder 0700, files 0600), holding the status, the times and a reason code, never an ID, a login or a token. A later call reuses it until one of the watched files changes: the identity file, the agent's Azure folder files, `~/.config/gh/` and the startup files.
+
+The checks read the local identity file, `~/.config/sre-lab-guard/identity.toml`, which you write once; it must be yours and mode 0600. It holds four keys and no secret: `azureConfigDir` (the agent's Azure CLI folder), `azureObjectId` and `azureTenantId` (the read-only user's GUIDs), and `githubLogin` (the machine user). Until it exists, every Azure read and every `gh` call is blocked as `identity-not-read-only` or `github-identity`.
 
 ### How it runs
 
@@ -125,14 +149,19 @@ make test-u2
 
 The tests in `tests/u2/` cover every rule with an allowed and a blocked case (BR6.4, REQ-015.1). Some tests run the real hook process: a copy of the guard in a temporary project, under the uv-managed interpreter, with a temporary home. Those skip when the tests do not run on uv-managed CPython 3.12. The `guard-tests` CI job sets `SRE_GUARD_REQUIRE_HOOK_PROCESS=1`, which makes such a skip a failure. The deadline test waits the full 10 seconds.
 
-`tests/u2/test_benchmark.py` runs a fixed corpus of ordinary commands through the hook process and fails when the 95th percentile is above 100 ms, or above 300 ms on CI (REQ-005.3).
+No test runs a real `az`, `gh` or `aws`. The identity tests write small fake CLIs under a temporary folder and point a test policy's `[identityCommands]` at them; the fake `az` prints a token built from made-up claims. `tests/u2/test_guard_bash_parity.py` holds every case of `test-guard.sh` and checks that the new guard decides it the same way, apart from a listed few where it is stricter or reads quotes as data.
+
+`tests/u2/test_benchmark.py` runs a fixed corpus of ordinary commands, gated Azure and GitHub reads among them, through the hook process and fails when the 95th percentile is above 100 ms, or above 300 ms on CI (REQ-005.3).
 
 ### What it does not see
 
 Read-only credentials and the `main` ruleset stay the controls the project relies on. The guard reads the text of each call, so it does not see:
 
 - what a script file, a `make` target or a program does once it runs, for example `ruff format .` rewriting files under a protected folder;
+- commands that an interpreter's inline code starts, such as `python3 -c` calling `subprocess`: the command rules judge shell segments, and inline code counts only for the path rules (BR1.3, BR3.1);
 - which files exist in a credential store, when a `Glob` pattern's wildcard reaches into one: `Glob` returns names only, as `ls` does;
-- copies of the project outside its root, such as worktrees under `build/`, because the project paths are protected relative to the guard's own checkout.
+- copies of the project outside its root, such as worktrees under `build/`, because the project paths are protected relative to the guard's own checkout;
+- where an MCP server was configured. Claude Code's hook input does not say, so the guard works it out: a `claude_ai_` name is a claude.ai connector, a `plugin_` name a plugin, a server the project's `.mcp.json` declares a project server, and any other a user server. A local server in `~/.claude.json` with a project server's name would pass as that server, so that file is a protected path the agent cannot edit;
+- a cloud write a read-only identity cannot make anyway: the command rules are a second line behind the read-only role and the machine user's token.
 
 Inside a protected folder every relative word lies under it, so there only plain reads pass.

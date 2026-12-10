@@ -25,3 +25,7 @@ sed -n 1,20p docs/runbooks/notes.md
 diff README.md docs/runbooks/notes.md || true
 cat src/app.py | sort | uniq -c | sort -rn | head
 X=build/out; rm -rf "$X"
+# Calls behind the identity gate, which the test points at fake CLIs (REQ-012.1).
+az group list -o table
+gh pr list --state open
+git fetch origin
