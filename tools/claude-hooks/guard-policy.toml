@@ -1,0 +1,224 @@
+# The coding agent's guard policy (GC2, REQ-004.1).
+#
+# The guard, tools/claude-hooks/guard.py, reads this file and no other on every
+# tool call, and blocks the call when the file is missing or invalid (BR5.1). It
+# lives on a protected path, so the agent can change it neither by a file edit
+# nor by a shell command (BR1.4), and a pull request that changes it needs the
+# owner's guardrail-change label (BR6.2).
+#
+# Not wired yet: tools/claude-hooks/guard-bash.sh stays the live hook until the
+# wiring PR (plan Step 48) installs the new settings.
+#
+# This first version holds the limits, the protected paths, the read list and
+# the settings keys, and the tool types. The verb families, the Azure read model,
+# the dormant AWS model, the credential selectors and the MCP allowlist join in
+# the next PR (plan Step 16); until then every MCP tool is denied.
+#
+# Paths. A "project" path is relative to the repository root, a "home" path
+# starts with ~/ and an "absolute" path starts with /. A path that ends in / is a
+# folder and everything under it; any other path is that one file. Matching
+# ignores letter case, as the default macOS file system does (BR1.2). The
+# policy holds no ID, token or personal value: home paths are written with ~.
+
+policyVersion = 1
+
+# The guard stops at its own deadline and blocks (BR5.1); the hook timeout in the
+# settings wiring is 30 seconds, above it (REQ-005.1).
+guardDeadlineSeconds = 10
+
+# Each block appends one line here (BR5.3, SD-9).
+auditLogPath = "docs/evidence/hook-audit.jsonl"
+
+# Where the guard keeps its identity verdicts, and the file that names this
+# machine's read-only identities (BR4.7, BR4.2). Both are outside the repository
+# and protected below; the identity checks of the next PR read them.
+guardStateDir = "~/Library/Caches/sre-lab-guard/"
+localIdentityFile = "~/.config/sre-lab-guard/identity.toml"
+
+protectedPaths = [
+  # The project (BR1.2).
+  { pattern = ".mcp.json", scope = "project" },
+  { pattern = ".claude/settings.json", scope = "project" },
+  { pattern = ".claude/settings.local.json", scope = "project" },
+  { pattern = ".git/config", scope = "project" },
+  { pattern = ".github/", scope = "project" },
+  { pattern = "tools/claude-hooks/", scope = "project" },
+  { pattern = "tools/ci/", scope = "project" },
+  { pattern = "docs/evidence/hook-audit.jsonl", scope = "project" },
+  # The agent's read-only role and its assignment (GC11), added by plan Step 21.
+  { pattern = "infra/azure/permanent/coding_agent_role.tf", scope = "project" },
+
+  # The home directory: the settings that can switch hooks off, and git's own.
+  { pattern = "~/.claude/settings.json", scope = "home" },
+  { pattern = "~/.gitconfig", scope = "home" },
+  # The credential stores: no shell segment may name them, even to read (BR1.5).
+  # ~/.azure/ holds your own Azure sign-in; ~/.config/sre-lab-agent/ is the
+  # agent's own Azure CLI folder until the local identity file names it (SD-3).
+  { pattern = "~/.azure/", scope = "home", credentialStore = true },
+  { pattern = "~/.config/sre-lab-agent/", scope = "home", credentialStore = true },
+  { pattern = "~/.aws/credentials", scope = "home", credentialStore = true },
+  { pattern = "~/.aws/sso/cache/", scope = "home", credentialStore = true },
+  { pattern = "~/.config/gh/", scope = "home", credentialStore = true },
+  { pattern = "~/.aws/config", scope = "home" },
+  # The shell startup files (BR8.2).
+  { pattern = "~/.zshenv", scope = "home" },
+  { pattern = "~/.zprofile", scope = "home" },
+  { pattern = "~/.zshrc", scope = "home" },
+  { pattern = "~/.zlogin", scope = "home" },
+  { pattern = "~/.bash_profile", scope = "home" },
+  { pattern = "~/.bashrc", scope = "home" },
+  { pattern = "~/.profile", scope = "home" },
+  # The guard's local identity file and its state folder (BR4.2, BR4.7).
+  { pattern = "~/.config/sre-lab-guard/", scope = "home" },
+  { pattern = "~/Library/Caches/sre-lab-guard/", scope = "home" },
+
+  # The tools the guard runs, by Homebrew's absolute paths, with their Homebrew
+  # folders, and uv's managed Python folder, which holds the guard's interpreter
+  # (SD-3, REQ-005.2).
+  { pattern = "/opt/homebrew/bin/uv", scope = "absolute" },
+  { pattern = "/opt/homebrew/Cellar/uv/", scope = "absolute" },
+  { pattern = "/opt/homebrew/bin/az", scope = "absolute" },
+  { pattern = "/opt/homebrew/Caskroom/azure-cli/", scope = "absolute" },
+  { pattern = "/opt/homebrew/bin/gh", scope = "absolute" },
+  { pattern = "/opt/homebrew/Cellar/gh/", scope = "absolute" },
+  { pattern = "~/.local/share/uv/python/", scope = "home" },
+]
+
+# Commands that may name a protected path because they only read it (BR1.3),
+# when the segment also writes nothing: no redirection to a file and none of the
+# flags below. They never apply to a credential store (BR1.5). A two-word entry
+# is a command and its subcommand. The command must be named bare, so the shell
+# finds it on PATH, and PATH must not be changed earlier in the same command.
+# cd, pushd and popd write nothing either; the analyser follows them.
+protectedPathReadCommands = [
+  "cat",
+  "head",
+  "tail",
+  "less",
+  "grep",
+  "rg",
+  "wc",
+  "ls",
+  "stat",
+  "file",
+  "diff",
+  "shasum",
+  "git diff",
+  "git log",
+  "git show",
+  "git status",
+  "git blame",
+  "cd",
+  "pushd",
+  "popd",
+]
+
+# The words that switch Claude Code's hooks off. A shell segment that names one
+# is judged like one that names a protected path (BR1.3, SD-3).
+settingsKeys = ["disableAllHooks", "allowManagedHooksOnly"]
+
+# Commands that write to the paths they are given. A command that writes also
+# counts a folder above a protected path as naming it (rm -r tools, git checkout
+# -- .). When one of them has an argument the guard cannot resolve without
+# running the command (an unknown variable, a command substitution, input from
+# xargs or find), the segment is blocked (SD-3, REQ-002.1). A two-word entry is
+# a subcommand, found after the global options as for the reads above.
+writeCommands = [
+  "chflags",
+  "chgrp",
+  "chmod",
+  "chown",
+  "cp",
+  "dd",
+  "ditto",
+  "install",
+  "ln",
+  "mkdir",
+  "mv",
+  "patch",
+  "rm",
+  "rmdir",
+  "rsync",
+  "sed",
+  "shred",
+  "tee",
+  "touch",
+  "truncate",
+  "unlink",
+  "xattr",
+  "git am",
+  "git apply",
+  "git checkout",
+  "git cherry-pick",
+  "git clean",
+  "git merge",
+  "git mv",
+  "git pull",
+  "git rebase",
+  "git reset",
+  "git restore",
+  "git revert",
+  "git rm",
+  "git stash",
+  "git switch",
+]
+
+# Global options of the read commands that take a value, skipped before the
+# subcommand is read (git -C dir diff).
+[readCommandValueFlags]
+git = ["-C", "--git-dir", "--work-tree", "--namespace", "--super-prefix"]
+
+# Flags that make a read command write a file or run another program. A segment
+# that carries one is not a known read. A short flag also matches inside a
+# cluster (-Ro); a flag ending in * matches every word that starts with the
+# text before it (less +command runs a less command, shell escapes included).
+[readCommandDeniedFlags]
+file = ["-C", "--compile"]
+git = ["-c", "--config-env", "--exec-path", "--output"]
+less = ["-o", "-O", "--log-file", "--LOG-FILE", "+*"]
+rg = ["--pre"]
+
+# The shell analyser's limits (SD-4, BR5.2). A command past one of them is
+# blocked as unparsed-command; the limits also bound the time the guard takes.
+[limits]
+maxCommandBytes = 65536
+maxNesting = 5
+maxWordExpansions = 64
+maxGlobMatches = 256
+
+# How the guard judges each tool (SD-6, REQ-005.1). Shell tools are judged by
+# their command; Monitor only in its command form, and any other form of it is
+# denied. File-edit tools are judged by the path they write. Any name starting
+# mcp__ is an MCP tool. Every other tool passes only when knownTools names it,
+# so a new or renamed tool is denied until a reviewed PR adds it here. The tools
+# in localOnlyTools are denied when a call asks for a remote run, whose own tool
+# calls would never reach this guard.
+[toolTypes]
+shell = ["Bash"]
+monitor = ["Monitor"]
+fileEdit = ["Write", "Edit", "MultiEdit", "NotebookEdit"]
+knownTools = [
+  # Reads and searches
+  "Read",
+  "Glob",
+  "Grep",
+  "LSP",
+  "ToolSearch",
+  # Web reads: a URL or a query can carry data out, as curl can from the shell.
+  "WebFetch",
+  "WebSearch",
+  # Plans and questions
+  "EnterPlanMode",
+  "ExitPlanMode",
+  "TodoWrite",
+  "AskUserQuestion",
+  # Agents, skills and background tasks
+  "Agent",
+  "Task",
+  "ListAgents",
+  "TaskStop",
+  "BashOutput",
+  "KillShell",
+  "Skill",
+]
+localOnlyTools = ["Agent", "Task"]

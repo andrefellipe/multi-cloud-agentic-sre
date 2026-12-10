@@ -43,3 +43,50 @@ jobs:
         env:
           PR_BODY: ${{ github.event.pull_request.body }}
         run: python3 tools/ci/check_pr_body.py
+
+  # The coding agent's guard (u2): every rule's allowed and blocked cases, the
+  # real hook process, and the time budget, on every pull request (BR6.4,
+  # REQ-015.1, REQ-005.3). No secrets and no cloud access; the token can only
+  # read the code.
+  guard-tests:
+    name: guard-tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    env:
+      # Every uv command fails rather than change uv.lock (REQ-112.1).
+      UV_LOCKED: "1"
+      # The hook-process tests need uv-managed CPython 3.12. Elsewhere they skip;
+      # here a skip fails the job, so the real process always runs (REQ-005.2).
+      SRE_GUARD_REQUIRE_HOOK_PROCESS: "1"
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: "0.13.7"
+          # SHA-256 of uv-x86_64-unknown-linux-gnu.tar.gz, from the 0.13.7 release.
+          checksum: "c5221ff41b7892bfc223543883600125f6a47fe845093e0f5bdff4f359196d83"
+          enable-cache: false
+
+      # uv checks the download against the hash it ships for that build, and the
+      # pinned uv fixes which 3.12 build that is.
+      - name: Install uv-managed CPython 3.12
+        run: uv python install 3.12
+
+      - name: Install the locked environment on that interpreter
+        run: uv sync --locked --managed-python --python 3.12
+
+      - name: Guard tests, hook process and benchmark included
+        run: uv run --managed-python --python 3.12 pytest tests/u2 -q
+
+      - name: Bash guard tests
+        run: bash tools/claude-hooks/test-guard.sh

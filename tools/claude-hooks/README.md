@@ -77,3 +77,62 @@ bash tools/claude-hooks/test-guard.sh
 ```
 
 CI runs the same tests on every pull request. To change a rule, change the script and its tests in the same PR.
+
+## The coding agent's guard, `guard.py` (not wired yet)
+
+> **Not wired yet.** Nothing runs `guard.py` today: `settings.hooks.json` and `.claude/settings.json` still run only `guard-bash.sh`, which stays the live hook. A later u2 pull request wires the new guard in and retires `guard-bash.sh`. Until then, the guard is code and tests only.
+
+`guard.py` is the guardrails unit's replacement for `guard-bash.sh` (u2, REQ-001 to REQ-006). Claude Code will start it once per tool call, for every tool, through one catch-all matcher. It judges the call against `guard-policy.toml` beside it. It prints Claude Code's JSON deny when the call is blocked; an allowed call prints nothing, so Claude Code's own permission rules still apply.
+
+### What it blocks today
+
+This first part covers paths, credential stores and tool types. The command rules (Terraform, kubectl, Helm, cloud CLIs, `gh`), the identity checks and the MCP allowlist come in the next pull request.
+
+| Rule | Blocks |
+|---|---|
+| `protected-path` | `Write`, `Edit`, `MultiEdit` or `NotebookEdit` on a protected path, in any spelling: relative, absolute, `~`, another case, `..`, or through a link (REQ-001.1) |
+| `protected-path-shell` | a shell command that names a protected path, or one of the settings keys `disableAllHooks` and `allowManagedHooksOnly`, unless it is a plain read on the policy's list (`cat`, `grep`, `ls`, `git diff` and the like); a write whose target the guard cannot work out before it runs (REQ-002.1) |
+| `credential-store` | a shell command that names `~/.azure/`, the agent's Azure CLI folder, `~/.aws/credentials`, `~/.aws/sso/cache/` or `~/.config/gh/`, reads included; a `Read`, `Grep` or `Glob` inside one of them, and a `Grep` from a folder above one (REQ-002.1) |
+| `unparsed-command` | a command the analyser cannot split with confidence: over 64 KiB, nested more than five levels, or a shell construct it does not model (`case`, functions, `$'...'`, a pipe into a shell) |
+| `mcp-not-allowlisted` | every MCP tool, until the allowlist arrives |
+| `unknown-tool` | a tool not on the policy's known-tools list |
+| `remote-agent` | an `Agent` or `Task` call that asks to run remotely, where the guard would not see its calls |
+| `monitor-not-command` | `Monitor` with a WebSocket instead of a command |
+
+The guard itself blocks with `guard-runtime`, `guard-input`, `guard-policy`, `guard-deadline` or `guard-failure` when it cannot judge the call: the wrong interpreter, input it cannot read, a missing or invalid policy, more than 10 seconds, or any error (BR5.1, REQ-005.1). Each block appends one line to `docs/evidence/hook-audit.jsonl` with the time, the tool type, the rule, and for MCP the server and tool, nothing else (REQ-006.1).
+
+The policy lists the protected paths, the reads allowed on them, the write commands, the analyser's limits and the tool types. It is itself a protected path, and nothing outside the guard's own folder can point the guard at another policy.
+
+### How it runs
+
+The guard uses the standard library only. It runs under uv-managed CPython 3.12, started with `-I` (isolated) and `-S` (no `site`), and checks that before it judges anything (REQ-005.2). The hook command the wiring PR will use is:
+
+```bash
+/opt/homebrew/bin/uv run --no-project --no-config --managed-python --no-python-downloads --python 3.12 python -I -S "${CLAUDE_PROJECT_DIR}/tools/claude-hooks/guard.py"
+```
+
+- `--no-project` and `--no-config` keep uv away from the project's environment and configuration files, which the agent can edit.
+- `--managed-python` and `--no-python-downloads` use only an interpreter uv has already installed, from `~/.local/share/uv/python/`, which is a protected path.
+- The hook entry will use the catch-all matcher, `"onFailure": "block"` and a 30-second timeout. The guard's own deadline is 10 seconds.
+
+Before wiring, install the interpreter once with `uv python install 3.12`. Without it, every call is blocked as `guard-runtime`.
+
+### Test
+
+```bash
+make test-u2
+```
+
+The tests in `tests/u2/` cover every rule with an allowed and a blocked case (BR6.4, REQ-015.1). Some tests run the real hook process: a copy of the guard in a temporary project, under the uv-managed interpreter, with a temporary home. Those skip when the tests do not run on uv-managed CPython 3.12. The `guard-tests` CI job sets `SRE_GUARD_REQUIRE_HOOK_PROCESS=1`, which makes such a skip a failure. The deadline test waits the full 10 seconds.
+
+`tests/u2/test_benchmark.py` runs a fixed corpus of ordinary commands through the hook process and fails when the 95th percentile is above 100 ms, or above 300 ms on CI (REQ-005.3).
+
+### What it does not see
+
+Read-only credentials and the `main` ruleset stay the controls the project relies on. The guard reads the text of each call, so it does not see:
+
+- what a script file, a `make` target or a program does once it runs, for example `ruff format .` rewriting files under a protected folder;
+- which files exist in a credential store, when a `Glob` pattern's wildcard reaches into one: `Glob` returns names only, as `ls` does;
+- copies of the project outside its root, such as worktrees under `build/`, because the project paths are protected relative to the guard's own checkout.
+
+Inside a protected folder every relative word lies under it, so there only plain reads pass.

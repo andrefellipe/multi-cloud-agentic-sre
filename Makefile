@@ -5,12 +5,12 @@
 # Source folders that do not exist yet are skipped, so every target works from
 # the first PR on. Unit-scoped commands are in each unit's unit-test-instructions.md.
 
-PYTHON_SOURCES := $(wildcard agents tools/ci tools/lab tools/build tools/deploy tools/skeleton tools/spikes)
+PYTHON_SOURCES := $(wildcard agents tools/ci tools/claude-hooks tools/lab tools/build tools/deploy tools/skeleton tools/spikes)
 PYTHON_LINT_PATHS := $(PYTHON_SOURCES) $(wildcard tests)
 
 SHELL_SCRIPTS := $(shell git ls-files '*.sh')
 
-.PHONY: help check lint fmt typecheck test test-u1 coverage shell-test shellcheck package
+.PHONY: help check lint fmt typecheck test test-u1 test-u2 coverage shell-test shellcheck package
 
 # List the targets.
 help:
@@ -19,6 +19,7 @@ help:
 	@echo "make fmt         apply Ruff's formatting and safe fixes"
 	@echo "make typecheck   mypy in strict mode"
 	@echo "make test        every test, without the coverage report"
+	@echo "make test-u2     u2's tests only: the guard, its hook process and its benchmark"
 	@echo "make coverage    every test, held to the 80% line coverage floor"
 	@echo "make shell-test  the guard hook's and the pin check's own tests"
 	@echo "make shellcheck  ShellCheck over every tracked shell script (needs shellcheck on PATH)"
@@ -48,6 +49,10 @@ test:
 # u1's tests only.
 test-u1:
 	uv run pytest tests/u1 -q
+
+# u2's tests only: the guard's rules, its hook process and its timing benchmark.
+test-u2:
+	uv run pytest tests/u2 -q
 
 # Every test, held to the 80% line coverage floor set in pyproject.toml (REQ-150.1).
 coverage:

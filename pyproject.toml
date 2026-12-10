@@ -109,7 +109,8 @@ warn_required_dynamic_aliases = true
 [tool.pytest.ini_options]
 minversion = "9.0"
 testpaths = ["tests"]
-pythonpath = ["."]
+# tools/claude-hooks holds u2's guard package, sre_guard, which the tests import.
+pythonpath = [".", "tools/claude-hooks"]
 addopts = ["-ra", "--strict-markers", "--strict-config", "--import-mode=importlib"]
 xfail_strict = true
 

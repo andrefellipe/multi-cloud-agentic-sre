@@ -1,0 +1,17 @@
+# REQ IDs that u2's tests must cite (REQ-151.1). The python-quality workflow runs
+# tools/ci/check_req_citations.py against this list and tests/u2, and fails when
+# a listed ID is cited by no test.
+#
+# Each u2 PR adds the IDs its tests verify.
+
+# PR 1 (feat/REQ-001-guard-core): the guard package, its policy and its tests.
+REQ-001.1
+REQ-002.1
+REQ-004.1
+REQ-005.1
+REQ-005.2
+REQ-005.3
+REQ-006.1
+REQ-015.1
+REQ-150.1
+REQ-151.1

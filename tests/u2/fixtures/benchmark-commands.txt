@@ -1,0 +1,27 @@
+# Ordinary shell commands for the guard's benchmark (REQ-005.3), one per line.
+# Each runs through the real hook process; none of them is blocked.
+ls -la
+pwd
+git status
+git diff --stat
+git log --oneline -10
+cat README.md
+head -n 40 src/app.py
+grep -rn "def " src
+rg -n TODO src docs
+wc -l src/*.py
+uv run pytest tests -q
+uv run ruff check .
+uv run mypy src
+make check
+mkdir -p build/out && cp README.md build/out/
+echo "notes" > build/out/notes.txt
+cd src && ls -la && cd ..
+for f in src/*.py; do wc -l "$f"; done
+find src -name "*.pyc" -delete
+python3 -c "print(1 + 1)"
+git add src/app.py && git commit -m "feat: an example change"
+sed -n 1,20p docs/runbooks/notes.md
+diff README.md docs/runbooks/notes.md || true
+cat src/app.py | sort | uniq -c | sort -rn | head
+X=build/out; rm -rf "$X"
