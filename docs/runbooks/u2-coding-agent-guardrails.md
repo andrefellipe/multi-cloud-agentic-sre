@@ -6,9 +6,11 @@ This first part comes with the read-only role's pull request (`feat/REQ-013-agen
 - rollout steps 2, 3 and 4;
 - one timed run of the guard's Azure identity check.
 
-Later u2 pull requests add rollout steps 5 to 12.
+The second part comes with the CI identities' pull request (`feat/REQ-013-ci-identities`; REQ-013, REQ-074, REQ-152). It covers rollout step 5: the review's own Foundry resource, the two CI environments, the three labels, and the two CI identities that `infra/azure/bootstrap.sh` creates.
 
-Every step here is marked **(you)**, and you run it yourself, in a terminal outside Claude Code. The steps create an Entra user, sign it in, change cloud resources or read your own sign-in. The coding agent's guard blocks it from running any of them.
+Later u2 pull requests add rollout steps 6 to 12.
+
+Every step here is marked **(you)**, and you run it yourself, in a terminal outside Claude Code. The steps create an Entra user or an identity, sign it in, change cloud resources or GitHub settings, or read your own sign-in. The coding agent's guard blocks it from running any of them.
 
 Run each block on its own, and read its result before you run the next one. No block holds a comment, so you can paste each one whole into zsh or bash. After each block, this runbook names the one line to send back, if there is one. Never paste a block's whole output into a chat, an issue or a file: an error from Azure can carry a tenant, a subscription or an object ID.
 
@@ -21,6 +23,7 @@ This file holds no IDs. The blocks read the tenant, the user's object ID and the
 3. Rollout step 4: make the agent's Azure CLI folder, sign it in, write the identity file, and check what the role allows and what Azure refuses (steps 9 to 11).
 4. Time the guard's Azure identity check: run it now, then again at least 90 minutes later (steps 12 and 13).
 5. Sign your own login out (step 14).
+6. Rollout step 5, once the CI identities' pull request has merged: sign in again, plan and apply the review's own Foundry resource, read what it holds, create the environments and the labels, run the bootstrap script, take back the elevation if it asked for one, read everything back, and sign out again (steps 15 to 25).
 
 ## Before you start
 
@@ -444,6 +447,289 @@ az account clear
 
 ```
 unset AGENT_OBJECT_ID AGENT_UPN AGENT_TENANT AGENT_AZ RUN_ID
+```
+
+## Rollout step 5: the review's Foundry resource, the CI environments, the labels and the two CI identities
+
+Run this part from a checkout at the merged `main`, once the CI identities' pull request has merged. It sets up what u2's CI needs before its workflows arrive (GC15, GC16, SD-17):
+- the review's own Foundry resource, `aif-sre-review-<suffix>`, with one Claude deployment and nothing else, which the permanent layer now holds (`infra/azure/permanent/foundry_review.tf`, ADR-0026). The review identity's role reaches everything on the resource it sits on (SD-16), and the lab's shared resource also holds the hosted agent's project, so the review gets a resource of its own;
+- the GitHub environment `guardrail-checks`, which admits the branch `main` and nothing else, and `claude-review`, with no branch limit; neither has reviewers;
+- the labels `guardrail-change` (you approve a change to a protected path), `claude-review` (ask for a review) and `guardrail-drift` (the daily check's issue);
+- the role-check identity `sre-lab-ci-role-check` and the review identity `sre-lab-ci-claude-review`, which `infra/azure/bootstrap.sh` creates with no secret and no certificate. Each signs in only through GitHub OIDC, in its own environment (REQ-152.1). The script stores each identity's three values as its environment's secrets, so you never see or copy them.
+
+What your sign-in needs:
+- Admin consent to Microsoft Graph application permissions, as when you first ran the script for the plan identity: Global Administrator or Privileged Role Administrator.
+- To create and assign the role-check role, Owner or User Access Administrator on the management group above the subscription. If that group is the tenant's root group, the script asks for the one-time elevation of step 22, which needs Global Administrator.
+
+### 15. Sign in as yourself again (you)
+
+Step 14 signed your login out. Sign in again, in your own folder:
+
+```
+az login --output none
+```
+
+If it lists subscriptions and asks you to choose one, choose the lab's. Then run step 1's check again:
+
+```
+echo "folder: ${AZURE_CONFIG_DIR:-default}, signed in as: $(az account show --query user.type --output tsv)"
+```
+
+It must print `folder: default, signed in as: user`.
+
+```
+echo "repository admin: $(gh api "repos/{owner}/{repo}" --jq .permissions.admin)"
+```
+
+It must print `repository admin: true`.
+
+### 16. Plan the review's Foundry resource from the merged `main` (you)
+
+```
+test -f infra/azure/permanent/foundry_review.tf && echo "review resource file present"
+```
+
+It must print `review resource file present`. If it does not, your checkout is not at the merged `main`.
+
+```
+tools/tf.sh permanent plan -out=permanent.tfplan
+```
+
+Read the plan:
+- It must create `azapi_resource.foundry_review` and `azapi_resource.claude_review_sonnet`.
+- If the permanent layer matched `main` before this pull request, the plan ends with `Plan: 2 to add, 0 to change, 0 to destroy.`
+- A resource to destroy is a reason to stop.
+
+Send back the line that starts with `Plan:`.
+
+### 17. Apply (you)
+
+```
+tools/tf.sh permanent apply permanent.tfplan
+```
+
+It must end with `Apply complete! Resources: 2 added, 0 changed, 0 destroyed.`, or with the counts of your plan. Send that line back.
+
+If Azure refuses the deployment `claude-sonnet-5-5`, send back only the error code Azure names (one word, such as `InvalidResourceProperties`), never the error text, and stop here.
+
+The plan file holds your private values, so remove it:
+
+```
+rm infra/azure/permanent/permanent.tfplan
+```
+
+### 18. Read what the review's Foundry resource holds (you)
+
+The review identity gets Cognitive Services User on this resource, and that role reaches everything on it, not only the Claude deployment (SD-16). So read what it holds before the script grants the role:
+
+```
+REVIEW_FOUNDRY_ID="$(az cognitiveservices account list --resource-group rg-sre-lab --query "join(' ', [?starts_with(name, 'aif-sre-review-')].id)" --output tsv)"
+```
+
+```
+case "$REVIEW_FOUNDRY_ID" in *" "*) echo "no single review resource" ;; /subscriptions/*/providers/Microsoft.CognitiveServices/accounts/aif-sre-review-??????) echo "review resource found" ;; *) echo "no single review resource" ;; esac
+```
+
+It must print `review resource found`. If it prints `no single review resource`, either step 17's apply did not create it, or more than one resource in `rg-sre-lab` has a name that starts `aif-sre-review-`. Stop there.
+
+```
+echo "deployments=$(az rest --method get --url "$REVIEW_FOUNDRY_ID/deployments?api-version=2025-10-01-preview" --query "join(',', sort(value[].name))" --output tsv) projects=$(az rest --method get --url "$REVIEW_FOUNDRY_ID/projects?api-version=2025-10-01-preview" --query "length(value)" --output tsv) connections=$(az rest --method get --url "$REVIEW_FOUNDRY_ID/connections?api-version=2025-10-01-preview" --query "length(value)" --output tsv)"
+```
+
+Send the line it prints back. Go on only if it is exactly:
+
+```
+deployments=claude-sonnet-5-5 projects=0 connections=0
+```
+
+If it prints anything else, stop here: Cognitive Services User would reach that too (SD-16, ADR-0026).
+
+### 19. Create the two environments (you)
+
+The role-check identity trusts every job in `guardrail-checks`, so the environment admits the branch `main` and nothing else: only `main`'s copy of a workflow can get its token, never a pull request's branch (BR6.9). Neither environment has reviewers, so the daily check and a review never wait for you.
+
+```
+gh api --method PUT "repos/{owner}/{repo}/environments/guardrail-checks" -F "deployment_branch_policy[protected_branches]=false" -F "deployment_branch_policy[custom_branch_policies]=true" --silent && echo "guardrail-checks set"
+```
+
+It must print `guardrail-checks set`.
+
+```
+gh api --method POST "repos/{owner}/{repo}/environments/guardrail-checks/deployment-branch-policies" -f name=main -f type=branch --silent && echo "branch main admitted"
+```
+
+It must print `branch main admitted`. If GitHub answers that the policy already exists, go on.
+
+```
+gh api --method PUT "repos/{owner}/{repo}/environments/claude-review" -F "deployment_branch_policy=null" --silent && echo "claude-review set"
+```
+
+It must print `claude-review set`.
+
+### 20. Create the three labels (you)
+
+`--force` brings a label that already exists to this colour and description.
+
+```
+gh label create guardrail-change --color B60205 --description "The owner approves a change to a protected guardrail path" --force > /dev/null && echo "label guardrail-change ready"
+```
+
+```
+gh label create claude-review --color 5319E7 --description "Ask for the advisory Claude review of this pull request" --force > /dev/null && echo "label claude-review ready"
+```
+
+```
+gh label create guardrail-drift --color D93F0B --description "The daily read-only role check failed" --force > /dev/null && echo "label guardrail-drift ready"
+```
+
+Each must print its `label ... ready` line.
+
+### 21. Run the bootstrap script (you)
+
+```
+infra/azure/bootstrap.sh
+```
+
+The script:
+- checks first that `terraform-plan` names you as its required reviewer, that `guardrail-checks` admits the branch `main` and nothing else, that `claude-review` exists, and which management group is above the subscription. It creates nothing before these checks pass;
+- goes through u1's steps 1 to 4 again, as it does on any run, and asks for the six private values again: press Enter at each one to keep what the store holds;
+- creates the role-check identity and its federated credential for `guardrail-checks`, then the role `sre-lab-ci-role-check-reader`, which reads role definitions and role assignments and nothing else, assigned at the management group above the subscription. It asks for Microsoft Graph `GroupMember.Read.All` and `RoleManagement.Read.Directory`, and gives your admin consent to them with your sign-in;
+- creates the review identity and its federated credential for `claude-review`, with Cognitive Services User on the review's own Foundry resource of step 18, and never on the lab's shared `aif-sre-lab-` resource;
+- stores `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` and `AZURE_SUBSCRIPTION_ID` as each environment's secrets, and the review resource's name as `claude-review`'s `ANTHROPIC_FOUNDRY_RESOURCE`. The values go to `gh` on standard input and are never printed.
+
+It must end with `bootstrap: complete`; send that line back and nothing else. Its step 7 prints the plan identity's values, as it did when you first ran it.
+
+If it stops instead, send back the line that starts with `bootstrap:`. Then:
+- `... the GitHub environment ...`: set the environment up as step 19 says, and run the script again. If it says `guardrail-checks must admit the branch main and nothing else` after step 19 ran, remove the other branch policies with the next block, then run the script again.
+- `... which is the tenant root group ...`: go to step 22.
+- `... You need Owner or User Access Administrator on that group ...`: get one of those roles on that management group, then run the script again. No elevation is needed.
+- `... the review's Foundry resource is not in rg-sre-lab yet ...`: steps 16 and 17 did not apply it; apply the permanent layer, then run the script again.
+
+Only if it says `guardrail-checks must admit the branch main and nothing else`:
+
+```
+for id in $(gh api "repos/{owner}/{repo}/environments/guardrail-checks/deployment-branch-policies" --jq '.branch_policies[] | select(.type != "branch" or .name != "main") | .id'); do gh api --method DELETE "repos/{owner}/{repo}/environments/guardrail-checks/deployment-branch-policies/$id" --silent; done && echo "other branch policies removed"
+```
+
+It must print `other branch policies removed`.
+
+A run after a stop repairs what is missing and changes nothing else.
+
+### 22. The one-time elevation, only if the script asks for it (you)
+
+Skip this step and step 23 unless step 21 stopped with `which is the tenant root group`.
+
+Azure refuses to create or assign a role at the tenant's root management group until you elevate your access there. Elevation gives your login User Access Administrator at the root scope `/`, over every subscription and management group in the tenant, until you remove it in step 23. It needs Global Administrator.
+
+```
+az rest --method post --url "/providers/Microsoft.Authorization/elevateAccess?api-version=2016-07-01" && echo "elevated"
+```
+
+It must print `elevated`. Wait five minutes, then run step 21 again. It must now end with `bootstrap: complete`. If Azure refuses again, wait five more minutes and run step 21 once more.
+
+### 23. Remove the elevation (you)
+
+Only if you ran step 22, and as soon as step 21 has ended with `bootstrap: complete`:
+
+```
+az role assignment delete --assignee "$(az ad signed-in-user show --query id --output tsv)" --role "User Access Administrator" --scope "/" && echo "elevation removed"
+```
+
+It must print `elevation removed`. Then read the root scope back:
+
+```
+echo "User Access Administrator at the root scope for you: $(az role assignment list --role "User Access Administrator" --scope "/" --assignee "$(az ad signed-in-user show --query id --output tsv)" --query "length(@)" --output tsv)"
+```
+
+It must print `User Access Administrator at the root scope for you: 0`; send that line back. A later run of the script needs no elevation, unless the role or its assignment is missing again.
+
+### 24. Read back the environments and the identities (you)
+
+The environments:
+
+```
+for env in guardrail-checks claude-review; do gh api "repos/{owner}/{repo}/environments/$env" --jq '"\(.name): branches=\(if .deployment_branch_policy == null then "all" elif .deployment_branch_policy.custom_branch_policies then "custom" else "protected" end) reviewers=\([.protection_rules[]? | select(.type == "required_reviewers")] | length)"'; done
+```
+
+It must print these two lines; send both back:
+
+```
+guardrail-checks: branches=custom reviewers=0
+claude-review: branches=all reviewers=0
+```
+
+```
+gh api "repos/{owner}/{repo}/environments/guardrail-checks/deployment-branch-policies" --jq '"guardrail-checks admits: \([.branch_policies[] | "\(.type) \(.name)"] | join(", "))"'
+```
+
+It must print `guardrail-checks admits: branch main`; send that line back.
+
+Their secrets, by name only. GitHub never returns a secret's value:
+
+```
+for env in guardrail-checks claude-review; do echo "$env secrets: $(gh api "repos/{owner}/{repo}/environments/$env/secrets" --jq '[.secrets[].name] | sort | join(" ")')"; done
+```
+
+It must print these two lines; send both back:
+
+```
+guardrail-checks secrets: AZURE_CLIENT_ID AZURE_SUBSCRIPTION_ID AZURE_TENANT_ID
+claude-review secrets: ANTHROPIC_FOUNDRY_RESOURCE AZURE_CLIENT_ID AZURE_SUBSCRIPTION_ID AZURE_TENANT_ID
+```
+
+The two identities' sign-in: one federated credential each, and no secret or certificate:
+
+```
+for app in sre-lab-ci-role-check sre-lab-ci-claude-review; do APP_ID="$(az ad app list --filter "displayName eq '$app'" --query "[0].appId" --output tsv)"; echo "${app}: credentials=$(az ad app federated-credential list --id "$APP_ID" --query "join(',', [].name)" --output tsv) secrets=$(az ad app show --id "$APP_ID" --query "length([passwordCredentials, keyCredentials][])" --output tsv)"; done
+```
+
+It must print these two lines; send both back:
+
+```
+sre-lab-ci-role-check: credentials=github-guardrail-checks secrets=0
+sre-lab-ci-claude-review: credentials=github-claude-review secrets=0
+```
+
+Their access. The service principals' object IDs go into shell variables and are never printed:
+
+```
+RC_SP="$(az ad sp list --filter "displayName eq 'sre-lab-ci-role-check'" --query "[0].id" --output tsv)"
+```
+
+```
+RV_SP="$(az ad sp list --filter "displayName eq 'sre-lab-ci-claude-review'" --query "[0].id" --output tsv)"
+```
+
+```
+echo "role-check: graph permissions=$(az rest --method get --url "https://graph.microsoft.com/v1.0/servicePrincipals/$RC_SP/appRoleAssignments" --query "length(value)" --output tsv) roles at a management group=$(az role assignment list --scope "/subscriptions/$(az account show --query id --output tsv)" --include-inherited --assignee "$RC_SP" --query "length([?starts_with(scope, '/providers/Microsoft.Management/managementGroups/')])" --output tsv)"
+```
+
+It must print `role-check: graph permissions=2 roles at a management group=1`; send that line back.
+
+If you opened a new terminal since step 18, run step 18's first block again before the next one.
+
+```
+echo "review: roles=$(az role assignment list --all --assignee "$RV_SP" --query "join(',', [].roleDefinitionName)" --output tsv) on the review resource=$(az role assignment list --scope "$REVIEW_FOUNDRY_ID" --assignee "$RV_SP" --query "length(@)" --output tsv) on the lab's shared resource=$(az role assignment list --scope "$(az cognitiveservices account list --resource-group rg-sre-lab --query "[?starts_with(name, 'aif-sre-lab-')].id | [0]" --output tsv)" --assignee "$RV_SP" --query "length(@)" --output tsv)"
+```
+
+It must print `review: roles=Cognitive Services User on the review resource=1 on the lab's shared resource=0`; send that line back.
+
+### 25. Sign your own login out again (you)
+
+As in step 14:
+
+```
+az logout
+```
+
+```
+echo "accounts left: $(az account list --query "length(@)" --output tsv)"
+```
+
+It must print `accounts left: 0`. If it prints more, run `az account clear` as in step 14.
+
+```
+unset REVIEW_FOUNDRY_ID RC_SP RV_SP APP_ID
 ```
 
 ## Set the variables again

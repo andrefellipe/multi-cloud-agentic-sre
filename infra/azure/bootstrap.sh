@@ -1,18 +1,26 @@
 #!/usr/bin/env bash
 # One-time bootstrap of the Azure lab subscription (plan Step 10;
 # cicd-pipeline.md, "Bootstrap, once"; infrastructure-specification.md, "Root
-# modules and layers"). It is a script, not a Terraform root, because it creates
-# what Terraform itself needs before its first run.
+# modules and layers"), and u2's two CI identities (u2 plan Step 25; u2
+# security-design.md SD-17; u2 cicd-pipeline.md, section 5). It is a script,
+# not a Terraform root, because it creates what Terraform itself needs before
+# its first run.
 #
 # You run it once, from your own terminal, signed in with `az login` as the
 # subscription's owner and with `gh auth login` as the repository's owner. The
 # coding agent never runs it. It is safe to run again: every step first looks
 # for what is already there, and brings the plan role to its current
-# definition. It:
+# definition. For the two CI identities of steps 5 and 6, a re-run repairs what
+# is missing and changes nothing else. It:
 #   0. stops unless the GitHub environment `terraform-plan` exists and names
 #      you as a required reviewer. GitHub creates an environment that a
 #      workflow names with no protection at all, and the identity of step 4
-#      trusts any job in that environment, so the protection comes first;
+#      trusts any job in that environment, so the protection comes first.
+#      For the same reason it stops unless `guardrail-checks` exists and
+#      admits the branch `main` and nothing else, and `claude-review` exists
+#      (steps 5 and 6 trust them). It also stops unless Azure names the
+#      management group above the subscription. Nothing is created before
+#      these checks pass;
 #   1. registers the resource providers the two Terraform layers use (they
 #      never register one themselves: the CI plan identity is read-only);
 #   2. creates the resource group rg-sre-lab-state and the Terraform state
@@ -27,9 +35,36 @@
 #      `sre-lab-plan-reader` on the subscription (read actions, and the one
 #      AKS action a plan cannot do without), Storage Blob Data Reader
 #      on the state container, and Microsoft Graph Application.Read.All;
-#   5. prints the four values to set as secrets of the `terraform-plan`
+#   5. creates the role-check identity `sre-lab-ci-role-check` (GC16,
+#      REQ-013.3): an Entra app and service principal with no secret and no
+#      certificate; one federated credential, for the environment
+#      `guardrail-checks`; the custom role `sre-lab-ci-role-check-reader`,
+#      which reads role definitions and role assignments and nothing else,
+#      assigned at the management group above the subscription; and Microsoft
+#      Graph GroupMember.Read.All and RoleManagement.Read.Directory, which it
+#      asks for and then consents to with your sign-in, as step 4 does. If
+#      Azure refuses the role at that group and the group is the tenant's root
+#      group, it stops and names the one-time elevation;
+#   6. creates the review identity `sre-lab-ci-claude-review` (GC16,
+#      REQ-074.1): an Entra app and service principal with no secret and no
+#      certificate; one federated credential, for the environment
+#      `claude-review`; and Cognitive Services User on the review's own
+#      Foundry resource, aif-sre-review-<suffix> (foundry_review.tf;
+#      ADR-0026). It never gets a role on the lab's shared Foundry resource,
+#      aif-sre-lab-<suffix>, which holds the hosted agent's project (SD-16).
+#      Steps 5 and 6 store each identity's client ID, the tenant and the
+#      subscription as secrets of its environment with `gh secret set`, and
+#      the review resource's name as `claude-review`'s
+#      ANTHROPIC_FOUNDRY_RESOURCE. The values reach gh on standard input and
+#      are never printed. They are rewritten on every run, since a secret
+#      cannot be read back to compare;
+#   7. prints the four values to set as secrets of the `terraform-plan`
 #      environment. They are identifiers, not credentials; all the same, do not
 #      paste them into a file in the repository.
+#
+# If the review's Foundry resource does not exist yet (a first bootstrap, before
+# the permanent layer is applied), step 6 does everything else and the script
+# ends with a line that says so: apply the permanent layer, then run it again.
 #
 # Usage:
 #   infra/azure/bootstrap.sh
@@ -54,6 +89,33 @@ Microsoft.CognitiveServices Microsoft.Compute Microsoft.Consumption Microsoft.Co
 Microsoft.ContainerService Microsoft.Dashboard Microsoft.DocumentDB Microsoft.Insights Microsoft.KeyVault
 Microsoft.ManagedIdentity Microsoft.Monitor Microsoft.Network Microsoft.OperationalInsights
 Microsoft.ServiceBus Microsoft.Storage Microsoft.Web"
+
+# u2's two CI identities (SD-17). Each trusts one GitHub environment.
+readonly ROLE_CHECK_APP_NAME=sre-lab-ci-role-check
+readonly ROLE_CHECK_ROLE_NAME=sre-lab-ci-role-check-reader
+readonly ROLE_CHECK_ENVIRONMENT=guardrail-checks
+readonly ROLE_CHECK_GRAPH_PERMISSIONS="GroupMember.Read.All RoleManagement.Read.Directory"
+readonly REVIEW_APP_NAME=sre-lab-ci-claude-review
+readonly REVIEW_ENVIRONMENT=claude-review
+readonly REVIEW_ROLE="Cognitive Services User"
+# The permanent layer's resource group, which holds the review's Foundry
+# resource (infra/azure/permanent/main.tf and foundry_review.tf), and the
+# prefix of that resource's name. The lab's shared resource is named
+# aif-sre-lab-<suffix> (foundry.tf); the review identity never gets a role there.
+readonly LAB_GROUP=rg-sre-lab
+readonly REVIEW_FOUNDRY_PREFIX=aif-sre-review-
+readonly MANAGEMENT_GROUPS=/providers/Microsoft.Management/managementGroups
+readonly RESOURCE_GRAPH_URL="https://management.azure.com/providers/Microsoft.ResourceGraph/resources?api-version=2021-03-01"
+# The one-time elevation, for a Global Administrator, when the group above the
+# subscription is the tenant's root group (Microsoft Learn, "Elevate access to
+# manage all Azure subscriptions and management groups").
+readonly ELEVATE_COMMAND='az rest --method post --url "/providers/Microsoft.Authorization/elevateAccess?api-version=2016-07-01"'
+readonly RUNBOOK=docs/runbooks/u2-coding-agent-guardrails.md
+# The key IDs of an app's or service principal's secrets and certificates.
+readonly CREDENTIAL_KEYS_QUERY="[passwordCredentials[].keyId, keyCredentials[].keyId][]"
+# One line that sums up a role definition: its actions, sorted; its not
+# actions, data actions and not data actions; and its assignable scopes.
+readonly ROLE_SUMMARY_QUERY="[0] | join('|', [join(' ', sort(permissions[].actions[])), join(' ', permissions[].notActions[]), join(' ', permissions[].dataActions[]), join(' ', permissions[].notDataActions[]), join(' ', assignableScopes)])"
 
 say() {
   printf '%s\n' "$*"
@@ -99,6 +161,286 @@ environment_reviewers() {
     --jq '.protection_rules[]? | select(.type == "required_reviewers") | .reviewers[]?.reviewer.login'
 }
 
+# --- Helpers for u2's two CI identities (steps 0, 5 and 6) ----------------------
+
+# lower TEXT: print TEXT in lower case. Azure compares scopes without case.
+lower() {
+  printf '%s' "$1" | tr '[:upper:]' '[:lower:]'
+}
+
+# has_line LINES WANTED: true when one line of LINES is exactly WANTED.
+has_line() {
+  local line
+  while IFS= read -r line; do
+    if [ "$line" = "$2" ]; then
+      return 0
+    fi
+  done <<EOF
+$1
+EOF
+  return 1
+}
+
+# environment_stop ENVIRONMENT PROBLEM: stop before anything is created.
+environment_stop() {
+  printf 'bootstrap: the GitHub environment %s %s.\n' "$1" "$2" >&2
+  printf 'Nothing was created. Set up the environments %s and %s as %s says (rollout step 5), then run this script again.\n' \
+    "$ROLE_CHECK_ENVIRONMENT" "$REVIEW_ENVIRONMENT" "$RUNBOOK" >&2
+  exit 1
+}
+
+# check_ci_environments: stop unless guardrail-checks admits the branch main
+# and nothing else, and claude-review exists (SD-17). The role-check identity
+# trusts every job in guardrail-checks, so only main's copy of a workflow may
+# run there; a PR's branch must never reach it (BR6.9).
+check_ci_environments() {
+  local branches policies
+  if ! branches="$(gh api "repos/$repository/environments/$ROLE_CHECK_ENVIRONMENT" \
+    --jq 'if .deployment_branch_policy == null then "all" elif .deployment_branch_policy.custom_branch_policies then "custom" else "protected" end' \
+    2>/dev/null)"; then
+    environment_stop "$ROLE_CHECK_ENVIRONMENT" "does not exist"
+  fi
+  if [ "$branches" != custom ]; then
+    environment_stop "$ROLE_CHECK_ENVIRONMENT" "does not limit its deployment branches to main by name"
+  fi
+  if ! policies="$(gh api "repos/$repository/environments/$ROLE_CHECK_ENVIRONMENT/deployment-branch-policies" \
+    --jq '.branch_policies[] | "\(.type // "branch") \(.name)"' 2>/dev/null)"; then
+    policies=""
+  fi
+  if [ "$policies" != "branch main" ]; then
+    environment_stop "$ROLE_CHECK_ENVIRONMENT" "must admit the branch main and nothing else"
+  fi
+  if ! gh api "repos/$repository/environments/$REVIEW_ENVIRONMENT" --jq .name >/dev/null 2>&1; then
+    environment_stop "$REVIEW_ENVIRONMENT" "does not exist"
+  fi
+}
+
+# parent_management_group: print the name of the management group directly
+# above the subscription: the first entry of the subscription's ancestor chain
+# in Azure Resource Graph (a query, not a change, though it is a POST). The
+# tenant's root group is named by the tenant ID. Prints nothing when Azure
+# gives no chain.
+parent_management_group() {
+  local query="resourcecontainers | where type =~ 'microsoft.resources/subscriptions' | project parent = tostring(properties.managementGroupAncestorsChain[0].name)"
+  az rest --method post --url "$RESOURCE_GRAPH_URL" \
+    --body "{\"subscriptions\":[\"$subscription_id\"],\"query\":\"$query\",\"options\":{\"resultFormat\":\"objectArray\"}}" \
+    --query "data[0].parent" --output tsv
+}
+
+# refused_at_management_group WHAT: stop after Azure refused WHAT at the
+# management group above the subscription for lack of rights.
+refused_at_management_group() {
+  if [ "$management_group_is_root" = true ]; then
+    printf 'bootstrap: Azure refused to %s at the management group above the subscription,\n' "$1" >&2
+    printf 'which is the tenant root group. Writing there needs your elevated access, once.\n' >&2
+    printf 'As a Global Administrator, run this, wait five minutes, then run this script again:\n' >&2
+    printf '  %s\n' "$ELEVATE_COMMAND" >&2
+    printf 'Remove the elevation as soon as this script completes, as %s says (rollout step 5).\n' "$RUNBOOK" >&2
+  else
+    printf 'bootstrap: Azure refused to %s at the management group above the subscription.\n' "$1" >&2
+    printf 'You need Owner or User Access Administrator on that group. Get it, then run this script again.\n' >&2
+  fi
+  exit 1
+}
+
+# management_group_write WHAT COMMAND...: run an az command that writes at the
+# management group above the subscription. It retries for up to ten minutes
+# while a new role or service principal spreads, and stops at once when Azure
+# refuses it for lack of rights. Azure's error text is not printed then, since
+# it names IDs; on any other failure it is, as az itself would print it.
+management_group_write() {
+  local what="$1" deadline=$((SECONDS + 600)) errors
+  shift
+  while ! errors="$("$@" 2>&1 >/dev/null)"; do
+    case "$errors" in
+      *AuthorizationFailed* | *"does not have authorization"*) refused_at_management_group "$what" ;;
+    esac
+    if [ "$SECONDS" -ge "$deadline" ]; then
+      printf '%s\n' "$errors" >&2
+      fail "timed out: could not $what"
+    fi
+    sleep 10
+  done
+}
+
+# ensure_app NAME: find the app registration named exactly NAME and its service
+# principal, or create them, with no secret and no certificate. Sets
+# app_client_id and app_principal_id. Stops when an app or service principal
+# that was already there holds a secret or a certificate: an identity that
+# signs in through GitHub OIDC must hold none (REQ-152.1), and this script
+# never removes one.
+ensure_app() {
+  local name="$1" keys
+  app_client_id="$(az ad app list --filter "displayName eq '$name'" --query "[].appId" --output tsv)"
+  one_name "app registration named $name" "$app_client_id"
+  if [ -z "$app_client_id" ]; then
+    app_client_id="$(az ad app create --display-name "$name" \
+      --sign-in-audience AzureADMyOrg --query appId --output tsv --only-show-errors)"
+    say "    Created the app registration $name, with no secret and no certificate."
+  else
+    keys="$(az ad app show --id "$app_client_id" --query "$CREDENTIAL_KEYS_QUERY" --output tsv)"
+    [ -z "$keys" ] || fail "the app registration $name holds a secret or a certificate, which an identity that signs in through GitHub OIDC must not hold. Remove it from your own terminal, then run this script again"
+  fi
+  app_principal_id="$(az ad sp list --filter "appId eq '$app_client_id'" --query "[0].id" --output tsv)"
+  if [ -z "$app_principal_id" ]; then
+    app_principal_id="$(az ad sp create --id "$app_client_id" --query id --output tsv --only-show-errors)"
+  else
+    keys="$(az ad sp show --id "$app_principal_id" --query "$CREDENTIAL_KEYS_QUERY" --output tsv)"
+    [ -z "$keys" ] || fail "the service principal of $name holds a secret or a certificate, which an identity that signs in through GitHub OIDC must not hold. Remove it from your own terminal, then run this script again"
+  fi
+}
+
+# ensure_federated_credential CLIENT_ID ENVIRONMENT: the app's one federated
+# credential, named github-ENVIRONMENT, trusts that GitHub environment and
+# nothing else. Creates it when it is missing and brings its subject back when
+# it differs. Stops when the app has any other federated credential, since a
+# second subject (a branch or pull_request) would let other jobs sign in.
+ensure_federated_credential() {
+  # Step 4 holds subject and credential_name as read-only globals, so these
+  # locals take other names.
+  local client_id="$1" environment="$2" fc_name fc_subject fc_parameters others existing
+  fc_name="github-$environment"
+  fc_subject="$subject_prefix:environment:$environment"
+  fc_parameters="{\"name\":\"$fc_name\",\"issuer\":\"$GITHUB_ISSUER\",\"subject\":\"$fc_subject\",\"audiences\":[\"$TOKEN_EXCHANGE_AUDIENCE\"],\"description\":\"GitHub Actions, environment $environment only\"}"
+  others="$(az ad app federated-credential list --id "$client_id" \
+    --query "[?name!='$fc_name'].name" --output tsv)"
+  [ -z "$others" ] || fail "the app for the environment $environment has a federated credential other than $fc_name. Remove it from your own terminal, then run this script again"
+  existing="$(az ad app federated-credential list --id "$client_id" \
+    --query "[?name=='$fc_name'].subject | [0]" --output tsv)"
+  if [ -z "$existing" ]; then
+    az ad app federated-credential create --id "$client_id" --only-show-errors --output none \
+      --parameters "$fc_parameters"
+    say "    Added its federated credential for the environment $environment."
+  elif [ "$existing" != "$fc_subject" ]; then
+    az ad app federated-credential update --id "$client_id" \
+      --federated-credential-id "$fc_name" --only-show-errors --output none \
+      --parameters "$fc_parameters"
+    say "    Brought its federated credential back to the environment $environment."
+  fi
+}
+
+# role_check_role_visible: true once the role-check role can be found from the
+# subscription, which lies below the group it is assignable at.
+role_check_role_visible() {
+  [ -n "$(az role definition list --name "$ROLE_CHECK_ROLE_NAME" --scope "$subscription_scope" \
+    --query "[0].id" --output tsv)" ]
+}
+
+# ensure_role_check_role: the custom role reads role definitions and role
+# assignments, and nothing else, and is assignable at the management group
+# above the subscription only (REQ-013.3). Creates it when it is missing and
+# brings it back to that definition when it differs.
+ensure_role_check_role() {
+  local existing summary
+  existing="$(az role definition list --name "$ROLE_CHECK_ROLE_NAME" --scope "$subscription_scope" \
+    --query "[].roleName" --output tsv)"
+  one_name "role definition named $ROLE_CHECK_ROLE_NAME" "$existing"
+  if [ -z "$existing" ]; then
+    management_group_write "create the role $ROLE_CHECK_ROLE_NAME" \
+      az role definition create --only-show-errors --output none \
+      --role-definition "$role_check_definition"
+    say "    Created the role $ROLE_CHECK_ROLE_NAME. Waiting until it can be assigned ..."
+    retry 600 "the role $ROLE_CHECK_ROLE_NAME did not appear" role_check_role_visible
+    return 0
+  fi
+  summary="$(az role definition list --name "$ROLE_CHECK_ROLE_NAME" --scope "$subscription_scope" \
+    --query "$ROLE_SUMMARY_QUERY" --output tsv)"
+  if [ "$(lower "$summary")" != "$(lower "$role_check_summary")" ]; then
+    management_group_write "bring the role $ROLE_CHECK_ROLE_NAME back to its definition" \
+      az role definition update --only-show-errors --output none \
+      --role-definition "$role_check_definition"
+    say "    Brought the role $ROLE_CHECK_ROLE_NAME back to its definition."
+  fi
+}
+
+# ensure_role_check_assignment: the role-check identity holds its role at the
+# management group above the subscription. The assignments are read from the
+# subscription, with those it inherits, so the read needs no right at the group.
+ensure_role_check_assignment() {
+  local scopes
+  scopes="$(az role assignment list --scope "$subscription_scope" --include-inherited \
+    --role "$ROLE_CHECK_ROLE_NAME" --query "[?principalId=='$role_check_principal_id'].scope" \
+    --output tsv)"
+  if has_line "$(lower "$scopes")" "$(lower "$management_group_scope")"; then
+    return 0
+  fi
+  management_group_write "assign the role $ROLE_CHECK_ROLE_NAME" \
+    az role assignment create --assignee-object-id "$role_check_principal_id" \
+    --assignee-principal-type ServicePrincipal --role "$ROLE_CHECK_ROLE_NAME" \
+    --scope "$management_group_scope" --only-show-errors --output none
+  say "    Assigned $ROLE_CHECK_ROLE_NAME to it at that management group."
+}
+
+# graph_app_role_id PERMISSION: print the ID of Microsoft Graph's application
+# permission named PERMISSION. It is looked up, not written here.
+graph_app_role_id() {
+  az ad sp show --id "$GRAPH_APP_ID" \
+    --query "appRoles[?value=='$1' && contains(allowedMemberTypes, 'Application')].id | [0]" \
+    --output tsv
+}
+
+# ensure_role_check_graph_permissions: the app asks for Graph's
+# GroupMember.Read.All and RoleManagement.Read.Directory as application
+# permissions, and its service principal holds both. A permission it does not
+# ask for yet is added; when either is not granted yet, you give admin consent
+# with your sign-in, as step 4 does for the plan identity.
+ensure_role_check_graph_permissions() {
+  local requested granted permission role_id consent_needed=false
+  requested="$(az ad app show --id "$role_check_client_id" \
+    --query "requiredResourceAccess[?resourceAppId=='$GRAPH_APP_ID'].resourceAccess[].id" --output tsv)"
+  granted="$(az rest --method get \
+    --url "https://graph.microsoft.com/v1.0/servicePrincipals/$role_check_principal_id/appRoleAssignments" \
+    --query "value[].appRoleId" --output tsv)"
+  for permission in $ROLE_CHECK_GRAPH_PERMISSIONS; do
+    role_id="$(graph_app_role_id "$permission")"
+    [ -n "$role_id" ] || fail "cannot find Microsoft Graph's $permission role"
+    if ! has_line "$requested" "$role_id"; then
+      az ad app permission add --id "$role_check_client_id" --api "$GRAPH_APP_ID" \
+        --api-permissions "$role_id=Role" --only-show-errors --output none
+      say "    Asked for Microsoft Graph $permission."
+    fi
+    if ! has_line "$granted" "$role_id"; then
+      consent_needed=true
+    fi
+  done
+  if [ "$consent_needed" = true ]; then
+    say "    Giving admin consent to its Graph permissions with your sign-in ..."
+    retry 300 "could not give admin consent to the role-check identity's Graph permissions" \
+      az ad app permission admin-consent --id "$role_check_client_id" --only-show-errors
+  fi
+}
+
+# ensure_review_role: the review identity holds Cognitive Services User on the
+# review's own Foundry resource, and on nothing else (SD-16, ADR-0026). The
+# scope is that resource's ID as Azure reports it for the review's name, and
+# must end in exactly that account: never the lab's resource, never a child.
+ensure_review_role() {
+  local existing
+  case "$(lower "$review_foundry_id")" in
+    /subscriptions/*/providers/microsoft.cognitiveservices/accounts/"$review_foundry_name") ;;
+    *) fail "the review identity's role would sit on a resource other than the review's Foundry resource" ;;
+  esac
+  existing="$(az role assignment list --scope "$review_foundry_id" --role "$REVIEW_ROLE" \
+    --query "[?principalId=='$review_principal_id'].id" --output tsv)"
+  if [ -n "$existing" ]; then
+    return 0
+  fi
+  retry 600 "could not assign $REVIEW_ROLE to the review identity" \
+    az role assignment create --assignee-object-id "$review_principal_id" \
+    --assignee-principal-type ServicePrincipal --role "$REVIEW_ROLE" \
+    --scope "$review_foundry_id" --only-show-errors --output none
+  say "    Assigned $REVIEW_ROLE to it on the review's Foundry resource."
+}
+
+# set_environment_secret ENVIRONMENT NAME VALUE: store VALUE as the GitHub
+# environment's secret NAME. The value reaches gh on standard input and is
+# never printed.
+set_environment_secret() {
+  printf '%s' "$3" | gh secret set "$2" --env "$1" --repo "$repository" >/dev/null \
+    || fail "could not set the secret $2 of the environment $1"
+  say "    Secret $2 of the environment $1 set."
+}
+
 command -v az >/dev/null 2>&1 || fail "the Azure CLI (az) is not installed"
 command -v shasum >/dev/null 2>&1 || fail "shasum is not installed"
 command -v gh >/dev/null 2>&1 \
@@ -139,6 +481,35 @@ if ! printf '%s\n' "$reviewers" | grep -qx "$github_login"; then
   exit 1
 fi
 
+# --- 0b. The environments and the management group of u2's CI identities -------
+# The role-check identity (step 5) trusts every job in guardrail-checks, and
+# the review identity (step 6) every job in claude-review, so both must exist
+# before either identity does (SD-17). You create them with gh api, as the u2
+# runbook says; this script only checks them.
+check_ci_environments
+
+# The role-check role is assigned at the management group directly above the
+# subscription (REQ-013.3). Its name is never printed.
+if ! management_group="$(parent_management_group 2>/dev/null)"; then
+  management_group=""
+fi
+case "$management_group" in
+  "" | *[!A-Za-z0-9._\(\)-]*)
+    fail "cannot read the management group above the subscription from Azure Resource Graph. Nothing was created. Check that your sign-in can read the subscription, then run this script again" ;;
+esac
+readonly management_group
+readonly management_group_scope="$MANAGEMENT_GROUPS/$management_group"
+if [ "$(lower "$management_group")" = "$(lower "$tenant_id")" ]; then
+  readonly management_group_is_root=true
+  say "The management group above the subscription is the tenant's root group."
+else
+  readonly management_group_is_root=false
+  say "The management group above the subscription is below the tenant's root group."
+fi
+readonly role_check_definition="{\"Name\":\"$ROLE_CHECK_ROLE_NAME\",\"Description\":\"Reads role definitions and role assignments, for the daily read-only role check in CI (REQ-013.3).\",\"Actions\":[\"Microsoft.Authorization/roleDefinitions/read\",\"Microsoft.Authorization/roleAssignments/read\"],\"NotActions\":[],\"DataActions\":[],\"NotDataActions\":[],\"AssignableScopes\":[\"$management_group_scope\"]}"
+# The same definition as ROLE_SUMMARY_QUERY sums one up.
+readonly role_check_summary="Microsoft.Authorization/roleAssignments/read Microsoft.Authorization/roleDefinitions/read||||$management_group_scope"
+
 # Storage account and App Configuration names are global. The suffix is derived
 # from the subscription ID, so a second run finds the same names.
 suffix="$(printf '%s' "$subscription_id" | shasum -a 256 | cut -c1-8)"
@@ -148,13 +519,13 @@ say "Subscription and tenant: read from your az login (not printed here)."
 say "GitHub repository: $repository"
 
 # --- 1. Resource providers ----------------------------------------------------
-say "1/5 Registering resource providers ..."
+say "1/7 Registering resource providers ..."
 for namespace in $PROVIDERS; do
   az provider register --namespace "$namespace" --only-show-errors --output none
 done
 
 # --- 2. Terraform state -------------------------------------------------------
-say "2/5 Terraform state storage ..."
+say "2/7 Terraform state storage ..."
 # TAGS is a list of words on purpose.
 # shellcheck disable=SC2086
 az group create --name "$STATE_GROUP" --location "$LOCATION" --tags $TAGS \
@@ -193,7 +564,7 @@ az role assignment create --assignee-object-id "$operator_object_id" \
   --scope "$container_scope" --only-show-errors --output none
 
 # --- 3. App Configuration and the private values -------------------------------
-say "3/5 App Configuration store ..."
+say "3/7 App Configuration store ..."
 config_store="$(az appconfig list --resource-group "$STATE_GROUP" --query "[].name" --output tsv)"
 one_name "App Configuration store in $STATE_GROUP" "$config_store"
 if [ -z "$config_store" ]; then
@@ -255,7 +626,7 @@ ask_value claude-org-name "the organisation name for the Claude deployments (nee
 ask_value claude-country-code "its two-letter country code (needed from PR 5)"
 
 # --- 4. The CI plan identity (LC14) --------------------------------------------
-say "4/5 CI plan identity $PLAN_APP_NAME ..."
+say "4/7 CI plan identity $PLAN_APP_NAME ..."
 # An exact match on the name, never a prefix match, and never the first of
 # several: an app someone else registered under a similar name is not adopted.
 plan_client_id="$(az ad app list --filter "displayName eq '$PLAN_APP_NAME'" \
@@ -360,8 +731,56 @@ az ad app permission add --id "$plan_client_id" --api "$GRAPH_APP_ID" \
 retry 300 "could not give admin consent to the plan identity's Graph permission" \
   az ad app permission admin-consent --id "$plan_client_id" --only-show-errors
 
-# --- 5. What to set in GitHub --------------------------------------------------
-say "5/5 Done."
+# --- 5. The CI role-check identity (GC16, SD-17, REQ-013.3) ----------------------
+# It reads, from main's copy of the gate workflow only, the agent's role
+# definition and every role assignment from the management group above the
+# subscription down, and Graph's group memberships and directory roles.
+say "5/7 CI role-check identity $ROLE_CHECK_APP_NAME ..."
+ensure_app "$ROLE_CHECK_APP_NAME"
+readonly role_check_client_id="$app_client_id"
+readonly role_check_principal_id="$app_principal_id"
+ensure_federated_credential "$role_check_client_id" "$ROLE_CHECK_ENVIRONMENT"
+ensure_role_check_role
+ensure_role_check_assignment
+ensure_role_check_graph_permissions
+set_environment_secret "$ROLE_CHECK_ENVIRONMENT" AZURE_CLIENT_ID "$role_check_client_id"
+set_environment_secret "$ROLE_CHECK_ENVIRONMENT" AZURE_TENANT_ID "$tenant_id"
+set_environment_secret "$ROLE_CHECK_ENVIRONMENT" AZURE_SUBSCRIPTION_ID "$subscription_id"
+
+# --- 6. The CI review identity (GC16, SD-16, SD-17, REQ-074.1) -------------------
+# It calls Claude on the review's own Foundry resource for the review action.
+# Its one role, Cognitive Services User, reaches everything on that resource
+# (SD-16), which holds one Claude deployment and nothing else (ADR-0026).
+say "6/7 CI review identity $REVIEW_APP_NAME ..."
+ensure_app "$REVIEW_APP_NAME"
+readonly review_client_id="$app_client_id"
+readonly review_principal_id="$app_principal_id"
+ensure_federated_credential "$review_client_id" "$REVIEW_ENVIRONMENT"
+# The review resource's name, as the permanent layer derives it
+# (infra/azure/permanent/foundry_review.tf: aif-sre-review-<name_suffix>, where
+# main.tf's name_suffix is the first six hex digits of the subscription ID's
+# SHA-256). An exact match on that name: never the lab's aif-sre-lab-<suffix>.
+readonly review_foundry_name="$REVIEW_FOUNDRY_PREFIX${suffix:0:6}"
+if ! review_foundry_id="$(az cognitiveservices account list --resource-group "$LAB_GROUP" \
+  --query "[?name=='$review_foundry_name'].id" --output tsv 2>/dev/null)"; then
+  review_foundry_id=""
+fi
+one_name "Foundry resource named $review_foundry_name" "$review_foundry_id"
+readonly review_foundry_id
+if [ -n "$review_foundry_id" ]; then
+  ensure_review_role
+else
+  say "    The review's Foundry resource is not there yet; its role waits for the permanent layer."
+fi
+set_environment_secret "$REVIEW_ENVIRONMENT" AZURE_CLIENT_ID "$review_client_id"
+set_environment_secret "$REVIEW_ENVIRONMENT" AZURE_TENANT_ID "$tenant_id"
+set_environment_secret "$REVIEW_ENVIRONMENT" AZURE_SUBSCRIPTION_ID "$subscription_id"
+if [ -n "$review_foundry_id" ]; then
+  set_environment_secret "$REVIEW_ENVIRONMENT" ANTHROPIC_FOUNDRY_RESOURCE "$review_foundry_name"
+fi
+
+# --- 7. What to set in GitHub --------------------------------------------------
+say "7/7 Done."
 say ""
 say "The environment $PLAN_ENVIRONMENT exists and names you ($github_login) as a required"
 say "reviewer; that was checked before anything was created. Confirm it is still so in the"
@@ -371,5 +790,11 @@ say "  AZURE_CLIENT_ID          $plan_client_id"
 say "  AZURE_TENANT_ID          $tenant_id"
 say "  AZURE_SUBSCRIPTION_ID    $subscription_id"
 say "  TFSTATE_STORAGE_ACCOUNT  $state_account"
+say ""
+say "The environments $ROLE_CHECK_ENVIRONMENT and $REVIEW_ENVIRONMENT already hold their"
+say "identities' values as secrets, set by this script; there is nothing to set by hand there."
+if [ -z "$review_foundry_id" ]; then
+  fail "the review's Foundry resource is not in $LAB_GROUP yet, so the review identity has no role on it and $REVIEW_ENVIRONMENT has no ANTHROPIC_FOUNDRY_RESOURCE secret. Apply the permanent layer, then run this script again"
+fi
 say ""
 say "bootstrap: complete"

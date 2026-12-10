@@ -54,6 +54,8 @@ It registers the resource providers, creates the state storage, the App Configur
 
 It must end with `bootstrap: complete`.
 
+The script also sets up u2's two CI identities, and it checks the GitHub environments `guardrail-checks` and `claude-review` before it creates anything. On a first setup, create those two environments first, as [the u2 runbook's rollout step 5](u2-coding-agent-guardrails.md#rollout-step-5-the-reviews-foundry-resource-the-ci-environments-the-labels-and-the-two-ci-identities) says. The review identity's part needs the permanent layer applied, so on a first setup the script stops at the end with `the review's Foundry resource is not in rg-sre-lab yet`; run it again after step 5, and it then ends with `bootstrap: complete`.
+
 It is safe to run again. Run it again whenever a pull request changes it (for example, when a new resource provider is added), and only after your checkout is at the merged `main`: an old copy of the script reports `complete` without the new change.
 
 To change a stored value later, such as your allowlist after your public address changes, run the bootstrap again and type the new value at its prompt.
