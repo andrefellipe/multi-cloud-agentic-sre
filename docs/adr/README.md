@@ -16,7 +16,7 @@ The system was first designed for AWS and moved to Azure on 2026-12-01 ([ADR-001
 | [0008](0008-agent-gets-its-cluster-records.md) | The agent may get its cluster records in Rancher's own cluster | 2026-11-15 | Accepted, not yet carried to Azure |
 | [0009](0009-wait-for-bedrock-access.md) | Wait for AWS to lift the Bedrock block, with no Anthropic API fallback for now | 2026-11-17 | Superseded by ADR-0013 |
 | 0010 | Approve the walking skeleton with its two model steps owed | — | Never merged: PR #35 was closed (see ADR-0013) |
-| 0011 | Reserved for the coding-agent guardrails unit (u2) | — | Not written yet |
+| 0011 | Reserved for the coding-agent guardrails unit (u2) | — | Never used: u2's record is ADR-0025 |
 | 0012 | Call Claude through the Anthropic API instead of Bedrock | — | Never merged: PR #36 was closed (see ADR-0013) |
 | [0013](0013-move-to-azure-with-claude-on-foundry.md) | Move the system to Azure, with Claude on Microsoft Foundry and Microsoft Agent Framework | 2026-12-01 | Accepted |
 | [0014](0014-tool-gateway-choice.md) | Choose the agents' tool gateway by spike | 2026-12-02 | Accepted |
@@ -30,5 +30,6 @@ The system was first designed for AWS and moved to Azure on 2026-12-01 ([ADR-001
 | [0022](0022-read-server-on-container-apps-behind-the-gateway.md) | The read server runs on Container Apps behind the gateway, and reaches Rancher privately | 2026-12-08 | Accepted |
 | [0023](0023-hosted-agent-telemetry-under-its-own-setting-with-entra.md) | The hosted agent sends its telemetry under its own setting, signed in with Entra | 2026-12-08 | Proposed |
 | [0024](0024-pipeline-logs-and-metrics-through-opentelemetry-in-each-process.md) | Each process sends the pipeline's logs and metrics to Application Insights through OpenTelemetry | 2026-12-09 | Accepted |
+| [0025](0025-coding-agent-identities-and-merge-gate.md) | The coding agent works as its own GitHub and Entra users, and `main` needs your approval as code owner | 2026-12-10 | Proposed |
 
 The full status of each record, with what replaced it, is on its `Status:` line.
