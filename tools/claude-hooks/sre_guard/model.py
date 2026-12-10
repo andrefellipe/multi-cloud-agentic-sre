@@ -1,0 +1,688 @@
+"""The guard's entities and policy types, from ``functional-design/entities.md``.
+
+Every type is a frozen dataclass that checks its own values when it is built and
+raises :class:`ModelError` when one is out of shape, so the rest of the guard
+works only with values it can trust. The names follow the entities; the extra
+fields each carries are noted on the type.
+
+The CI-side entities (PullRequestFacts, LabelEvent, ReadOnlyRoleFacts and the
+rest) live with the CI scripts, in later PRs.
+"""
+
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from enum import StrEnum
+from types import MappingProxyType
+
+TOOL_NAME = re.compile(r"[A-Za-z0-9_.-]{1,200}")
+"""Tool and MCP names: letters, digits, ``_``, ``-`` and ``.`` only (SD-14)."""
+
+RULE_ID = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
+"""Rule names and reason codes: lower-case words joined by hyphens."""
+
+SESSION_ID = re.compile(r"[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}")
+"""Claude Code session IDs: the UUID format (SD-14)."""
+
+VARIABLE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+GLOB_CHARACTERS = frozenset("*?[]{}")
+MAX_PATH_LENGTH = 4096
+
+
+class ModelError(ValueError):
+    """A value does not have the shape its entity requires."""
+
+
+class ToolType(StrEnum):
+    """How the guard judges a tool call (SD-6).
+
+    ``entities.md`` names the first three. ``other`` is any other tool, judged
+    by the known-tools list, and ``unknown`` a call the guard could not classify,
+    which is only ever blocked (BR5.1).
+    """
+
+    SHELL = "shell"
+    FILE_EDIT = "file-edit"
+    MCP = "mcp"
+    OTHER = "other"
+    UNKNOWN = "unknown"
+
+
+class Outcome(StrEnum):
+    ALLOW = "allow"
+    BLOCK = "block"
+
+
+class PathScope(StrEnum):
+    """Where a protected path is rooted (BR1.2).
+
+    ``absolute`` is added to the entity's two values for the tools the guard runs
+    and their Homebrew folders, which SD-3 protects by absolute path.
+    """
+
+    PROJECT = "project"
+    HOME = "home"
+    ABSOLUTE = "absolute"
+
+
+class McpSource(StrEnum):
+    PROJECT = "project"
+    USER = "user"
+    CONNECTOR = "connector"
+    PLUGIN = "plugin"
+
+
+class Cloud(StrEnum):
+    NONE = "none"
+    AZURE = "azure"
+    AWS = "aws"
+
+
+class Provider(StrEnum):
+    AZURE = "azure"
+    AWS = "aws"
+    GITHUB = "github"
+
+
+class VerdictStatus(StrEnum):
+    UNCHECKED = "unchecked"
+    CONFIRMED = "confirmed"
+    OTHER = "other"
+    NONE = "none"
+
+
+class CredentialProvider(StrEnum):
+    AZURE = "azure"
+    AWS = "aws"
+    GITHUB = "github"
+    KEYCHAIN = "keychain"
+
+
+class SelectorKind(StrEnum):
+    ENV_VAR = "env-var"
+    FLAG = "flag"
+    COMMAND = "command"
+
+
+class CloudCli(StrEnum):
+    AZ = "az"
+    AWS = "aws"
+
+
+def _require(condition: bool, message: str) -> None:
+    if not condition:
+        raise ModelError(message)
+
+
+def _require_member(kind: type[StrEnum], value: object, what: str) -> None:
+    _require(isinstance(value, kind), f"{what} must be one of {[str(each) for each in kind]}")
+
+
+def _require_text(value: str, what: str, *, limit: int = 1024) -> None:
+    _require(isinstance(value, str), f"{what} must be text")
+    _require(0 < len(value) <= limit, f"{what} must be 1 to {limit} characters")
+    _require("\x00" not in value, f"{what} must not hold a NUL character")
+
+
+def _require_texts(values: tuple[str, ...], what: str, *, allow_empty: bool = False) -> None:
+    _require(isinstance(values, tuple), f"{what} must be a tuple")
+    _require(allow_empty or len(values) > 0, f"{what} must not be empty")
+    for value in values:
+        _require_text(value, f"an entry of {what}")
+
+
+def _require_pattern(pattern: re.Pattern[str], value: str | None, what: str) -> None:
+    _require(isinstance(value, str) and pattern.fullmatch(value) is not None, f"bad {what}")
+
+
+def _require_utc(moment: datetime | None, what: str) -> None:
+    if moment is not None:
+        _require(isinstance(moment, datetime), f"{what} must be a datetime")
+        _require(moment.utcoffset() == timedelta(0), f"{what} must be in UTC")
+
+
+FlagTable = Mapping[str, tuple[str, ...]]
+
+
+def _frozen_mapping(values: FlagTable, what: str) -> FlagTable:
+    _require(isinstance(values, Mapping), f"{what} must be a table")
+    for key, entries in values.items():
+        _require_text(key, f"a key of {what}")
+        _require_texts(entries, f"{what}[{key}]")
+    return MappingProxyType(dict(values))
+
+
+# Policy value objects -------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class PathPattern:
+    """One protected path (BR1.2). A pattern ending in ``/`` is a folder and all under it."""
+
+    pattern: str
+    scope: PathScope
+    case_insensitive: bool = True
+    credential_store: bool = False
+
+    def __post_init__(self) -> None:
+        _require_text(self.pattern, "a protected path")
+        _require_member(PathScope, self.scope, "a protected path's scope")
+        _require(not (GLOB_CHARACTERS & set(self.pattern)), "a protected path holds no glob")
+        _require("\\" not in self.pattern, "a protected path holds no backslash")
+        if self.scope is PathScope.PROJECT:
+            _require(self.pattern[0] not in "/~", "a project path is relative to the root")
+        elif self.scope is PathScope.HOME:
+            _require(self.pattern.startswith("~/"), "a home path starts with ~/")
+        else:
+            _require(self.pattern.startswith("/"), "an absolute path starts with /")
+        parts = self.body.split("/")
+        _require(all(part not in {"", ".", ".."} for part in parts), "a path has no ., .. or //")
+
+    @property
+    def is_folder(self) -> bool:
+        return self.pattern.endswith("/")
+
+    @property
+    def body(self) -> str:
+        """The pattern without its ``~/`` or leading ``/`` and without a trailing ``/``."""
+        text = self.pattern.rstrip("/")
+        if self.scope is PathScope.HOME:
+            return text[2:]
+        if self.scope is PathScope.ABSOLUTE:
+            return text[1:]
+        return text
+
+
+@dataclass(frozen=True, slots=True)
+class McpToolRef:
+    """One tool on the MCP allowlist (BR2.1), matched by exact names."""
+
+    server: str
+    source: McpSource
+    tool: str
+    purpose: str
+    cloud: Cloud = Cloud.NONE
+
+    def __post_init__(self) -> None:
+        _require_pattern(TOOL_NAME, self.server, "MCP server name")
+        _require_pattern(TOOL_NAME, self.tool, "MCP tool name")
+        _require_member(McpSource, self.source, "an MCP tool's source")
+        _require_member(Cloud, self.cloud, "an MCP tool's cloud")
+        _require_text(self.purpose, "an MCP tool's purpose")
+
+
+@dataclass(frozen=True, slots=True)
+class VerbFamily:
+    """Shell commands whose verbs are blocked (BR3.4, BR3.5, BR3.7)."""
+
+    rule: str
+    executables: tuple[str, ...]
+    blocked_verbs: tuple[str, ...]
+    dry_run_exempt: bool = False
+
+    def __post_init__(self) -> None:
+        _require_pattern(RULE_ID, self.rule, "verb family rule")
+        _require_texts(self.executables, "a verb family's executables")
+        _require_texts(self.blocked_verbs, "a verb family's blocked verbs")
+
+
+@dataclass(frozen=True, slots=True)
+class CloudCliReadModel:
+    """The allow-reads-only model of one cloud CLI (BR3.6, BR3.8)."""
+
+    cli: CloudCli
+    read_operations: tuple[str, ...]
+    read_commands: tuple[str, ...] = ()
+    read_only_exceptions: tuple[str, ...] = ()
+    denied_even_if_read: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        _require_member(CloudCli, self.cli, "a read model's CLI")
+        _require_texts(self.read_operations, "a read model's read operations")
+        _require_texts(self.read_commands, "a read model's read commands", allow_empty=True)
+        _require_texts(self.read_only_exceptions, "a read model's exceptions", allow_empty=True)
+        _require_texts(self.denied_even_if_read, "a read model's denied reads", allow_empty=True)
+
+
+@dataclass(frozen=True, slots=True)
+class SecretReadRef:
+    """One read that returns a secret, key or token, in both forms the guardrails use."""
+
+    cli_commands: tuple[str, ...]
+    arm_operation: str | None = None
+    cli_word_pattern: str | None = None
+
+    def __post_init__(self) -> None:
+        _require_texts(self.cli_commands, "a secret read's CLI commands")
+        if self.arm_operation is not None:
+            _require_text(self.arm_operation, "a secret read's Azure operation")
+        if self.cli_word_pattern is not None:
+            _require_text(self.cli_word_pattern, "a secret read's word pattern")
+
+
+@dataclass(frozen=True, slots=True)
+class CredentialSelector:
+    """One way a command can pick other credentials or another sign-in (BR4.4, BR4.6)."""
+
+    provider: CredentialProvider
+    kind: SelectorKind
+    name: str
+    allowed_value: str | None = None
+
+    def __post_init__(self) -> None:
+        _require_member(CredentialProvider, self.provider, "a selector's provider")
+        _require_member(SelectorKind, self.kind, "a selector's kind")
+        _require_text(self.name, "a selector's name")
+        if self.allowed_value is not None:
+            _require_text(self.allowed_value, "a selector's allowed value")
+
+
+@dataclass(frozen=True, slots=True)
+class ReadOnlyIdentityRef:
+    """How the guard recognises one cloud's read-only identity, with no ID stored (BR4.2)."""
+
+    cloud: Cloud
+    principal_type: str | None = None
+    config_dir_source: str | None = None
+    principal_source: str | None = None
+    profile_name: str | None = None
+    role_name_prefix: str | None = None
+    account_source: str | None = None
+
+    def __post_init__(self) -> None:
+        azure = (self.principal_type, self.config_dir_source, self.principal_source)
+        aws = (self.profile_name, self.role_name_prefix, self.account_source)
+        if self.cloud is Cloud.AZURE:
+            _require(all(azure) and not any(aws), "an Azure identity sets only its three fields")
+            _require(self.principal_type == "user", "the Azure read-only identity is a user")
+        elif self.cloud is Cloud.AWS:
+            _require(all(aws) and not any(azure), "an AWS identity sets only its three fields")
+        else:
+            raise ModelError("a read-only identity is for azure or aws")
+        for value in (*azure, *aws):
+            if value is not None:
+                _require_text(value, "a read-only identity's field")
+
+
+@dataclass(frozen=True, slots=True)
+class AgentIdentityRef:
+    """The coding agent's own GitHub machine user (BR7.1)."""
+
+    login_source: str
+    token_source: str
+    token_permissions: tuple[str, ...]
+
+    def __post_init__(self) -> None:
+        _require_text(self.login_source, "the agent's login source")
+        _require_pattern(VARIABLE_NAME, self.token_source, "token variable")
+        _require_texts(self.token_permissions, "the agent token's permissions")
+
+
+@dataclass(frozen=True, slots=True)
+class GuardLimits:
+    """The shell analyser's limits (SD-4); past one, a command is unparsed (BR5.2).
+
+    Not an entity of its own in ``entities.md``: the plan puts the limits in the
+    policy so that they are reviewed with it.
+    """
+
+    max_command_bytes: int = 65536
+    max_nesting: int = 5
+    max_word_expansions: int = 64
+    max_glob_matches: int = 256
+
+    def __post_init__(self) -> None:
+        bounds = {
+            "maxCommandBytes": (self.max_command_bytes, 1, 1 << 20),
+            "maxNesting": (self.max_nesting, 1, 20),
+            "maxWordExpansions": (self.max_word_expansions, 1, 4096),
+            "maxGlobMatches": (self.max_glob_matches, 1, 100_000),
+        }
+        for name, (value, low, high) in bounds.items():
+            _require(type(value) is int and low <= value <= high, f"{name} must be {low}..{high}")
+
+
+@dataclass(frozen=True, slots=True)
+class ToolTypes:
+    """Which tool names the guard judges as shell, Monitor, file edit or known (SD-6)."""
+
+    shell: tuple[str, ...]
+    monitor: tuple[str, ...]
+    file_edit: tuple[str, ...]
+    known_tools: tuple[str, ...]
+    local_only_tools: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        groups = (self.shell, self.monitor, self.file_edit, self.known_tools)
+        for group in (*groups, self.local_only_tools):
+            _require(isinstance(group, tuple), "a tool list must be a tuple")
+            for name in group:
+                _require_pattern(TOOL_NAME, name, "tool name")
+                _require(not name.startswith("mcp__"), "MCP tools are judged by their own rule")
+        _require(bool(self.shell) and bool(self.file_edit), "shell and file-edit tools are needed")
+        names = [name for group in groups for name in group]
+        _require(len(names) == len(set(names)), "a tool belongs to one type only")
+        _require(set(self.local_only_tools) <= set(self.known_tools), "local-only tools are known")
+
+
+@dataclass(frozen=True, slots=True)
+class GuardPolicy:
+    """The one policy file the guard reads for every tool type (aggregate root).
+
+    It holds no secret and no tenant, subscription, object or account ID. The
+    fields after ``tool_types`` belong to the command rules, the identity checks
+    and the MCP allowlist of the next PR; until then they keep their defaults.
+    ``settings_keys``, ``write_commands``, the read-command flag tables, ``limits``
+    and ``tool_types`` are additions to the entity's attributes.
+    """
+
+    policy_version: int
+    guard_deadline_seconds: int
+    audit_log_path: str
+    guard_state_dir: str
+    local_identity_file: str
+    protected_paths: tuple[PathPattern, ...]
+    protected_path_read_commands: tuple[str, ...]
+    settings_keys: tuple[str, ...]
+    write_commands: tuple[str, ...]
+    read_command_value_flags: Mapping[str, tuple[str, ...]]
+    read_command_denied_flags: Mapping[str, tuple[str, ...]]
+    limits: GuardLimits
+    tool_types: ToolTypes
+    mcp_allowlist: tuple[McpToolRef, ...] = ()
+    verb_families: tuple[VerbFamily, ...] = ()
+    cloud_cli_read_models: tuple[CloudCliReadModel, ...] = ()
+    secret_reads: tuple[SecretReadRef, ...] = ()
+    aws_enabled: bool = False
+    credential_selectors: tuple[CredentialSelector, ...] = ()
+    allowed_cloud_variables: tuple[str, ...] = ()
+    startup_files: tuple[PathPattern, ...] = ()
+    read_only_identity_refs: tuple[ReadOnlyIdentityRef, ...] = ()
+    agent_github_identity: AgentIdentityRef | None = None
+
+    def __post_init__(self) -> None:
+        _require(type(self.policy_version) is int and self.policy_version >= 1, "bad version")
+        deadline = self.guard_deadline_seconds
+        _require(type(deadline) is int and 1 <= deadline < 30, "the deadline is 1 to 29 seconds")
+        PathPattern(self.audit_log_path, PathScope.PROJECT)
+        for path in (self.guard_state_dir, self.local_identity_file):
+            _require(path.startswith(("~/", "/")), "state paths are home or absolute paths")
+            PathPattern(path, PathScope.HOME if path.startswith("~") else PathScope.ABSOLUTE)
+        _require(len(self.protected_paths) > 0, "the policy protects at least one path")
+        patterns = [entry.pattern.casefold() for entry in self.protected_paths]
+        _require(len(patterns) == len(set(patterns)), "each protected path is listed once")
+        _require_texts(self.protected_path_read_commands, "protectedPathReadCommands")
+        _require_texts(self.settings_keys, "settingsKeys")
+        _require_texts(self.write_commands, "writeCommands")
+        object.__setattr__(
+            self,
+            "read_command_value_flags",
+            _frozen_mapping(self.read_command_value_flags, "readCommandValueFlags"),
+        )
+        object.__setattr__(
+            self,
+            "read_command_denied_flags",
+            _frozen_mapping(self.read_command_denied_flags, "readCommandDeniedFlags"),
+        )
+        _require(type(self.aws_enabled) is bool, "awsEnabled must be true or false")
+        clouds = [ref.cloud for ref in self.read_only_identity_refs]
+        _require(len(clouds) == len(set(clouds)), "one read-only identity per cloud")
+
+    @property
+    def credential_stores(self) -> tuple[PathPattern, ...]:
+        return tuple(entry for entry in self.protected_paths if entry.credential_store)
+
+
+# Shell analysis value objects ----------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class ExpandedWord:
+    """One shell word after expansion, with every value the shell could give it.
+
+    ``raw`` is the word as written. ``values`` are its expansions: variables,
+    ``~``, braces, and the files a glob matched besides the pattern itself; a
+    part the guard cannot know without running the command, such as a command
+    substitution, shows as ``"\\x00"``. ``glob_patterns`` are the absolute
+    patterns of an unquoted glob, matched against the protected paths as well
+    (SD-3). ``texts`` hold the inner text of parameter expansions such as
+    ``${X:-default}``, which name paths without being values. ``unresolved`` is
+    true when part of the word cannot be known. Not an entity of its own;
+    :class:`CommandSegment` carries it.
+    """
+
+    raw: str
+    values: tuple[str, ...]
+    glob_patterns: tuple[str, ...] = ()
+    unresolved: bool = False
+    texts: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        _require(isinstance(self.raw, str), "a word's text must be text")
+        _require(isinstance(self.values, tuple), "a word's values must be a tuple")
+        _require(isinstance(self.glob_patterns, tuple), "a word's patterns must be a tuple")
+        _require(isinstance(self.texts, tuple), "a word's texts must be a tuple")
+
+
+@dataclass(frozen=True, slots=True)
+class Redirection:
+    """One redirection of a segment. ``writes`` is true when it can write a file."""
+
+    operator: str
+    target: ExpandedWord | None
+    writes: bool
+
+    def __post_init__(self) -> None:
+        _require_text(self.operator, "a redirection operator", limit=8)
+
+
+@dataclass(frozen=True, slots=True)
+class CommandSegment:
+    """One simple command inside a shell call, after splitting and unwrapping (BR3.1).
+
+    The entity's fields come first. ``global_flags``, ``verb_path`` and
+    ``has_dry_run`` depend on each verb family's flag table, which the next PR
+    adds; this PR leaves them empty. ``write_targets`` holds what a command
+    writes by its own arguments where the analyser models it (``find -delete``
+    and ``-fprint``), with ``"\\x00"`` for an unknown part. ``nested`` holds the
+    segments run by a ``-c`` string, an ``eval``, a heredoc fed to a shell, a
+    command substitution in the segment's words, or ``find -exec``. The fields
+    after ``nested`` are what the analyser found and the path rules read:
+
+    - ``args``: the words after the executable, expanded, without a ``-c``
+      string, an ``eval``'s words or ``-exec``'s words, which ``nested`` judges;
+    - ``redirections`` and ``assignment_values``, the latter including the
+      values given to the command's environment;
+    - ``data_texts``: heredoc and here-string bodies that are data;
+    - ``cwds``: every directory the segment can run in, and ``cwd_unknown`` when
+      an earlier ``cd`` could not be resolved (SD-3);
+    - ``path_changed``: PATH was set earlier in the command or for this segment;
+    - ``args_from_input``: the command also gets arguments the guard cannot see,
+      from ``xargs`` or ``find -exec``;
+    - ``depth``: how deeply the segment is nested.
+    """
+
+    executable: str
+    env_assignments: tuple[str, ...] = ()
+    global_flags: tuple[str, ...] = ()
+    verb_path: tuple[str, ...] = ()
+    has_dry_run: bool = False
+    write_targets: tuple[str, ...] = ()
+    nested: tuple["CommandSegment", ...] = ()
+    args: tuple[ExpandedWord, ...] = ()
+    redirections: tuple[Redirection, ...] = ()
+    assignment_values: tuple[ExpandedWord, ...] = ()
+    data_texts: tuple[str, ...] = ()
+    cwds: tuple[str, ...] = ()
+    cwd_unknown: bool = False
+    path_changed: bool = False
+    args_from_input: bool = False
+    depth: int = 0
+
+    def __post_init__(self) -> None:
+        _require(isinstance(self.executable, str), "a segment's executable must be text")
+        for name in self.env_assignments:
+            _require_pattern(VARIABLE_NAME, name, "variable name")
+        _require(self.depth >= 0, "a segment's depth is not negative")
+        _require(all(isinstance(each, CommandSegment) for each in self.nested), "bad nesting")
+
+
+# Per-call entities ----------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class ToolCallRequest:
+    """One tool call as Claude Code hands it to the guard before it runs. Transient.
+
+    ``cwd``, the session's working directory from the hook input, is added to
+    the entity: paths are made absolute against it (SD-3).
+    """
+
+    session_id: str
+    tool_name: str
+    tool_type: ToolType
+    cwd: str
+    command: str | None = None
+    target_paths: tuple[str, ...] = ()
+    mcp_server: str | None = None
+    mcp_server_source: str | None = None
+    mcp_tool: str | None = None
+    agent_id: str | None = None
+
+    def __post_init__(self) -> None:
+        _require_pattern(SESSION_ID, self.session_id, "session ID")
+        _require_pattern(TOOL_NAME, self.tool_name, "tool name")
+        _require_member(ToolType, self.tool_type, "a call's tool type")
+        _require_text(self.cwd, "the working directory", limit=MAX_PATH_LENGTH)
+        _require(self.cwd.startswith("/"), "the working directory is absolute")
+        is_mcp = self.tool_type is ToolType.MCP
+        _require(is_mcp == (self.mcp_server is not None), "MCP calls, and only they, name a server")
+        _require(is_mcp == (self.mcp_tool is not None), "MCP calls, and only they, name a tool")
+        if is_mcp:
+            _require_pattern(TOOL_NAME, self.mcp_server, "MCP server name")
+            _require_pattern(TOOL_NAME, self.mcp_tool, "MCP tool name")
+        is_shell = self.tool_type is ToolType.SHELL
+        _require(is_shell == (self.command is not None), "only shell calls hold a command")
+        is_edit = self.tool_type is ToolType.FILE_EDIT
+        _require(is_edit == bool(self.target_paths), "file edits, and only they, name paths")
+        for path in self.target_paths:
+            _require_text(path, "a target path", limit=MAX_PATH_LENGTH)
+        if self.agent_id is not None:
+            _require_text(self.agent_id, "the agent ID", limit=200)
+
+
+@dataclass(frozen=True, slots=True)
+class GuardDecision:
+    """The guard's answer to one call. A block names its rule and a fixed reason."""
+
+    outcome: Outcome
+    tool_type: ToolType
+    rule: str | None = None
+    reason: str | None = None
+    mcp_server: str | None = None
+    mcp_tool: str | None = None
+
+    def __post_init__(self) -> None:
+        _require_member(Outcome, self.outcome, "a decision's outcome")
+        _require_member(ToolType, self.tool_type, "a decision's tool type")
+        if self.outcome is Outcome.BLOCK:
+            _require_pattern(RULE_ID, self.rule, "rule")
+            _require_text(self.reason or "", "a block's reason", limit=2000)
+        else:
+            _require(self.rule is None and self.reason is None, "an allow has no rule or reason")
+        _check_mcp_names(self.tool_type, self.mcp_server, self.mcp_tool)
+
+    @property
+    def blocked(self) -> bool:
+        return self.outcome is Outcome.BLOCK
+
+
+@dataclass(frozen=True, slots=True)
+class GuardAuditRecord:
+    """One audit line per block (REQ-006). Never arguments, paths, content or identities."""
+
+    timestamp: datetime
+    tool_type: ToolType
+    rule: str
+    mcp_server: str | None = None
+    mcp_tool: str | None = None
+
+    def __post_init__(self) -> None:
+        _require(isinstance(self.timestamp, datetime), "an audit line has a time")
+        _require_utc(self.timestamp, "the audit time")
+        _require_member(ToolType, self.tool_type, "an audit line's tool type")
+        _require_pattern(RULE_ID, self.rule, "rule")
+        _check_mcp_names(self.tool_type, self.mcp_server, self.mcp_tool)
+
+
+@dataclass(frozen=True, slots=True)
+class SessionIdentityVerdict:
+    """The identity check's result for one session and provider (BR4.1, BR4.5).
+
+    It holds a status, times and a reason code, never an identity or a token.
+    """
+
+    session_id: str
+    provider: Provider
+    status: VerdictStatus = VerdictStatus.UNCHECKED
+    checked_at: datetime | None = None
+    watched_files_changed_at: datetime | None = None
+    reason_code: str | None = None
+
+    def __post_init__(self) -> None:
+        _require_pattern(SESSION_ID, self.session_id, "session ID")
+        _require_member(Provider, self.provider, "a verdict's provider")
+        _require_member(VerdictStatus, self.status, "a verdict's status")
+        settled = self.status is not VerdictStatus.UNCHECKED
+        _require(settled == (self.checked_at is not None), "a settled verdict has a check time")
+        _require_utc(self.checked_at, "the check time")
+        _require_utc(self.watched_files_changed_at, "the watched files' time")
+        if self.reason_code is not None:
+            _require_pattern(RULE_ID, self.reason_code, "reason code")
+
+
+def _check_mcp_names(tool_type: ToolType, server: str | None, tool: str | None) -> None:
+    if tool_type is not ToolType.MCP:
+        _require(server is None and tool is None, "only MCP calls carry MCP names")
+        return
+    for name in (server, tool):
+        if name is not None:
+            _require_pattern(TOOL_NAME, name, "MCP name")
+
+
+EMPTY_MAPPING: Mapping[str, tuple[str, ...]] = MappingProxyType({})
+
+__all__ = [
+    "EMPTY_MAPPING",
+    "AgentIdentityRef",
+    "Cloud",
+    "CloudCli",
+    "CloudCliReadModel",
+    "CommandSegment",
+    "CredentialProvider",
+    "CredentialSelector",
+    "ExpandedWord",
+    "GuardAuditRecord",
+    "GuardDecision",
+    "GuardLimits",
+    "GuardPolicy",
+    "McpSource",
+    "McpToolRef",
+    "ModelError",
+    "Outcome",
+    "PathPattern",
+    "PathScope",
+    "Provider",
+    "ReadOnlyIdentityRef",
+    "Redirection",
+    "SecretReadRef",
+    "SelectorKind",
+    "SessionIdentityVerdict",
+    "ToolCallRequest",
+    "ToolType",
+    "ToolTypes",
+    "VerbFamily",
+    "VerdictStatus",
+]

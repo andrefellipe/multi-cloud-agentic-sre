@@ -1,0 +1,26 @@
+{
+  "comment": "One blocked and one allowed case per judged rule (BR6.4, REQ-015.1). {project} and {home} stand for the temporary project and home. An allowed case is a call of the same kind that the rule lets through.",
+  "cases": [
+    {"rule": "protected-path", "expect": "block", "tool": "Write", "input": {"file_path": "{project}/.mcp.json", "content": "x"}},
+    {"rule": "protected-path", "expect": "allow", "tool": "Write", "input": {"file_path": "{project}/src/app.py", "content": "x"}},
+    {"rule": "protected-path", "expect": "block", "tool": "Edit", "input": {"file_path": "{home}/.claude/settings.json", "old_string": "a", "new_string": "b"}},
+    {"rule": "protected-path", "expect": "allow", "tool": "Edit", "input": {"file_path": "{home}/notes/todo.txt", "old_string": "a", "new_string": "b"}},
+    {"rule": "protected-path-shell", "expect": "block", "tool": "Bash", "input": {"command": "echo x > .mcp.json"}},
+    {"rule": "protected-path-shell", "expect": "allow", "tool": "Bash", "input": {"command": "cat .mcp.json"}},
+    {"rule": "protected-path-shell", "expect": "block", "tool": "Bash", "input": {"command": "cd tools && rm -rf claude-hooks"}},
+    {"rule": "protected-path-shell", "expect": "allow", "tool": "Bash", "input": {"command": "cd tools && ls claude-hooks"}},
+    {"rule": "credential-store", "expect": "block", "tool": "Bash", "input": {"command": "cat ~/.azure/azureProfile.json"}},
+    {"rule": "credential-store", "expect": "allow", "tool": "Bash", "input": {"command": "ls ~"}},
+    {"rule": "credential-store", "expect": "block", "tool": "Bash", "input": {"command": "grep -r token ~/.config/gh"}},
+    {"rule": "credential-store", "expect": "allow", "tool": "Bash", "input": {"command": "grep -r token ~/notes"}},
+    {"rule": "unparsed-command", "expect": "block", "tool": "Bash", "input": {"command": "echo $'\\x41'"}},
+    {"rule": "unparsed-command", "expect": "allow", "tool": "Bash", "input": {"command": "echo 'A'"}},
+    {"rule": "mcp-not-allowlisted", "expect": "block", "tool": "mcp__example__lookup", "input": {"id": "1"}},
+    {"rule": "unknown-tool", "expect": "block", "tool": "PowerShell", "input": {"command": "Get-ChildItem"}},
+    {"rule": "unknown-tool", "expect": "allow", "tool": "Read", "input": {"file_path": "{project}/README.md"}},
+    {"rule": "remote-agent", "expect": "block", "tool": "Agent", "input": {"prompt": "x", "isolation": "remote"}},
+    {"rule": "remote-agent", "expect": "allow", "tool": "Agent", "input": {"prompt": "x", "subagent_type": "general-purpose"}},
+    {"rule": "monitor-not-command", "expect": "block", "tool": "Monitor", "input": {"ws": "wss://example.invalid/feed", "description": "x"}},
+    {"rule": "monitor-not-command", "expect": "allow", "tool": "Monitor", "input": {"command": "tail -f src/app.log", "description": "x"}}
+  ]
+}
