@@ -8,6 +8,7 @@ under uv-managed CPython 3.12 with ``-I -S`` and a temporary home.
 
 import io
 import json
+import os
 import runpy
 import shutil
 import subprocess
@@ -24,12 +25,16 @@ from sre_guard import main as guard_main
 from sre_guard.main import DeadlineExceededError, run
 from sre_guard.reasons import (
     CREDENTIAL_STORE,
+    GITHUB_IDENTITY,
     GUARD_DEADLINE,
     GUARD_FAILURE,
     GUARD_INPUT,
     GUARD_POLICY,
     GUARD_RULES,
     GUARD_RUNTIME,
+    IDENTITY_CHECK_FAILED,
+    IDENTITY_NOT_READ_ONLY,
+    IDENTITY_RULES,
     MCP_NOT_ALLOWLISTED,
     PROTECTED_PATH,
     PROTECTED_PATH_SHELL,
@@ -39,16 +44,30 @@ from sre_guard.reasons import (
 from sre_guard.tools import Judge
 
 from tests.u2.support import (
+    AGENT_LOGIN,
+    AGENT_OBJECT_ID,
     GUARD_DIR,
+    LEAK_MARKER,
+    OTHER_GUID,
+    OWNER_LOGIN,
     POLICY_FILE,
+    SESSION,
+    TENANT_ID,
+    az_token_output,
+    confirming_clis,
+    fake_cli,
     hook_command,
     hook_env,
     hook_input,
+    identity_env,
     install_guard,
     link_managed_pythons,
     managed_interpreter,
+    policy_with_commands,
     run_hook,
+    user_claims,
     uv_binary,
+    write_mcp_json,
 )
 
 FIXED_TIME = datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
@@ -203,7 +222,7 @@ def test_req_005_1_exception_blocks(
     def explode(self: Judge, call: object) -> None:
         raise RuntimeError("boom")
 
-    monkeypatch.setattr(Judge, "judge", explode)
+    monkeypatch.setattr(Judge, "assess", explode)
     result = run_in_process(hook_input("Read", project, file_path="x"))
     assert result.rule == GUARD_FAILURE
     assert "boom" not in result.stdout.decode()
@@ -448,6 +467,121 @@ def test_req_005_1_hook_process_deadline(project: Path, home: Path, interpreter:
     assert _Result(0, stdout, "", []).rule == GUARD_DEADLINE
 
 
+@pytest.fixture
+def gated_hook(
+    project: Path, home: Path, interpreter: Path, tmp_path: Path
+) -> Callable[[str], _Result]:
+    """The guard copy as a hook process, with fake az and gh that confirm the agent (SD-7)."""
+    bin_dir = tmp_path / "fake-bin"
+    confirming_clis(bin_dir, home)
+    guard = install_guard(project, policy_with_commands(bin_dir))
+    launch = {k: v for k, v in identity_env(home).items() if k not in ("HOME", "PATH")}
+
+    def call(command: str) -> _Result:
+        data = hook_input("Bash", project, command=command)
+        done = run_hook(
+            hook_command(guard, interpreter), data, cwd=project, env=hook_env(home, launch)
+        )
+        return _Result(done.returncode, done.stdout, done.stderr.decode(), _audit_lines(project))
+
+    return call
+
+
+def _verdicts(home: Path) -> dict[str, dict[str, Any]]:
+    folder = home / "Library" / "Caches" / "sre-lab-guard"
+    return {path.name: json.loads(path.read_text("utf-8")) for path in folder.glob("*.json")}
+
+
+def _assert_nothing_leaks(project: Path, home: Path, *results: _Result) -> None:
+    """No token, error text, ID or login reaches the output, the audit log or a verdict."""
+    texts = [r.stdout.decode() + r.stderr for r in results]
+    log = project / "docs" / "evidence" / "hook-audit.jsonl"
+    texts.append(log.read_text("utf-8"))
+    texts.extend(json.dumps(data) for data in _verdicts(home).values())
+    joined = "\n".join(texts)
+    for secret in (LEAK_MARKER, AGENT_OBJECT_ID, TENANT_ID, OTHER_GUID, AGENT_LOGIN, OWNER_LOGIN):
+        assert secret not in joined
+
+
+def test_req_012_1_hook_process_azure_read_before_and_after_the_verdict(
+    gated_hook: Callable[[str], _Result], project: Path, home: Path, tmp_path: Path
+) -> None:
+    """The first Azure read runs the check; the next reuses the confirmed verdict (BR4.1)."""
+    bin_dir = tmp_path / "fake-bin"
+    first_run = tmp_path / "first-run.txt"
+    fake_cli(bin_dir / "az", stdout=az_token_output(user_claims()), record=first_run)
+    first = gated_hook(AZURE_READ)
+    assert first.status == 0, first.stderr
+    assert first.rule is None
+    assert first_run.read_text("utf-8").splitlines()[:4] == [
+        "account",
+        "get-access-token",
+        "--output",
+        "json",
+    ]
+    assert [data["status"] for data in _verdicts(home).values()] == ["confirmed"]
+    second_run = tmp_path / "second-run.txt"
+    other = az_token_output(user_claims(oid=OTHER_GUID))
+    fake_cli(bin_dir / "az", stdout=other, record=second_run)
+    second = gated_hook("az aks list -o table")
+    assert second.rule is None
+    assert not second_run.exists()
+    assert second.audit == []
+    _assert_nothing_leaks(project, home, first, second)
+
+
+def test_req_012_1_hook_process_github_call_with_another_login(
+    gated_hook: Callable[[str], _Result], project: Path, home: Path, tmp_path: Path
+) -> None:
+    """A gh call under another login is blocked, and the login never shows (BR4.5)."""
+    fake_cli(tmp_path / "fake-bin" / "gh", stdout=OWNER_LOGIN + "\n", stderr=LEAK_MARKER)
+    result = gated_hook(GITHUB_READ)
+    assert result.status == 0, result.stderr
+    assert result.rule == GITHUB_IDENTITY
+    assert result.audit == [
+        {"ts": result.audit[0]["ts"], "toolType": "shell", "rule": GITHUB_IDENTITY}
+    ]
+    (verdict,) = _verdicts(home).values()
+    assert (verdict["provider"], verdict["status"], verdict["reasonCode"]) == (
+        "github",
+        "other",
+        "login",
+    )
+    assert gated_hook("git fetch origin").rule == GITHUB_IDENTITY
+    _assert_nothing_leaks(project, home, result)
+
+
+def test_req_012_1_hook_process_rechecks_after_a_watched_file_changes(
+    gated_hook: Callable[[str], _Result], project: Path, home: Path, tmp_path: Path
+) -> None:
+    """A change to a watched file makes the next Azure read check again (BR4.8)."""
+    assert gated_hook(AZURE_READ).rule is None
+    fake_cli(tmp_path / "fake-bin" / "az", stdout=az_token_output(user_claims(oid=OTHER_GUID)))
+    assert gated_hook(AZURE_READ).rule is None
+    watched = home / ".config" / "sre-lab-agent" / "azure" / "azureProfile.json"
+    watched.write_text('{"subscriptions": []}\n', "utf-8")
+    later = time.time() + 60
+    os.utime(watched, (later, later))
+    result = gated_hook(AZURE_READ)
+    assert result.rule == IDENTITY_NOT_READ_ONLY
+    (verdict,) = _verdicts(home).values()
+    assert (verdict["status"], verdict["reasonCode"]) == ("other", "object-id")
+    _assert_nothing_leaks(project, home, result)
+
+
+def test_req_012_1_hook_process_check_that_cannot_finish_blocks(
+    gated_hook: Callable[[str], _Result], project: Path, home: Path, tmp_path: Path
+) -> None:
+    """A check that times out blocks as identity-check-failed and stores nothing (BR4.1)."""
+    fake_cli(tmp_path / "fake-bin" / "az", stderr=LEAK_MARKER, sleep=5)
+    started = time.monotonic()
+    result = gated_hook(AZURE_READ)
+    assert time.monotonic() - started < 9
+    assert result.rule == IDENTITY_CHECK_FAILED
+    assert _verdicts(home) == {}
+    _assert_nothing_leaks(project, home, result)
+
+
 def test_req_005_2_wired_command_runs_through_uv(
     hook: Callable[..., _Result], project: Path, interpreter: Path
 ) -> None:
@@ -487,7 +621,7 @@ def _failure(
     runner: Runner, project: Path, blocked: bool, monkeypatch: pytest.MonkeyPatch, **_: Any
 ) -> _Result:
     if blocked:
-        monkeypatch.setattr(Judge, "judge", lambda self, call: 1 / 0)
+        monkeypatch.setattr(Judge, "assess", lambda self, call: 1 / 0)
     return runner(hook_input("Read", project, file_path="x"))
 
 
@@ -515,3 +649,108 @@ def test_req_015_1_every_guard_rule_has_both_cases(
     assert scenario is not None, f"{rule} has no scenario"
     result = scenario(run_in_process, project, blocked, guard=guard, monkeypatch=monkeypatch)
     assert result.rule == (rule if blocked else None)
+
+
+# The identity gate, in-process (BR4.1 to BR4.5, REQ-012.1) -----------------
+
+
+@pytest.fixture
+def fake_bin(guard: Path, home: Path, tmp_path: Path) -> Path:
+    """Fake az and gh that confirm the agent's identities, and a policy that runs them."""
+    bin_dir = tmp_path / "fake-bin"
+    confirming_clis(bin_dir, home)
+    (guard / "guard-policy.toml").write_text(policy_with_commands(bin_dir), "utf-8")
+    return bin_dir
+
+
+AZURE_READ = "az group list -o table"
+GITHUB_READ = "gh pr list --state open"
+
+
+def _not_read_only(
+    runner: Runner, project: Path, home: Path, bin_dir: Path, blocked: bool
+) -> _Result:
+    if blocked:
+        fake_cli(bin_dir / "az", stdout=az_token_output(user_claims(oid=OTHER_GUID)))
+    return runner(hook_input("Bash", project, command=AZURE_READ), env=identity_env(home))
+
+
+def _github(runner: Runner, project: Path, home: Path, bin_dir: Path, blocked: bool) -> _Result:
+    if blocked:
+        fake_cli(bin_dir / "gh", stdout=OWNER_LOGIN + "\n")
+    return runner(hook_input("Bash", project, command=GITHUB_READ), env=identity_env(home))
+
+
+def _check_failed(
+    runner: Runner, project: Path, home: Path, bin_dir: Path, blocked: bool
+) -> _Result:
+    if blocked:
+        fake_cli(bin_dir / "az", stderr=f"ERROR: error connecting {LEAK_MARKER}", status=1)
+    return runner(hook_input("Bash", project, command=AZURE_READ), env=identity_env(home))
+
+
+IDENTITY_RULE_SCENARIOS: dict[str, Callable[..., _Result]] = {
+    IDENTITY_NOT_READ_ONLY: _not_read_only,
+    GITHUB_IDENTITY: _github,
+    IDENTITY_CHECK_FAILED: _check_failed,
+}
+
+
+@pytest.mark.parametrize("blocked", [True, False], ids=["blocked", "allowed"])
+@pytest.mark.parametrize("rule", IDENTITY_RULES)
+def test_req_015_1_every_identity_rule_has_both_cases(
+    run_in_process: Runner, project: Path, home: Path, fake_bin: Path, rule: str, blocked: bool
+) -> None:
+    """Each identity rule blocks in its scenario and allows without it (REQ-012.1, REQ-015.1)."""
+    scenario = IDENTITY_RULE_SCENARIOS.get(rule)
+    assert scenario is not None, f"{rule} has no scenario"
+    result = scenario(run_in_process, project, home, fake_bin, blocked)
+    assert result.status == 0
+    assert result.rule == (rule if blocked else None)
+    assert LEAK_MARKER not in result.stdout.decode() + result.stderr
+    if blocked:
+        assert result.audit == [{"ts": "2026-01-02T03:04:05Z", "toolType": "shell", "rule": rule}]
+    else:
+        assert result.audit == []
+
+
+def test_req_012_1_ungated_calls_run_no_check(
+    run_in_process: Runner, project: Path, home: Path, fake_bin: Path
+) -> None:
+    """A call naming no provider, or az --version, runs no identity check (REQ-012.1)."""
+    for name in ("az", "gh"):
+        (fake_bin / name).unlink()
+    env = identity_env(home)
+    for command in ("ls src", "az --version", "gh --version", "git status", "git log -3"):
+        assert run_in_process(hook_input("Bash", project, command=command), env=env).rule is None
+    for command in (AZURE_READ, GITHUB_READ, "git fetch origin"):
+        result = run_in_process(hook_input("Bash", project, command=command), env=env)
+        assert result.rule == IDENTITY_CHECK_FAILED
+
+
+def test_req_012_2_mcp_tool_calling_azure_needs_the_verdict(
+    run_in_process: Runner, project: Path, guard: Path, home: Path, fake_bin: Path
+) -> None:
+    """An allowlisted MCP tool marked as calling Azure needs its verdict (BR2.3, REQ-012.2)."""
+    write_mcp_json(project, "context7", "azure-docs")
+    policy = (guard / "guard-policy.toml").read_text("utf-8")
+    entry = (
+        '  { server = "azure-docs", source = "project", tool = "list-groups",'
+        ' purpose = "Test only.", cloud = "azure" },\n'
+    )
+    (guard / "guard-policy.toml").write_text(
+        policy.replace("mcpAllowlist = [\n", "mcpAllowlist = [\n" + entry, 1), "utf-8"
+    )
+    data = hook_input("mcp__azure-docs__list-groups", project)
+    assert run_in_process(data, env=identity_env(home)).rule is None
+    fake_cli(fake_bin / "az", stdout=az_token_output(user_claims(tid=OTHER_GUID)))
+    other_session = data.replace(SESSION.encode(), b"00000000-0000-4000-8000-000000000001")
+    result = run_in_process(other_session, env=identity_env(home))
+    assert result.rule == IDENTITY_NOT_READ_ONLY
+    assert result.audit[-1] == {
+        "ts": "2026-01-02T03:04:05Z",
+        "toolType": "mcp",
+        "rule": IDENTITY_NOT_READ_ONLY,
+        "mcpServer": "azure-docs",
+        "mcpTool": "list-groups",
+    }

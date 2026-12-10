@@ -1,9 +1,14 @@
 """Constants and helpers shared by u2's tests.
 
 Every home and project path here is made up; the trees are built under each
-test's ``tmp_path``.
+test's ``tmp_path``. The identities are made up too: the GUIDs below belong to
+no tenant or user, and ``example-agent-bot`` to no GitHub account. The fake
+``az``, ``gh`` and ``aws`` executables are small ``/bin/sh`` scripts written
+under ``tmp_path``, which a test names by absolute path, so no test reaches
+Azure, AWS or GitHub.
 """
 
+import base64
 import json
 import os
 import shutil
@@ -13,7 +18,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
-from sre_guard.model import GuardPolicy
+from sre_guard.model import CommandSegment, ExpandedWord, GuardPolicy
 from sre_guard.tools import HookCall, Judge
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -76,6 +81,20 @@ def judge_for(policy: GuardPolicy, project: Path, home: Path) -> Judge:
     """A judge over a temporary project and home, with a made-up environment."""
     env = {"HOME": str(home), "PATH": "/usr/bin:/bin", "USER": "example-user"}
     return Judge(policy, project_root=str(project), home=str(home), env=env)
+
+
+def word(raw: str, *found: str, unresolved: bool = False) -> ExpandedWord:
+    """A shell word as the analyser gives it: as written, and its values."""
+    return ExpandedWord(raw, found, unresolved=unresolved)
+
+
+UNKNOWN_WORD = word("$X", "\x00", unresolved=True)
+"""A word the guard cannot know before the command runs."""
+
+
+def segment(executable: str, *args: ExpandedWord) -> CommandSegment:
+    """A segment running ``executable`` with ``args`` as its own words, built by hand."""
+    return CommandSegment(executable=executable, args=args, own_args=args)
 
 
 def hook_input(tool_name: str, cwd: Path | str, **tool_input: object) -> bytes:
@@ -180,3 +199,152 @@ def run_hook(
         timeout=timeout,
         check=False,
     )
+
+
+# Made-up identities and fake CLIs -------------------------------------------------
+
+AGENT_OBJECT_ID = "11111111-2222-4333-8444-555555555555"
+TENANT_ID = "66666666-7777-4888-9999-aaaaaaaaaaaa"
+OTHER_GUID = "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff"
+AGENT_LOGIN = "example-agent-bot"
+OWNER_LOGIN = "example-owner"
+LEAK_MARKER = "MADE-UP-LEAK-MARKER"
+"""Text a fake CLI prints inside its token or error, which must never be stored or logged."""
+
+
+def _b64(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).decode("ascii").rstrip("=")
+
+
+def make_token(claims: Mapping[str, object]) -> str:
+    """A JWT-shaped token with ``claims`` as its payload and a made-up signature."""
+    header = _b64(json.dumps({"alg": "RS256", "typ": "JWT"}).encode())
+    return f"{header}.{_b64(json.dumps(dict(claims)).encode())}.{_b64(b'made-up-signature')}"
+
+
+def user_claims(**changes: object) -> dict[str, object]:
+    """The claims of the agent user's token, with ``changes`` applied (None drops a claim)."""
+    claims: dict[str, object] = {
+        "oid": AGENT_OBJECT_ID,
+        "tid": TENANT_ID,
+        "scp": "user_impersonation",
+        "name": LEAK_MARKER,
+    }
+    for key, value in changes.items():
+        if value is None:
+            claims.pop(key, None)
+        else:
+            claims[key] = value
+    return claims
+
+
+def az_token_output(claims: Mapping[str, object]) -> str:
+    """What ``az account get-access-token --output json`` prints, around a made-up token."""
+    return json.dumps(
+        {"accessToken": make_token(claims), "tokenType": "Bearer", "tenant": TENANT_ID}
+    )
+
+
+def _quote(text: str) -> str:
+    return "'" + text.replace("'", "'\\''") + "'"
+
+
+def fake_cli(
+    path: Path,
+    *,
+    stdout: str = "",
+    stderr: str = "",
+    status: int = 0,
+    sleep: float = 0,
+    record: Path | None = None,
+) -> Path:
+    """Write an executable ``/bin/sh`` script at ``path`` that prints and exits as told.
+
+    With ``record``, it also writes its arguments, one per line, and the values
+    of the variables the guard adds for its checks, to that file.
+    """
+    lines = ["#!/bin/sh"]
+    if record is not None:
+        lines.append(f"printf '%s\\n' \"$@\" > {_quote(str(record))}")
+        for name in (
+            "AZURE_CORE_COLLECT_TELEMETRY",
+            "AZURE_CORE_ONLY_SHOW_ERRORS",
+            "GH_NO_UPDATE_NOTIFIER",
+            "GH_PROMPT_DISABLED",
+        ):
+            lines.append(f"printf '{name}=%s\\n' \"${name}\" >> {_quote(str(record))}")
+    if sleep:
+        lines.append(f"sleep {sleep}")
+    lines.append(f"printf '%s' {_quote(stdout)}")
+    lines.append(f"printf '%s' {_quote(stderr)} >&2")
+    lines.append(f"exit {status}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(lines) + "\n", "utf-8")
+    path.chmod(0o755)
+    return path
+
+
+def policy_with_commands(bin_dir: Path) -> str:
+    """The repository's policy with its identity commands pointed at fake CLIs in ``bin_dir``."""
+    text = POLICY_FILE.read_text("utf-8")
+    for provider, name in (("azure", "az"), ("github", "gh"), ("aws", "aws")):
+        line = f'{provider} = "/opt/homebrew/bin/{name}"'
+        assert line in text, line
+        text = text.replace(line, f'{provider} = "{bin_dir / name}"')
+    return text
+
+
+def identity_env(home: Path) -> dict[str, str]:
+    """The launch environment of an agent session: its Azure folder and a made-up token."""
+    return {
+        "HOME": str(home),
+        "PATH": "/usr/bin:/bin",
+        "AZURE_CONFIG_DIR": str(home / ".config" / "sre-lab-agent" / "azure"),
+        "GH_TOKEN": f"made-up-token-{LEAK_MARKER}",
+    }
+
+
+def confirming_clis(bin_dir: Path, home: Path) -> None:
+    """Fake az and gh that confirm the made-up agent identities, and the files they need."""
+    fake_cli(bin_dir / "az", stdout=az_token_output(user_claims()))
+    fake_cli(bin_dir / "gh", stdout=AGENT_LOGIN + "\n")
+    agent_folder(home)
+    write_identity_file(home)
+
+
+def write_mcp_json(project: Path, *servers: str) -> Path:
+    """Write the project's ``.mcp.json`` declaring ``servers`` (context7 by default)."""
+    names = servers or ("context7",)
+    path = project / ".mcp.json"
+    server = {"type": "http", "url": "https://example.invalid/mcp"}
+    data = {"mcpServers": dict.fromkeys(names, server)}
+    path.write_text(json.dumps(data), "utf-8")
+    return path
+
+
+def agent_folder(home: Path) -> Path:
+    """The agent's own Azure CLI folder in the temporary home, with its two watched files."""
+    folder = home / ".config" / "sre-lab-agent" / "azure"
+    folder.mkdir(parents=True, exist_ok=True)
+    for name in ("azureProfile.json", "config"):
+        (folder / name).write_text("{}\n", "utf-8")
+    return folder
+
+
+def write_identity_file(
+    home: Path, *, mode: int = 0o600, text: str | None = None, **values: str
+) -> Path:
+    """Write the local identity file under the temporary home, with made-up values."""
+    path = home / ".config" / "sre-lab-guard" / "identity.toml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fields = {
+        "azureConfigDir": str(home / ".config" / "sre-lab-agent" / "azure"),
+        "azureObjectId": AGENT_OBJECT_ID,
+        "azureTenantId": TENANT_ID,
+        "githubLogin": AGENT_LOGIN,
+    }
+    fields.update(values)
+    body = text if text is not None else "".join(f'{k} = "{v}"\n' for k, v in fields.items())
+    path.write_text(body, "utf-8")
+    path.chmod(mode)
+    return path

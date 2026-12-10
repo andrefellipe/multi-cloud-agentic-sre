@@ -159,10 +159,30 @@ def test_req_002_glob_over_the_limit_is_unresolved(tmp_path: Path) -> None:
 
 def test_req_002_for_loop_values_reach_the_body(project: Path) -> None:
     found = run("for f in .mcp.json src/*.py; do cat $f; done; for g; do :; done", project)
-    cat = found[0]
-    assert cat.executable == "cat"
+    [cat] = [segment for segment in found if segment.executable == "cat"]
     assert ".mcp.json" in cat.args[0].values
     assert str(project / "src/app.py") in cat.args[0].values
+    loops = [segment.env_assignments for segment in found if segment.executable == ""]
+    assert loops == [("f",), ("g",)]
+
+
+def test_req_012_2_variables_set_without_a_command_are_recorded(project: Path) -> None:
+    """Bare assignments, env -u and env -i are visible to the credential rule (REQ-012.2)."""
+    assert run("A=1 B=2", project)[-1].env_assignments == ("A", "B")
+    unset = only("env -u GH_TOKEN --unset=AWS_PROFILE gh pr list", project)
+    assert unset.env_assignments == ("GH_TOKEN", "AWS_PROFILE")
+    assert not unset.env_cleared
+    assert only("env -i az account show", project).env_cleared
+    assert only("exec -c gh pr list", project).env_cleared
+    with pytest.raises(UnparsedCommandError):
+        run("env -u $X gh pr list", project)
+
+
+def test_req_010_1_own_args_leave_out_the_wrappers(project: Path) -> None:
+    """A wrapper's words are not read as the command's verb or flags (REQ-010.1)."""
+    segment = only("timeout 5 nice -n 5 kubectl get pods", project)
+    assert [word.raw for word in segment.own_args] == ["get", "pods"]
+    assert len(segment.args) > len(segment.own_args)
 
 
 # Substitutions and nested commands -----------------------------------------
@@ -276,6 +296,34 @@ def test_req_002_wrappers_unwrap_to_the_command_they_run(
     """Wrappers are judged as the command they run (SD-4, REQ-002.1)."""
     found = run(command, tmp_path)
     assert found[-1].executable == expected
+
+
+@pytest.mark.parametrize(
+    ("command", "unknown"),
+    [
+        ("xargs -I {} kubectl rollout {} deploy/web", ["{}"]),
+        ("xargs -I% kubectl rollout % x%y", ["%", "x%y"]),
+        ("xargs -J @ kubectl rollout @", ["@"]),
+        ("xargs -i kubectl rollout {}", ["{}"]),
+        ("xargs -iR kubectl rollout R", ["R"]),
+        ("xargs --replace kubectl rollout {}", ["{}"]),
+        ("xargs --replace=R kubectl rollout R", ["R"]),
+        ("xargs --eof=x --max-lines=1 kubectl rollout restart", []),
+    ],
+)
+def test_req_010_1_xargs_replacement_words_are_unknown(
+    tmp_path: Path, command: str, unknown: list[str]
+) -> None:
+    """A word holding xargs' replace string gets input text, so it is unknown (REQ-010.1)."""
+    segment = only(command, tmp_path)
+    assert segment.executable == "kubectl"
+    assert [word.raw for word in segment.args if word.unresolved] == unknown
+
+
+def test_req_010_1_xargs_replace_string_must_be_known(tmp_path: Path) -> None:
+    """A replace string the guard cannot know is unparsed (BR5.2, REQ-010.1)."""
+    with pytest.raises(UnparsedCommandError):
+        run("xargs -I $R kubectl rollout $R", tmp_path)
 
 
 def test_req_002_wrapper_words_stay_with_the_segment(tmp_path: Path) -> None:

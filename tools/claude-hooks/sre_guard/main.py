@@ -9,7 +9,12 @@ In order:
 3. Read and check the hook input (``guard-input``).
 4. Load and check the policy (``guard-policy``).
 5. Judge the call by its tool type.
-6. On a block, append the audit line and print the JSON deny. On an allow,
+6. If the call is allowed but uses a cloud's or GitHub's tools, require the
+   session's identity verdict for each, Azure, then AWS, then GitHub (BR4.1,
+   BR4.3, BR4.5): ``other`` or ``none`` blocks as ``identity-not-read-only``
+   (``github-identity`` for GitHub), and a check that could not finish, or a
+   verdict that could not be stored, as ``identity-check-failed``.
+7. On a block, append the audit line and print the JSON deny. On an allow,
    print nothing.
 
 Any exception is a ``guard-failure`` block. If even the deny cannot be printed,
@@ -35,14 +40,18 @@ from typing import BinaryIO, TextIO
 
 from sre_guard.audit import DEFAULT_AUDIT_LOG, append_record
 from sre_guard.hookio import HookInputError, deny_output, parse_call, read_input
-from sre_guard.model import GuardAuditRecord, GuardDecision, GuardPolicy, ToolType
+from sre_guard.identity import GateOutcome, gate_for
+from sre_guard.model import GuardAuditRecord, GuardDecision, GuardPolicy, Provider, ToolType
 from sre_guard.policy import PolicyError, load_policy
 from sre_guard.reasons import (
+    GITHUB_IDENTITY,
     GUARD_DEADLINE,
     GUARD_FAILURE,
     GUARD_INPUT,
     GUARD_POLICY,
     GUARD_RUNTIME,
+    IDENTITY_CHECK_FAILED,
+    IDENTITY_NOT_READ_ONLY,
     block,
 )
 from sre_guard.selfcheck import current_facts, problems
@@ -119,7 +128,29 @@ def _decide(
         return Outcome(block(GUARD_POLICY, ToolType.UNKNOWN), None)
     arm(policy.guard_deadline_seconds - (clock() - started))
     judge = Judge(policy, project_root=str(guard_dir.parent.parent), home=home, env=env)
-    return Outcome(judge.judge(call), policy)
+    assessment = judge.assess(call)
+    decision = assessment.decision
+    if decision.blocked or not assessment.providers:
+        return Outcome(decision, policy)
+    gate = gate_for(policy, home, env)
+    for provider in assessment.providers:
+        result = gate.require(call.session_id, provider)
+        if result.outcome is GateOutcome.ALLOWED:
+            continue
+        if result.outcome is GateOutcome.FAILED:
+            rule = IDENTITY_CHECK_FAILED
+        elif provider is Provider.GITHUB:
+            rule = GITHUB_IDENTITY
+        else:
+            rule = IDENTITY_NOT_READ_ONLY
+        refused = block(
+            rule,
+            decision.tool_type,
+            mcp_server=decision.mcp_server,
+            mcp_tool=decision.mcp_tool,
+        )
+        return Outcome(refused, policy)
+    return Outcome(decision, policy)
 
 
 def run(

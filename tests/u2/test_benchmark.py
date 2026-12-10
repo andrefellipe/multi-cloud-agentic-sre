@@ -6,6 +6,11 @@ uv is on hand, otherwise the interpreter itself. The 95th percentile of the
 wall-clock time per call must stay at or under 100 ms, or 300 ms on CI runners
 (three times the target, SD-15). The measured value is printed and recorded as
 the test's ``p95_ms`` property.
+
+The corpus includes an Azure read, a ``gh`` read and a ``git fetch``, so the
+identity gate is in the measure (REQ-012.1). Its policy names fake ``az`` and
+``gh`` that confirm made-up identities: the first gated call of the session
+runs the check, and the rest reuse the verdict, as in a real session.
 """
 
 import math
@@ -17,12 +22,15 @@ from pathlib import Path
 from sre_guard.reasons import PROTECTED_PATH
 
 from tests.u2.support import (
+    confirming_clis,
     hook_command,
     hook_env,
     hook_input,
+    identity_env,
     install_guard,
     link_managed_pythons,
     managed_interpreter,
+    policy_with_commands,
     run_hook,
 )
 
@@ -43,14 +51,17 @@ def _p95(samples: list[float]) -> float:
 
 
 def test_req_005_3_p95_within_budget(
-    project: Path, home: Path, record_property: Callable[[str, object], None]
+    project: Path, home: Path, tmp_path: Path, record_property: Callable[[str, object], None]
 ) -> None:
     """Ordinary calls take at most 100 ms at p95, or 300 ms on CI (SD-15, REQ-005.3)."""
     interpreter = managed_interpreter()
     link_managed_pythons(home, interpreter)
-    guard = install_guard(project)
+    bin_dir = tmp_path / "fake-bin"
+    confirming_clis(bin_dir, home)
+    guard = install_guard(project, policy_with_commands(bin_dir))
     command = hook_command(guard, interpreter, through_uv=True)
-    env = hook_env(home)
+    launch = {k: v for k, v in identity_env(home).items() if k not in ("HOME", "PATH")}
+    env = hook_env(home, launch)
     warm = run_hook(
         command, hook_input("Write", project, file_path=".mcp.json"), cwd=project, env=env
     )

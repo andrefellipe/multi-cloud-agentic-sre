@@ -15,3 +15,14 @@ REQ-006.1
 REQ-015.1
 REQ-150.1
 REQ-151.1
+
+# PR 2 (feat/REQ-010-guard-command-rules): the command rules, the identity
+# checks and the MCP allowlist.
+REQ-003.1
+REQ-010.1
+REQ-011.1
+REQ-011.2
+REQ-011.3
+REQ-012.1
+REQ-012.2
+REQ-012.3

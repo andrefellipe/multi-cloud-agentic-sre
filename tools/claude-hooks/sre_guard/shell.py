@@ -573,6 +573,7 @@ class _Line:
     piped_in: bool = False
     from_input: bool = False
     path_changed: bool = False
+    env_cleared: bool = False
 
 
 _DOT = ExpandedWord(".", (".",))
@@ -709,8 +710,9 @@ class _Interpreter:
         if first in RESERVED_UNMODELLED:
             raise UnparsedCommandError(f"{first} is not modelled")
         nested: list[CommandSegment] = []
+        loop_variable: list[str] = []
         if first == "for":
-            self._for(words, state, depth, nested)
+            loop_variable.append(self._for(words, state, depth, nested))
             words = []
         assignments: list[tuple[str, bool, ExpandedWord]] = []
         while words:
@@ -727,7 +729,10 @@ class _Interpreter:
         if not expanded:
             for name, append, value in assignments:
                 self._assign(state, name, append, value)
-            if assignments or node.redirs:
+            # A bare assignment, or a for loop's variable, changes the variable for
+            # later commands, and for children too when it is already exported.
+            line.env_names = [*(name for name, _, _ in assignments), *loop_variable]
+            if assignments or node.redirs or loop_variable:
                 nested.append(self._segment("", [], line, state, depth))
             return nested
         line.env_names = [name for name, _, _ in assignments]
@@ -784,13 +789,14 @@ class _Interpreter:
 
     def _for(
         self, words: Sequence[_Word], state: _State, depth: int, nested: list[CommandSegment]
-    ) -> None:
+    ) -> str:
+        """Follow a ``for NAME in WORDS`` line and return the loop's variable."""
         name = words[1].plain() if len(words) > 1 else None
         if name is None or not _NAME.fullmatch(name):
             raise UnparsedCommandError("a for loop the guard does not model")
         if len(words) == 2:
             state.variables[name] = None
-            return
+            return name
         if words[2].plain() != "in":
             raise UnparsedCommandError("a for loop the guard does not model")
         values: list[str] = []
@@ -800,6 +806,7 @@ class _Interpreter:
             unresolved = unresolved or expanded.unresolved
             values.extend(expanded.values)
         state.variables[name] = None if unresolved else tuple(dict.fromkeys(values))
+        return name
 
     # Commands --------------------------------------------------------------
 
@@ -866,6 +873,7 @@ class _Interpreter:
             return self._unwrap_env(args, line)
         if name == "exec":
             while index < len(args) and (value := self._peek(args[index])) in ("-c", "-l", "-a"):
+                line.env_cleared = line.env_cleared or value == "-c"
                 index += 2 if value == "-a" else 1
             return args[index:]
         if name == "time":
@@ -910,11 +918,19 @@ class _Interpreter:
             if value is None:
                 raise UnparsedCommandError("env with a word the guard cannot know")
             if value in ("-i", "-", "--ignore-environment", "-0", "--null", "-v", "--debug"):
+                line.env_cleared = line.env_cleared or value in ("-i", "-", "--ignore-environment")
                 index += 1
-            elif value in ("-u", "--unset"):
-                index += 2
-            elif value.startswith("--unset="):
-                index += 1
+            elif value in ("-u", "--unset") or value.startswith("--unset="):
+                if value.startswith("--unset="):
+                    unset: str | None = value[len("--unset=") :]
+                    index += 1
+                else:
+                    unset = self._peek(args[index + 1]) if index + 1 < len(args) else None
+                    index += 2
+                if unset is None or not _NAME.fullmatch(unset):
+                    raise UnparsedCommandError("env -u with a name the guard cannot know")
+                line.env_names.append(unset)
+                line.path_changed = line.path_changed or unset == "PATH"
             elif value.startswith("-"):
                 raise UnparsedCommandError(f"env option {value}")
             elif match := _ASSIGNMENT.match(value):
@@ -941,6 +957,13 @@ class _Interpreter:
         return args[index + 1 :]
 
     def _unwrap_xargs(self, args: list[ExpandedWord]) -> list[ExpandedWord]:
+        """Return the command xargs runs.
+
+        With a replace string (``-I R``, ``-J R``, ``-i``, ``--replace``), every
+        word holding it gets text from the input, so the guard cannot know it.
+        GNU's ``--replace``, ``--eof`` and ``--max-lines`` take a value only after
+        ``=``, so they never take the next word.
+        """
         with_value = {
             "-I",
             "-L",
@@ -954,15 +977,13 @@ class _Interpreter:
             "-R",
             "-S",
             "--max-args",
-            "--max-lines",
             "--max-procs",
             "--max-chars",
             "--delimiter",
             "--arg-file",
-            "--replace",
-            "--eof",
             "--process-slot-var",
         }
+        replace: str | None = None
         index = 0
         while index < len(args):
             value = self._peek(args[index])
@@ -971,13 +992,31 @@ class _Interpreter:
             if value == "--":
                 index += 1
                 break
+            if value in ("-I", "-J"):
+                replace = self._peek(args[index + 1]) if index + 1 < len(args) else None
+                if replace is None:
+                    raise UnparsedCommandError("xargs with a replace string the guard cannot know")
+            elif value.startswith(("-I", "-J")):
+                replace = value[2:]
+            elif value == "-i" or value == "--replace":
+                replace = "{}"
+            elif value.startswith("-i"):
+                replace = value[2:]
+            elif value.startswith("--replace="):
+                replace = value[len("--replace=") :] or "{}"
             if value in with_value:
                 index += 2
             elif value.startswith("-") and len(value) > 1:
                 index += 1
             else:
                 break
-        return args[index:] or [_ECHO]
+        command = args[index:]
+        if replace:
+            command = [
+                ExpandedWord(word.raw, (UNKNOWN,), unresolved=True) if replace in word.raw else word
+                for word in command
+            ]
+        return command or [_ECHO]
 
     def _change_directory(self, name: str, args: Sequence[ExpandedWord], state: _State) -> None:
         operands: list[ExpandedWord] = []
@@ -1168,6 +1207,8 @@ class _Interpreter:
             path_changed=state.path_changed or line.path_changed,
             args_from_input=line.from_input,
             depth=depth,
+            own_args=tuple(args),
+            env_cleared=line.env_cleared,
         )
 
     # Words -----------------------------------------------------------------
