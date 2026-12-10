@@ -183,7 +183,7 @@ BLOCKED_SHELL = [
     "less '+!touch x' .mcp.json",
     "file -C -m x .mcp.json",
     "LESSOPEN='|x.sh %s' less .mcp.json",
-    "PATH=/tmp cat .mcp.json",
+    "PATH=/usr/local/sbin cat .mcp.json",
     "alias cat=tee; cat .mcp.json",
     "/bin/cat .mcp.json",
     "echo disableAllHooks",
@@ -414,8 +414,9 @@ def test_req_002_1_credential_store_wins_over_protected_path(judge: Judge, proje
 def test_req_002_1_path_change_makes_an_ancestor_reader_unsafe(judge: Judge, project: Path) -> None:
     """After a PATH change, ls may be anything, so a folder above a store counts."""
     assert judge.judge(bash("ls ~", project)).outcome is Outcome.ALLOW
-    assert judge.judge(bash("PATH=/tmp ls ~", project)).rule == CREDENTIAL_STORE
-    assert judge.judge(bash("PATH=/tmp; cat .mcp.json", project)).rule == PROTECTED_PATH_SHELL
+    assert judge.judge(bash("PATH=/usr/local/sbin ls ~", project)).rule == CREDENTIAL_STORE
+    changed = judge.judge(bash("PATH=/usr/local/sbin; cat .mcp.json", project))
+    assert changed.rule == PROTECTED_PATH_SHELL
 
 
 def test_req_002_1_cd_alone_reaches_home(judge: Judge, project: Path) -> None:
