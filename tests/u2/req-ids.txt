@@ -37,3 +37,11 @@ REQ-152.1
 # bootstrap.sh creates. Their tests cite REQ-152.1 too, listed under PR 3.
 REQ-013.3
 REQ-074.1
+
+# PR 5 (feat/REQ-007-guardrail-gate): the privileged gate's PR checks. Of REQ-007.4
+# they verify the gate's part, that a staged file holds the pull request back; the
+# script that lands staged files comes with PR 9.
+REQ-007.1
+REQ-007.4
+REQ-008.1
+REQ-009.1

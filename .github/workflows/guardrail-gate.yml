@@ -1,0 +1,108 @@
+# The guardrail gate: the privileged checks on every pull request (REQ-007, REQ-008,
+# REQ-009; SD-11). They protect the rules that the coding agent works under:
+#
+#   pr-evidence      the description says what the AI wrote and which requirements apply
+#   guardrail-paths  a protected path changes only with the owner's guardrail-change label
+#   settings-wiring  .claude/settings.json still starts the guard, and it fails closed
+#
+# It runs on `pull_request_target`, so GitHub takes this file from `main`, and each job
+# checks out `main` too. A pull request cannot change the checks that judge it. In return,
+# the jobs hold a token while they handle untrusted content, so these rules apply to
+# every job here, and tests/u2/test_workflow_safety.py holds the file to them:
+#
+#   - Check out `main` only, never a ref of the pull request, and keep no token in git.
+#   - Run `main`'s scripts only, and install nothing.
+#   - Put a pull request's value in `env:`, never in a `run` script.
+#   - Hold read permissions only: the code and the pull request.
+#
+# The scripts read the pull request through GitHub's API as data, print none of its text,
+# and fail when they cannot read all of it. They need nothing but the runner's own Python.
+#
+# A change to this file takes effect once it is on `main`: a pull request that edits it is
+# still judged by the old copy. In a public repository, GitHub also runs a
+# `pull_request_target` workflow only where an Actions policy allows that event.
+name: guardrail-gate
+
+on:
+  pull_request_target:
+    branches: [main]
+    # Label changes and description edits run the gate again.
+    types: [opened, reopened, edited, synchronize, labeled, unlabeled, ready_for_review]
+
+permissions: {}
+
+# The newest run for a pull request decides, so it cancels an older one.
+concurrency:
+  group: guardrail-gate-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  pr-evidence:
+    name: pr-evidence
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out main
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: PR description has AI involvement and requirement IDs
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: python3 tools/ci/check_pr_body.py
+
+  guardrail-paths:
+    name: guardrail-paths
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out main
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: A protected path changes only with the owner's label
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python3 tools/ci/gate_paths.py
+
+  settings-wiring:
+    name: settings-wiring
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out main
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: The committed settings still start the guard
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python3 tools/ci/gate_settings.py
