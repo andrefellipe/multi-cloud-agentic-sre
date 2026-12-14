@@ -608,6 +608,66 @@ def test_root_group_refusal_names_the_one_time_elevation(
     assert assignments(again.state, ROLE_CHECK, ROLE_CHECK_ROLE) == [ROOT_SCOPE]
 
 
+LEFT_OUT, LISTED = True, False
+"""What Azure's list does with the new role on one lookup."""
+
+
+def waits(run: Run) -> int:
+    return len([call for call in run.calls if call.tool == "sleep"])
+
+
+def test_waits_for_a_new_role_that_azure_lists_now_and_then(lab: Lab) -> None:
+    """A first run completes although lookups of the new role miss it, even after one found it.
+
+    REQ-013.3. This stopped the first real run: the role was found once, and the next
+    command's own lookup of its name failed.
+    """
+    lab.state["may_wait"] = True
+    # Two reads miss the role and one finds it; then the assignment misses it once.
+    gaps = [LEFT_OUT, LEFT_OUT, LISTED, LEFT_OUT, LISTED]
+    lab.state["role_list_gaps"] = {ROLE_CHECK_ROLE: gaps}
+    run = lab.run()
+    assert run.result.returncode == 0, run.output
+    assert run.result.stdout.rstrip().endswith("bootstrap: complete"), run.output
+    assert run.state["role_list_gaps"] == {ROLE_CHECK_ROLE: []}
+    assert waits(run) == 3
+    tried_twice = ("role assignment create", f"{ROLE_CHECK} {ROLE_CHECK_ROLE}")
+    expected = list(FIRST_RUN_WRITES)
+    expected.insert(expected.index(tried_twice), tried_twice)
+    assert identity_writes(run) == expected
+    assert assignments(run.state, ROLE_CHECK, ROLE_CHECK_ROLE) == [GROUP_SCOPE]
+    assert "doesn't exist" not in run.output
+
+
+@pytest.mark.parametrize("widened", [False, True])
+def test_a_rerun_goes_on_when_azure_leaves_the_role_out(
+    lab: Lab, first_run: Run, widened: bool
+) -> None:
+    """A re-run that misses the role does not stop at Azure's refusal of a second one.
+
+    REQ-013.3. This stopped the second real run, which tried to create the role for ten
+    minutes. The role that is there is still brought back to its definition.
+    """
+    completed(first_run)
+    whole = copy.deepcopy(after(lab, first_run).state)
+    _drop_group_assignment(lab.state)
+    if widened:
+        _widen_role(lab.state)
+    lab.state["may_wait"] = True
+    lab.state["role_list_gaps"] = {ROLE_CHECK_ROLE: [LEFT_OUT, LEFT_OUT, LISTED]}
+    run = lab.run()
+    assert run.result.returncode == 0, run.output
+    assert waits(run) == 1
+    assert identity_writes(run) == [
+        ("role definition create", ROLE_CHECK_ROLE),
+        *([("role definition update", ROLE_CHECK_ROLE)] if widened else []),
+        ("role assignment create", f"{ROLE_CHECK} {ROLE_CHECK_ROLE}"),
+    ]
+    assert run.state["role_definitions"] == whole["role_definitions"]
+    assert assignments(run.state, ROLE_CHECK, ROLE_CHECK_ROLE) == [GROUP_SCOPE]
+    assert "SameNameExists" not in run.output
+
+
 def test_refusal_below_the_root_asks_for_rights_on_the_group(lab: Lab) -> None:
     """Below the root group, a refusal names the rights you need there, not the elevation.
 

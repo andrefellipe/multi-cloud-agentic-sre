@@ -610,6 +610,7 @@ If it stops instead, send back the line that starts with `bootstrap:`. Then:
 - `... which is the tenant root group ...`: go to step 22.
 - `... You need Owner or User Access Administrator on that group ...`: get one of those roles on that management group, then run the script again. No elevation is needed.
 - `... the review's Foundry resource is not in rg-sre-lab yet ...`: steps 16 and 17 did not apply it; apply the permanent layer, then run the script again.
+- `... Azure does not list the role ...`: the role is there, but Azure still leaves it out of its answers, as it can for some minutes after creating one. If you are elevated, take that back first (step 23). Later, run step 22 and the script again.
 
 Only if it says `guardrail-checks must admit the branch main and nothing else`:
 
@@ -635,7 +636,7 @@ It must print `elevated`. Wait five minutes, then run step 21 again. It must now
 
 ### 23. Remove the elevation (you)
 
-Only if you ran step 22, and as soon as step 21 has ended with `bootstrap: complete`:
+Only if you ran step 22. Do it as soon as step 21 has ended with `bootstrap: complete`, and also when it stopped for another reason: never stay elevated while you look into an error.
 
 ```
 az role assignment delete --assignee "$(az ad signed-in-user show --query id --output tsv)" --role "User Access Administrator" --scope "/" && echo "elevation removed"

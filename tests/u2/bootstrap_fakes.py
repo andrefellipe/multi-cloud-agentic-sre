@@ -146,6 +146,10 @@ def default_state() -> State:
         "apps": {},
         "service_principals": {},
         "role_definitions": {},
+        # See _listed. A test that fills the gaps also lets the script wait.
+        "role_list_gaps": {},
+        "role_left_out": False,
+        "may_wait": False,
         "role_assignments": [],
         "repository": REPOSITORY,
         "owner_login": OWNER_LOGIN,
@@ -382,16 +386,35 @@ def _role_summary(role: dict[str, Any]) -> str:
     return "|".join(parts)
 
 
+def role_guid(name: str) -> str:
+    """The GUID that the fake Azure gives the custom role ``name``."""
+    return made_up_id("role-definition", name)
+
+
+def _listed(state: State, name: str) -> bool:
+    """Whether Azure's list shows the custom role ``name`` this time.
+
+    ``role_list_gaps`` holds, by role, an answer for each coming lookup once it exists: true
+    leaves the role out, as Azure does now and then for some minutes after its creation.
+    """
+    if name not in state["role_definitions"]:
+        return False
+    gaps: list[bool] = state["role_list_gaps"].get(name, [])
+    state["role_left_out"] = bool(gaps) and gaps.pop(0)
+    return not state["role_left_out"]
+
+
 def _role_definition_list(parsed: Parsed, state: State) -> int:
     name = parsed.flag("--name")
-    role = state["role_definitions"].get(name)
     query = parsed.flag("--query")
+    listed = _listed(state, name)
     if query == "[].roleName":
-        return _emit([name] if role else [])
+        return _emit([name] if listed else [])
     if query == "[0].id":
-        return _emit([made_up_id("role-definition", name)] if role else [])
-    if query.startswith("[0] | join('|', ") and role:
-        return _emit([_role_summary(role)])
+        return _emit([role_guid(name)] if listed else [])
+    if query.startswith("[].join('|', [name, "):
+        role = state["role_definitions"].get(name)
+        return _emit([f"{role_guid(name)}|{_role_summary(role)}"] if role and listed else [])
     return _unknown("az", parsed)
 
 
@@ -402,6 +425,11 @@ def _role_definition_write(parsed: Parsed, state: State) -> int:
     if _refused(state, scope):
         return _refuse(state, "Microsoft.Authorization/roleDefinitions/write", scope)
     exists = name in state["role_definitions"]
+    if exists and parsed.words[-1] == "create" and state["role_left_out"]:
+        return _fail(
+            "ERROR: (RoleDefinitionWithSameNameExists) A custom role with the same name "
+            "already exists in this directory. Use a different name."
+        )
     if exists == (parsed.words[-1] == "create"):
         return _fail(f"fake az: role definition {parsed.words[-1]} for {name} out of place", 2)
     state["role_definitions"][name] = {
@@ -418,11 +446,14 @@ def _role_assignment_create(parsed: Parsed, state: State) -> int:
     scope = parsed.flag("--scope")
     if _refused(state, scope):
         return _refuse(state, "Microsoft.Authorization/roleAssignments/write", scope)
+    role = parsed.flag("--role")
+    if role in state["role_definitions"] and not _listed(state, role):
+        return _fail(f"ERROR: Role '{role}' doesn't exist.")
     state["role_assignments"].append(
         {
             "principalId": parsed.flag("--assignee-object-id"),
             "principalType": parsed.flag("--assignee-principal-type"),
-            "role": parsed.flag("--role"),
+            "role": role,
             "scope": scope,
         }
     )
@@ -431,17 +462,24 @@ def _role_assignment_create(parsed: Parsed, state: State) -> int:
 
 def _role_assignment_list(parsed: Parsed, state: State) -> int:
     query = parsed.flag("--query")
-    found = re.fullmatch(r"\[\?principalId=='([^']+)'\]\.(scope|id)", query)
-    if not found:
+    named = parsed.flag("--role")
+    if named in state["role_definitions"] and not _listed(state, named):
+        return _fail(f"ERROR: Role '{named}' doesn't exist.")
+    found = re.fullmatch(
+        r"\[\?principalId=='([^']+)'"
+        r"(?: && ends_with\(roleDefinitionId, '/([^']+)'\))?\]\.(scope|id)",
+        query,
+    )
+    if not found or bool(named) == bool(found[2]):
         return _unknown("az", parsed)
-    principal, field_name = found.groups()
+    principal, guid, field_name = found.groups()
     scope = parsed.flag("--scope").lower()
     inherited = "--include-inherited" in parsed.flags
     matches = [
         assignment
         for assignment in state["role_assignments"]
         if assignment["principalId"] == principal
-        and assignment["role"] == parsed.flag("--role")
+        and (role_guid(assignment["role"]) == guid if guid else assignment["role"] == named)
         and (inherited or assignment["scope"].lower() == scope)
     ]
     if field_name == "scope":
@@ -589,7 +627,8 @@ SLEEP_STATUS = 97
 """The fake ``sleep`` records its call and fails with this status, so the script stops.
 
 The script sleeps only while it waits for Azure to catch up, which the fakes
-never make it do; a test that reaches a wait fails at once instead of waiting.
+never make it do unless the state says ``may_wait``; any other test that reaches
+a wait fails at once instead of waiting. The fake never waits itself.
 """
 
 
@@ -600,10 +639,12 @@ def main(argv: list[str]) -> int:
     stdin = sys.stdin.read() if reads_stdin else None
     with Path(os.environ["FAKE_LOG"]).open("a", encoding="utf-8") as log:
         log.write(json.dumps({"tool": tool, "argv": args, "stdin": stdin}) + "\n")
-    if tool == "sleep":
-        return _fail("fake sleep: the script waited for Azure", SLEEP_STATUS)
     state_file = Path(os.environ["FAKE_STATE"])
     state: State = json.loads(state_file.read_text("utf-8"))
+    if tool == "sleep":
+        if state["may_wait"]:
+            return 0
+        return _fail("fake sleep: the script waited for Azure", SLEEP_STATUS)
     status = fake_az(parsed, state) if tool == "az" else fake_gh(parsed, state, stdin)
     state_file.write_text(json.dumps(state, indent=1), "utf-8")
     return status
