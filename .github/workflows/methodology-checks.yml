@@ -1,18 +1,19 @@
-# Methodology checks: the guard hook's tests and the pull request description.
+# Methodology checks: the coding agent's guard works, and no workflow holds a cloud secret.
 #
-# Runs on every pull request, so its check always reports and can be required
-# (the `pr-evidence` status in the `main` ruleset). It runs PR code with no
-# cloud or cluster access and no secrets. `edited` is in the trigger list so
-# that fixing a description re-runs the check.
+#   guard-tests  the guard's own tests (REQ-015.1, REQ-005.3)
+#   oidc-only    CI reaches Azure through GitHub OIDC alone, and each of its three
+#                environments is used by its own job alone (REQ-152.1)
 #
-# The PR's own copy of the scripts is what runs. That is safe while only the
-# owner opens pull requests; the guardrails unit (u2, REQ-008) moves these
-# checks to `main`'s copy before an agent account opens any.
+# Both run on every pull request, with no path filter, so that they always report and can
+# be required. They run the pull request's own copy of the code, so they get no secret, no
+# cloud access and a token that only reads the code. The checks that judge a pull request
+# with main's copy, `pr-evidence` among them, are in guardrail-gate.yml. No job here may
+# take one of their names, because the ruleset knows a check by its name.
 name: methodology-checks
 
 on:
   pull_request:
-    types: [opened, edited, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened, ready_for_review]
 
 permissions: {}
 
@@ -21,29 +22,6 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  pr-evidence:
-    name: pr-evidence
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - name: Check out the code
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-        with:
-          persist-credentials: false
-
-      - name: Guardrail hook tests
-        run: bash tools/claude-hooks/test-guard.sh
-
-      - name: PR description has AI involvement and requirement IDs
-        env:
-          PR_BODY: ${{ github.event.pull_request.body }}
-        run: python3 tools/ci/check_pr_body.py
-
   # The coding agent's guard (u2): every rule's allowed and blocked cases, the
   # real hook process, and the time budget, on every pull request (BR6.4,
   # REQ-015.1, REQ-005.3). No secrets and no cloud access; the token can only
@@ -90,3 +68,40 @@ jobs:
 
       - name: Bash guard tests
         run: bash tools/claude-hooks/test-guard.sh
+
+  # The scan of .github/workflows/ (BR6.9, REQ-152.1). It needs PyYAML, so it gets the
+  # locked environment in the same steps as guard-tests.
+  oidc-only:
+    name: oidc-only
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    env:
+      # Every uv command fails rather than change uv.lock (REQ-112.1).
+      UV_LOCKED: "1"
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: "0.13.7"
+          # SHA-256 of uv-x86_64-unknown-linux-gnu.tar.gz, from the 0.13.7 release.
+          checksum: "c5221ff41b7892bfc223543883600125f6a47fe845093e0f5bdff4f359196d83"
+          enable-cache: false
+
+      - name: Install uv-managed CPython 3.12
+        run: uv python install 3.12
+
+      - name: Install the locked environment on that interpreter
+        run: uv sync --locked --managed-python --python 3.12
+
+      - name: No secret cloud credential, and each environment used by its own job
+        run: uv run --managed-python --python 3.12 python tools/ci/check_oidc_only.py

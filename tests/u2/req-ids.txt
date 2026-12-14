@@ -49,3 +49,8 @@ REQ-009.1
 # PR 6 (feat/REQ-013-read-only-role-check): the check of the agent's read-only role and
 # the daily check's issue. Their tests cite REQ-152.1 too, listed under PR 3.
 REQ-013.1
+
+# PR 7 (chore/REQ-152-ci-checks-and-pins): the oidc-only scan of the workflows, whose tests
+# cite REQ-152.1, listed under PR 3, and the pinned actions of the job that runs it. The pin
+# check itself is a shell script, with its own tests in tools/ci/test-check-pins.sh.
+REQ-112.1
