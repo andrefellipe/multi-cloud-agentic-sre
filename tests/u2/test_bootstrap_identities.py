@@ -46,6 +46,7 @@ GRAPH_PERMISSIONS = ("GroupMember.Read.All", "RoleManagement.Read.Directory")
 ROLE_ACTIONS = [
     "Microsoft.Authorization/roleDefinitions/read",
     "Microsoft.Authorization/roleAssignments/read",
+    "Microsoft.Resources/subscriptions/read",
 ]
 GROUP_SCOPE = fakes.MANAGEMENT_GROUPS + fakes.MANAGEMENT_GROUP
 ROOT_SCOPE = fakes.MANAGEMENT_GROUPS + fakes.TENANT_ID

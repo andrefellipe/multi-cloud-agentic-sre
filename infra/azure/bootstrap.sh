@@ -39,9 +39,9 @@
 #      REQ-013.3): an Entra app and service principal with no secret and no
 #      certificate; one federated credential, for the environment
 #      `guardrail-checks`; the custom role `sre-lab-ci-role-check-reader`,
-#      which reads role definitions and role assignments and nothing else,
-#      assigned at the management group above the subscription; and Microsoft
-#      Graph GroupMember.Read.All and RoleManagement.Read.Directory, which it
+#      which reads role definitions, role assignments and the subscription's
+#      own record, and nothing else, assigned at the management group above the
+#      subscription; and Microsoft Graph GroupMember.Read.All and RoleManagement.Read.Directory, which it
 #      asks for and then consents to with your sign-in, as step 4 does. If
 #      Azure refuses the role at that group and the group is the tenant's root
 #      group, it stops and names the one-time elevation;
@@ -326,10 +326,13 @@ role_check_role_visible() {
     --query "[0].id" --output tsv)" ]
 }
 
-# ensure_role_check_role: the custom role reads role definitions and role
-# assignments, and nothing else, and is assignable at the management group
-# above the subscription only (REQ-013.3). Creates it when it is missing and
-# brings it back to that definition when it differs.
+# ensure_role_check_role: the custom role reads role definitions, role
+# assignments and the subscription's own record, and nothing else, and is
+# assignable at the management group above the subscription only (REQ-013.3,
+# ADR-0025). The check signs in to the subscription and asks Azure Resource
+# Graph which management groups are above it, and both need to read that
+# record. Creates the role when it is missing and brings it back to that
+# definition when it differs.
 ensure_role_check_role() {
   local existing summary
   existing="$(az role definition list --name "$ROLE_CHECK_ROLE_NAME" --scope "$subscription_scope" \
@@ -506,9 +509,9 @@ else
   readonly management_group_is_root=false
   say "The management group above the subscription is below the tenant's root group."
 fi
-readonly role_check_definition="{\"Name\":\"$ROLE_CHECK_ROLE_NAME\",\"Description\":\"Reads role definitions and role assignments, for the daily read-only role check in CI (REQ-013.3).\",\"Actions\":[\"Microsoft.Authorization/roleDefinitions/read\",\"Microsoft.Authorization/roleAssignments/read\"],\"NotActions\":[],\"DataActions\":[],\"NotDataActions\":[],\"AssignableScopes\":[\"$management_group_scope\"]}"
+readonly role_check_definition="{\"Name\":\"$ROLE_CHECK_ROLE_NAME\",\"Description\":\"Reads role definitions, role assignments and the subscription record, for the daily read-only role check in CI (REQ-013.3).\",\"Actions\":[\"Microsoft.Authorization/roleDefinitions/read\",\"Microsoft.Authorization/roleAssignments/read\",\"Microsoft.Resources/subscriptions/read\"],\"NotActions\":[],\"DataActions\":[],\"NotDataActions\":[],\"AssignableScopes\":[\"$management_group_scope\"]}"
 # The same definition as ROLE_SUMMARY_QUERY sums one up.
-readonly role_check_summary="Microsoft.Authorization/roleAssignments/read Microsoft.Authorization/roleDefinitions/read||||$management_group_scope"
+readonly role_check_summary="Microsoft.Authorization/roleAssignments/read Microsoft.Authorization/roleDefinitions/read Microsoft.Resources/subscriptions/read||||$management_group_scope"
 
 # Storage account and App Configuration names are global. The suffix is derived
 # from the subscription ID, so a second run finds the same names.
