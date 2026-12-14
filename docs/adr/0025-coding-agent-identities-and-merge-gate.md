@@ -1,6 +1,6 @@
 # ADR-0025: The coding agent works as its own GitHub and Entra users, and `main` needs your approval as code owner
 
-- Status: Proposed
+- Status: Proposed; the review identity's Foundry resource is amended by [ADR-0026](0026-review-action-own-foundry-resource.md)
 - Date: 2026-12-10
 - Requirements: REQ-007, REQ-011.3, REQ-012, REQ-013, REQ-014, REQ-073, REQ-074; contract C11
 

@@ -32,3 +32,8 @@ REQ-012.3
 REQ-013.2
 REQ-102.1
 REQ-152.1
+
+# PR 4 (feat/REQ-013-ci-identities): the role-check and review CI identities that
+# bootstrap.sh creates. Their tests cite REQ-152.1 too, listed under PR 3.
+REQ-013.3
+REQ-074.1
