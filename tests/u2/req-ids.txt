@@ -54,3 +54,11 @@ REQ-013.1
 # cite REQ-152.1, listed under PR 3, and the pinned actions of the job that runs it. The pin
 # check itself is a shell script, with its own tests in tools/ci/test-check-pins.sh.
 REQ-112.1
+
+# PR 8 (feat/REQ-074-claude-review): Claude's review of a pull request, as comments only, and
+# the turns and tokens it took. Of REQ-073.1 they verify that the review runs and what it may
+# do; the agent's GitHub App joins its allowed bots with u6. Of REQ-130.1 they verify what each
+# review shows of its cost; the budget is u1's. Their tests cite REQ-074.1 too, listed under
+# PR 4, and REQ-112.1, listed under PR 7.
+REQ-073.1
+REQ-130.1
