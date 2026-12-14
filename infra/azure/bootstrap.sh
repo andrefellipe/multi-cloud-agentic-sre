@@ -113,9 +113,10 @@ readonly ELEVATE_COMMAND='az rest --method post --url "/providers/Microsoft.Auth
 readonly RUNBOOK=docs/runbooks/u2-coding-agent-guardrails.md
 # The key IDs of an app's or service principal's secrets and certificates.
 readonly CREDENTIAL_KEYS_QUERY="[passwordCredentials[].keyId, keyCredentials[].keyId][]"
-# One line that sums up a role definition: its actions, sorted; its not
-# actions, data actions and not data actions; and its assignable scopes.
-readonly ROLE_SUMMARY_QUERY="[0] | join('|', [join(' ', sort(permissions[].actions[])), join(' ', permissions[].notActions[]), join(' ', permissions[].dataActions[]), join(' ', permissions[].notDataActions[]), join(' ', assignableScopes)])"
+# One line that sums up a role definition: its ID, a GUID; its actions, sorted;
+# its not actions, data actions and not data actions; and its assignable scopes.
+# Nothing when the list does not hold the role.
+readonly ROLE_SUMMARY_QUERY="[].join('|', [name, join(' ', sort(permissions[].actions[])), join(' ', permissions[].notActions[]), join(' ', permissions[].dataActions[]), join(' ', permissions[].notDataActions[]), join(' ', assignableScopes)])"
 
 say() {
   printf '%s\n' "$*"
@@ -254,6 +255,8 @@ management_group_write() {
   while ! errors="$("$@" 2>&1 >/dev/null)"; do
     case "$errors" in
       *AuthorizationFailed* | *"does not have authorization"*) refused_at_management_group "$what" ;;
+      # An earlier run created the role, and Azure's list left it out this time.
+      *RoleDefinitionWithSameNameExists*) return 0 ;;
     esac
     if [ "$SECONDS" -ge "$deadline" ]; then
       printf '%s\n' "$errors" >&2
@@ -319,11 +322,26 @@ ensure_federated_credential() {
   fi
 }
 
-# role_check_role_visible: true once the role-check role can be found from the
-# subscription, which lies below the group it is assignable at.
-role_check_role_visible() {
-  [ -n "$(az role definition list --name "$ROLE_CHECK_ROLE_NAME" --scope "$subscription_scope" \
-    --query "[0].id" --output tsv)" ]
+# read_role_check_role: find the role-check role from the subscription, which
+# lies below the group it is assignable at. Sets role_check_role_guid and
+# role_check_role_found, its definition in ROLE_SUMMARY_QUERY's form. For some
+# minutes after the role is created, Azure's list can show it and then leave it
+# out again, so an empty answer is asked again for up to ten minutes.
+read_role_check_role() {
+  local deadline=$((SECONDS + 600)) found
+  while :; do
+    found="$(az role definition list --name "$ROLE_CHECK_ROLE_NAME" --scope "$subscription_scope" \
+      --query "$ROLE_SUMMARY_QUERY" --output tsv)"
+    if [ -n "$found" ]; then
+      break
+    fi
+    if [ "$SECONDS" -ge "$deadline" ]; then
+      fail "timed out: Azure does not list the role $ROLE_CHECK_ROLE_NAME. Wait a while, then run this again"
+    fi
+    sleep 10
+  done
+  role_check_role_guid="${found%%|*}"
+  role_check_role_found="${found#*|}"
 }
 
 # ensure_role_check_role: the custom role reads role definitions, role
@@ -334,7 +352,7 @@ role_check_role_visible() {
 # record. Creates the role when it is missing and brings it back to that
 # definition when it differs.
 ensure_role_check_role() {
-  local existing summary
+  local existing
   existing="$(az role definition list --name "$ROLE_CHECK_ROLE_NAME" --scope "$subscription_scope" \
     --query "[].roleName" --output tsv)"
   one_name "role definition named $ROLE_CHECK_ROLE_NAME" "$existing"
@@ -342,13 +360,10 @@ ensure_role_check_role() {
     management_group_write "create the role $ROLE_CHECK_ROLE_NAME" \
       az role definition create --only-show-errors --output none \
       --role-definition "$role_check_definition"
-    say "    Created the role $ROLE_CHECK_ROLE_NAME. Waiting until it can be assigned ..."
-    retry 600 "the role $ROLE_CHECK_ROLE_NAME did not appear" role_check_role_visible
-    return 0
+    say "    The role $ROLE_CHECK_ROLE_NAME is there. Waiting until Azure lists it ..."
   fi
-  summary="$(az role definition list --name "$ROLE_CHECK_ROLE_NAME" --scope "$subscription_scope" \
-    --query "$ROLE_SUMMARY_QUERY" --output tsv)"
-  if [ "$(lower "$summary")" != "$(lower "$role_check_summary")" ]; then
+  read_role_check_role
+  if [ "$(lower "$role_check_role_found")" != "$(lower "$role_check_summary")" ]; then
     management_group_write "bring the role $ROLE_CHECK_ROLE_NAME back to its definition" \
       az role definition update --only-show-errors --output none \
       --role-definition "$role_check_definition"
@@ -359,10 +374,13 @@ ensure_role_check_role() {
 # ensure_role_check_assignment: the role-check identity holds its role at the
 # management group above the subscription. The assignments are read from the
 # subscription, with those it inherits, so the read needs no right at the group.
+# The role is known by its GUID there, because az stops when it looks up the name
+# of a new role and Azure's list leaves it out (read_role_check_role). The write
+# looks the name up too, but it is tried again.
 ensure_role_check_assignment() {
   local scopes
   scopes="$(az role assignment list --scope "$subscription_scope" --include-inherited \
-    --role "$ROLE_CHECK_ROLE_NAME" --query "[?principalId=='$role_check_principal_id'].scope" \
+    --query "[?principalId=='$role_check_principal_id' && ends_with(roleDefinitionId, '/$role_check_role_guid')].scope" \
     --output tsv)"
   if has_line "$(lower "$scopes")" "$(lower "$management_group_scope")"; then
     return 0
