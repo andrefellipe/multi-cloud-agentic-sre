@@ -242,5 +242,119 @@ if [ "$case_ok" -eq 1 ]; then
 fi
 finish
 
+# 7. u2's workflows are read like any other: the methodology checks, which CI once left
+#    out, the gate with its Azure sign-in, and the review with its action. Each passes
+#    with its action at a commit, and is reported with a tag.
+mkdir -p "$tmp/workflows"
+workflow() {
+  cat > "$tmp/workflows/$1" <<EOF
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@$sha # v5.1.0
+      - uses: $2
+EOF
+}
+for each in methodology-checks.yml=astral-sh/setup-uv guardrail-gate.yml=azure/login \
+  claude-review.yml=anthropics/claude-code-action; do
+  file="${each%%=*}"
+  action="${each#*=}"
+  workflow "$file" "$action@$sha # v1.2.3"
+  run "$file passes with $action at a commit" 0 "$tmp/workflows"
+  expect_total 0
+  finish
+  workflow "$file" "$action@v1"
+  run "$file is reported with $action at a tag" 1 "$tmp/workflows"
+  expect action-not-sha 1
+  expect_total 1
+  case "$output" in
+    *"/$file:6: action-not-sha: uses: $action@v1"*) ;;
+    *) note "the finding does not name $file, line 6" ;;
+  esac
+  finish
+  rm "$tmp/workflows/$file"
+done
+
+# 8. A prerelease or a preview with no exact version is reported; an exact one, and one
+#    held by a digest, are not (BR6.5).
+mkdir -p "$tmp/prerelease"
+cat > "$tmp/prerelease/values.yaml" <<EOF
+version: preview
+chart:
+  version: 1.0.0-rc.*
+agent:
+  version: 2.0.0-beta.x
+  tag: nightly
+exact:
+  version: 1.0.0-rc.1
+api:
+  version: 2025-10-01-preview
+digest:
+  tag: "nightly@$digest"
+EOF
+cat > "$tmp/prerelease/ci.yml" <<EOF
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - run: npx example-tool@next
+      - run: pip install --pre example-tool
+      - run: uvx --prerelease=allow example-tool
+      - run: helm pull example/chart --devel
+      - run: uvx example-tool@1.0.0b1 --pretty
+EOF
+cat > "$tmp/prerelease/.mcp.json" <<EOF
+{
+  "mcpServers": {
+    "moving": {
+      "command": "uvx",
+      "args": [
+        "example.docs-mcp-server@beta"
+      ]
+    },
+    "exact": {
+      "command": "uvx",
+      "args": [
+        "example.docs-mcp-server@1.2.0b3"
+      ]
+    }
+  }
+}
+EOF
+run "prereleases with no exact version are reported" 1 "$tmp/prerelease"
+expect prerelease 9
+expect_total 9
+finish
+
+# 9. A quoted key is read like a plain one, and a commit or a digest in a trailing
+#    comment does not pin the reference before it.
+mkdir -p "$tmp/hidden"
+cat > "$tmp/hidden/ci.yml" <<EOF
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    "container": node:22
+    steps:
+      - "uses": actions/cache@v4
+      - 'uses': docker://alpine:3.20
+      - uses: actions/checkout@v5 # actions/checkout@$sha
+      - uses: "actions/cache@$sha" # v4
+      - "uses": actions/cache@$sha
+EOF
+cat > "$tmp/hidden/deployment.yaml" <<EOF
+spec:
+  containers:
+    - name: web
+      image: ghcr.io/example/web:1.2.3 # was @$digest
+    - name: sidecar
+      "image": ghcr.io/example/sidecar@$digest
+EOF
+run "a quoted key or a pin in a comment hides nothing" 1 "$tmp/hidden"
+expect action-not-sha 2
+expect image-no-digest 3
+expect_total 5
+finish
+
 echo "check_pins tests: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

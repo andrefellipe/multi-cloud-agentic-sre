@@ -794,10 +794,10 @@ It must print `files: .github/workflows/guardrail-gate.yml; events: pull_request
 The gate then runs on the next pull request that is opened or updated. Until the guard is wired (rollout step 10), expect this:
 - **`settings-wiring` fails on every pull request,** with `no PreToolUse hook that starts tools/claude-hooks/guard.py`. That is true until then, and the check is not required yet, so it does not block a merge. Any other finding from it is a reason to stop.
 - **`guardrail-paths` fails on a pull request that changes a protected path,** until you add the `guardrail-change` label yourself.
-- **`pr-evidence` appears twice,** once from the gate and once from `methodology-checks.yml`, until rollout step 7 removes the old one. Merge only when both pass.
+- **`pr-evidence` comes from the gate alone.** Rollout step 7 removed the old copy from `methodology-checks.yml`. The `main` ruleset requires this check, so without the policy above no pull request can merge.
 - **`read-only-role` fails** until the role is applied and the bootstrap script is complete (step 27 says with which words). It is not required yet either. **`report-drift` shows as skipped** on every pull request: it runs only with the daily and the manual runs.
 
-Do not run the next block now. It is only for undoing this step later: it deletes the policy, and GitHub then blocks the gate's runs again.
+Do not run the next block now. It is only for undoing this step later: it deletes the policy, and GitHub then blocks the gate's runs again. `pr-evidence` then never reports, and every pull request waits for it. So first take the gate's checks out of the ones that the `main` ruleset requires. If you have deleted the policy and pull requests wait, create it again with the block above.
 
 ```
 gh api --method DELETE "repos/{owner}/{repo}/actions/policies/$POLICY_ID" --silent && echo "policy removed"
