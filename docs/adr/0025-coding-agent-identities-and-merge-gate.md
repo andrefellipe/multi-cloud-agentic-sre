@@ -53,7 +53,7 @@ The guard that u2 builds runs before each tool call, but it is a check on your M
 5. **CI checks the agent's role with an identity of its own** (SD-17, REQ-013.1, REQ-013.3).
    - `sre-lab-ci-role-check` is an app with no secret and no certificate, with one federated credential for the `guardrail-checks` environment. That environment admits runs from `main` only.
    - It holds two kinds of read access and nothing else:
-     - a custom role, `sre-lab-ci-role-check-reader`, with `Microsoft.Authorization/roleDefinitions/read` and `Microsoft.Authorization/roleAssignments/read`, at the management group above the subscription;
+     - a custom role, `sre-lab-ci-role-check-reader`, with `Microsoft.Authorization/roleDefinitions/read`, `Microsoft.Authorization/roleAssignments/read` and `Microsoft.Resources/subscriptions/read`, at the management group above the subscription. The third was added on 2026-12-14, before the role was first created: REQ-013.3 names the first two only, but the check also has to sign in to the subscription and ask Azure Resource Graph which management groups are above it, and both need to read the subscription's own record;
      - Microsoft Graph's `GroupMember.Read.All` and `RoleManagement.Read.Directory`, with your admin consent.
    - On every PR, daily and on a manual run, `read-only-role` checks the role's Terraform text and the live role, that the role has exactly one assignment, to a user, and that this user holds no other Azure role at any scope from the management groups down, belongs to no group and holds no directory role. A failing daily run opens or comments on one `guardrail-drift` issue.
    - `infra/azure/bootstrap.sh` creates both CI identities, in the same way as the plan identity, and you run it.

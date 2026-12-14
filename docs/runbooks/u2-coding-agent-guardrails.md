@@ -596,7 +596,7 @@ infra/azure/bootstrap.sh
 The script:
 - checks first that `terraform-plan` names you as its required reviewer, that `guardrail-checks` admits the branch `main` and nothing else, that `claude-review` exists, and which management group is above the subscription. It creates nothing before these checks pass;
 - goes through u1's steps 1 to 4 again, as it does on any run, and asks for the six private values again: press Enter at each one to keep what the store holds;
-- creates the role-check identity and its federated credential for `guardrail-checks`, then the role `sre-lab-ci-role-check-reader`, which reads role definitions and role assignments and nothing else, assigned at the management group above the subscription. It asks for Microsoft Graph `GroupMember.Read.All` and `RoleManagement.Read.Directory`, and gives your admin consent to them with your sign-in;
+- creates the role-check identity and its federated credential for `guardrail-checks`, then the role `sre-lab-ci-role-check-reader`, which reads role definitions, role assignments and the subscription's own record and nothing else, assigned at the management group above the subscription. It asks for Microsoft Graph `GroupMember.Read.All` and `RoleManagement.Read.Directory`, and gives your admin consent to them with your sign-in;
 - creates the review identity and its federated credential for `claude-review`, with Cognitive Services User on the review's own Foundry resource of step 18, and never on the lab's shared `aif-sre-lab-` resource;
 - stores `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` and `AZURE_SUBSCRIPTION_ID` as each environment's secrets, and the review resource's name as `claude-review`'s `ANTHROPIC_FOUNDRY_RESOURCE`. The values go to `gh` on standard input and are never printed.
 
