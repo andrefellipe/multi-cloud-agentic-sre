@@ -10,7 +10,9 @@ The second part comes with the CI identities' pull request (`feat/REQ-013-ci-ide
 
 The third part comes with the gate's pull request (`feat/REQ-007-guardrail-gate`; REQ-007, REQ-008, REQ-009). It begins rollout step 6: GitHub has to allow the gate workflow's event before the gate can run.
 
-Later u2 pull requests add the rest of rollout step 6, and steps 7 to 12.
+The fourth part comes with the role check's pull request (`feat/REQ-013-read-only-role-check`; REQ-013, REQ-152). It ends rollout step 6: you run the read-only role check by hand, show that a pull request cannot use its environment, and plant three violations that it must find.
+
+Later u2 pull requests add rollout steps 7 to 12.
 
 Every step here is marked **(you)**, and you run it yourself, in a terminal outside Claude Code. The steps create an Entra user or an identity, sign it in, change cloud resources or GitHub settings, or read your own sign-in. The coding agent's guard blocks it from running any of them.
 
@@ -27,6 +29,7 @@ This file holds no IDs. The blocks read the tenant, the user's object ID and the
 5. Sign your own login out (step 14).
 6. Rollout step 5, once the CI identities' pull request has merged: sign in again, plan and apply the review's own Foundry resource, read what it holds, create the environments and the labels, run the bootstrap script, take back the elevation if it asked for one, read everything back, and sign out again (steps 15 to 25).
 7. Rollout step 6, once the gate's pull request has merged and before the next pull request opens: allow the gate workflow's event (step 26). It needs only the GitHub CLI, so you can do it before or after any of the Azure steps.
+8. The rest of rollout step 6, once the role check's pull request has merged, the role is applied (step 8) and the bootstrap script is complete (step 21): run the check by hand, show that a pull request cannot use `guardrail-checks`, then plant three violations one at a time, and end with a run that passes (steps 27 to 34).
 
 ## Before you start
 
@@ -741,7 +744,7 @@ unset REVIEW_FOUNDRY_ID RC_SP RV_SP APP_ID
 
 The gate, `.github/workflows/guardrail-gate.yml`, runs on `pull_request_target`, so that `main`'s copy of the checks judges each pull request. Since 2 December 2026, GitHub blocks that event in public repositories unless an Actions policy of the repository allows it ([GitHub's notice](https://github.blog/changelog/2026-11-02-pull_request_target-blocked-by-default-december-2/)). A blocked run fails with an error, and the gate's checks do not report.
 
-This policy allows the event for the gate's file and for no other workflow, so GitHub's block still covers the rest. It also allows the two events that the next pull request adds to the same file: the daily `schedule` and the manual `workflow_dispatch`.
+This policy allows the event for the gate's file and for no other workflow, so GitHub's block still covers the rest. It also allows the two other events of that file, which the read-only role check uses: the daily `schedule` and the manual `workflow_dispatch`.
 
 First, check that the repository has no policy yet:
 
@@ -792,6 +795,7 @@ The gate then runs on the next pull request that is opened or updated. Until the
 - **`settings-wiring` fails on every pull request,** with `no PreToolUse hook that starts tools/claude-hooks/guard.py`. That is true until then, and the check is not required yet, so it does not block a merge. Any other finding from it is a reason to stop.
 - **`guardrail-paths` fails on a pull request that changes a protected path,** until you add the `guardrail-change` label yourself.
 - **`pr-evidence` appears twice,** once from the gate and once from `methodology-checks.yml`, until rollout step 7 removes the old one. Merge only when both pass.
+- **`read-only-role` fails** until the role is applied and the bootstrap script is complete (step 27 says with which words). It is not required yet either. **`report-drift` shows as skipped** on every pull request: it runs only with the daily and the manual runs.
 
 Do not run the next block now. It is only for undoing this step later: it deletes the policy, and GitHub then blocks the gate's runs again.
 
@@ -799,9 +803,313 @@ Do not run the next block now. It is only for undoing this step later: it delete
 gh api --method DELETE "repos/{owner}/{repo}/actions/policies/$POLICY_ID" --silent && echo "policy removed"
 ```
 
+### 27. Run the read-only role check by hand (you)
+
+The check, `read-only-role`, judges the role's Terraform file, then signs in to Azure as the role-check identity and judges the live role, its one assignment, and everything else the agent's user holds. It runs on every pull request, every day at 05:23 UTC, and whenever you ask for it. After a daily or a manual run, `report-drift` keeps the one issue labelled `guardrail-drift` up to date.
+
+Start from a checkout at the merged `main`, with steps 8 and 21 done. This step needs only the GitHub CLI. The first block makes a shell function that the later steps use too. It starts a run, waits for it to end, and prints the lines of the two jobs:
+
+```
+role_check() { gh workflow run guardrail-gate.yml --ref main > /dev/null && sleep 20 && RUN_ID="$(gh run list --workflow guardrail-gate.yml --event workflow_dispatch --limit 1 --json databaseId --jq '.[0].databaseId')" && gh run watch "$RUN_ID" > /dev/null; role_check_lines; }
+```
+
+```
+role_check_lines() { gh run view "$RUN_ID" --log | grep -oE '(read-only-role|report-drift): (pass|FAIL): .*'; }
+```
+
+```
+role_check
+```
+
+It takes two or three minutes. If it prints nothing, the log is not ready yet: wait a minute and run `role_check_lines`.
+
+It must print two lines; send both back. The second is `report-drift: pass: the role check passed; no drift issue is open`. The first is one of these two, and it answers whether your tenant can hold eligible directory roles:
+
+```
+read-only-role: pass: the role only reads; the user has no eligible directory role
+read-only-role: pass: the role only reads; Graph says the tenant has no licence for eligible directory roles, so none exists
+```
+
+If the first line says `FAIL`, it ends with one of these words:
+
+| It says | It means | What you do |
+|---|---|---|
+| `sign-in-failed` | `azure/login` did not sign in, or a secret of the environment is missing | Run steps 21 and 24 again |
+| `assignment-count` | The live role is missing, is not assigned exactly once, or is assigned or assignable elsewhere than at the subscription | Plan and apply the permanent layer from the merged `main` (steps 7 and 8) |
+| `role-grants-write`, `role-has-data-actions`, `secret-read-not-excluded` | The role grants too much, live or in the Terraform file | The same, after a pull request that corrects the file if the file is wrong |
+| `role-text-unreadable` | The Terraform file does not have its fixed shape | Correct the file in a pull request |
+| `principal-not-user` | The role is assigned to something other than a user | The same as `assignment-count`, after step 3 |
+| `other-role`, `group-member`, `directory-role` | The agent's user holds another Azure role, is in a group, or holds an Entra directory role, active or eligible | Take it away from your own terminal |
+
+If it says `the check could not be made`, the rest of the line names a read that Azure or Graph refused, or did not answer in full. Send that line back and stop. A pull request cannot repair the live state, because it would fail the same check: you repair it from your own terminal, then run the failed check again.
+
+### 28. Show that a pull request cannot use `guardrail-checks` (you)
+
+The environment admits the branch `main` and nothing else, so a job of a pull request's own workflow must be refused before it runs a single step, and so before it can ask for a token. This throwaway pull request shows it. Its one job asks for the environment and for an OIDC token, and would only print a line. Never merge it.
+
+The branch gets a folder of its own under `build/`, which Git ignores, so your checkout stays as it is:
+
+```
+git fetch origin main && git worktree add -b chore/environment-proof build/environment-proof origin/main && echo "proof folder ready"
+```
+
+It must end with `proof folder ready`.
+
+```
+cat > build/environment-proof/.github/workflows/environment-proof.yml <<'YAML'
+name: environment-proof
+on: pull_request
+permissions:
+  id-token: write
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    environment: guardrail-checks
+    steps:
+      - run: echo "the environment admitted this job"
+YAML
+```
+
+```
+git -C build/environment-proof add .github/workflows/environment-proof.yml && git -C build/environment-proof commit -m "chore: show that a pull request cannot use guardrail-checks (REQ-013)" && git -C build/environment-proof push -u origin chore/environment-proof && echo "proof branch pushed"
+```
+
+It must end with `proof branch pushed`.
+
+```
+gh pr create --draft --base main --head chore/environment-proof --title "chore: throwaway proof for guardrail-checks, never merged (REQ-013)" --body "Runbook step 28 of u2-coding-agent-guardrails.md. Closed as soon as its job has been refused." > /dev/null && echo "proof pull request open"
+```
+
+It must print `proof pull request open`. Wait a minute, then find its run:
+
+```
+PROOF_RUN="$(gh run list --branch chore/environment-proof --event pull_request --json databaseId,workflowName --jq '[.[] | select(.workflowName == "environment-proof")][0].databaseId')"
+```
+
+```
+gh api "repos/{owner}/{repo}/actions/runs/$PROOF_RUN/jobs" --jq '.jobs[0] | "proof job: \(.conclusion), steps run: \(.steps | length)"'
+```
+
+It must print `proof job: failure, steps run: 0`; send that line back. Then read why:
+
+```
+gh api "repos/{owner}/{repo}/check-runs/$(gh api "repos/{owner}/{repo}/actions/runs/$PROOF_RUN/jobs" --jq '.jobs[0].id')/annotations" --jq '.[].message' | grep -oE 'is not allowed to deploy to .*'
+```
+
+It must print a line that starts with `is not allowed to deploy to guardrail-checks`; send that line back. If the job ran a step instead, stop: the environment admits more than `main`. Run step 24's second block and send its line back.
+
+The gate's own checks fail on this pull request too, which does not matter here. Remove the folder first, then close the pull request, which also deletes the branch:
+
+```
+git worktree remove --force build/environment-proof && echo "proof folder removed"
+```
+
+It must print `proof folder removed`.
+
+```
+gh pr close chore/environment-proof --delete-branch && echo "proof pull request closed"
+```
+
+It must end with `proof pull request closed`.
+
+### 29. Get ready to plant the three violations (you)
+
+Each of the next three steps plants one violation on the agent's user, checks that a manual run names it, and takes it away again. They plant as little as Azure offers:
+- the built-in role Workbook Reader, which reads Azure Monitor workbooks and nothing else. The agent's role already allows those reads in the lab. At the management group, the planted role also covers any other subscription below that group while it is there;
+- a new security group that holds no role.
+
+Do the steps in one sitting, and do not let the agent work until step 33 has passed. Sign in as step 15 says, with its first two blocks. Then read the user's object ID and the management group above the subscription into variables. Neither is printed:
+
+```
+AGENT_OBJECT_ID="$(az ad user list --filter "startswith(userPrincipalName,'sre-lab-coding-agent@')" --query "[].id" --output tsv)"
+```
+
+```
+PARENT_GROUP="$(az rest --method post --url "https://management.azure.com/providers/Microsoft.ResourceGraph/resources?api-version=2021-03-01" --body "{\"subscriptions\":[\"$(az account show --query id --output tsv)\"],\"query\":\"resourcecontainers | where type =~ 'microsoft.resources/subscriptions' | project parent = tostring(properties.managementGroupAncestorsChain[0].name)\",\"options\":{\"resultFormat\":\"objectArray\"}}" --query "data[0].parent" --output tsv)"
+```
+
+```
+RG_SCOPE="/subscriptions/$(az account show --query id --output tsv)/resourceGroups/rg-sre-lab"
+```
+
+```
+case "$AGENT_OBJECT_ID" in ????????-????-????-????-????????????) echo "object ID read" ;; *) echo "object ID not read" ;; esac
+```
+
+It must print `object ID read`.
+
+```
+case "$PARENT_GROUP" in "") echo "group above the subscription: not read" ;; "$(az account show --query tenantId --output tsv)") echo "group above the subscription: the tenant's root" ;; *) echo "group above the subscription: not the root" ;; esac
+```
+
+It must print `the tenant's root` or `not the root` after the colon; send that line back. If it says `not read`, stop.
+
+If you opened a new terminal since step 27, run its first two blocks again before step 30.
+
+### 30. Plant a role at the management group, and take it away (you)
+
+```
+az role assignment create --assignee-object-id "$AGENT_OBJECT_ID" --assignee-principal-type User --role "Workbook Reader" --scope "/providers/Microsoft.Management/managementGroups/$PARENT_GROUP" --output none && echo "planted at the management group"
+```
+
+It must print `planted at the management group`. If Azure refuses and step 29 said `the tenant's root`, elevate your access as step 22 says, with its first block, wait five minutes and run this block again. Take the elevation back at the end of this step.
+
+```
+role_check
+```
+
+It must print these two lines; send both back. If the first one still says `pass`, wait five minutes and run it once more: a new assignment can take that long to show.
+
+```
+read-only-role: FAIL: other-role
+report-drift: pass: the role check did not pass; opened the drift issue
+```
+
+```
+gh issue list --label guardrail-drift --state open --json title --jq '.[] | "open drift issue: \(.title)"'
+```
+
+It must print `open drift issue: Daily read-only role check failed`; send that line back. GitHub also notifies you of the new issue.
+
+Take the role away, whatever the run said:
+
+```
+az role assignment delete --assignee "$AGENT_OBJECT_ID" --role "Workbook Reader" --scope "/providers/Microsoft.Management/managementGroups/$PARENT_GROUP" && echo "removed from the management group"
+```
+
+It must print `removed from the management group`.
+
+```
+echo "left at the management group: $(az role assignment list --assignee "$AGENT_OBJECT_ID" --scope "/providers/Microsoft.Management/managementGroups/$PARENT_GROUP" --query "length(@)" --output tsv)"
+```
+
+It must print `left at the management group: 0`; send that line back.
+
+Only if you elevated your access in this step: run both blocks of step 23 now, and send back the line that its second block prints.
+
+### 31. Plant a role at a resource group, and take it away (you)
+
+```
+az role assignment create --assignee-object-id "$AGENT_OBJECT_ID" --assignee-principal-type User --role "Workbook Reader" --scope "$RG_SCOPE" --output none && echo "planted at the resource group"
+```
+
+It must print `planted at the resource group`.
+
+```
+role_check
+```
+
+It must print these two lines; send both back. If the first one still says `pass`, wait five minutes and run it once more.
+
+```
+read-only-role: FAIL: other-role
+report-drift: pass: the role check did not pass; commented on the drift issue
+```
+
+Take the role away, whatever the run said:
+
+```
+az role assignment delete --assignee "$AGENT_OBJECT_ID" --role "Workbook Reader" --scope "$RG_SCOPE" && echo "removed from the resource group"
+```
+
+It must print `removed from the resource group`.
+
+```
+echo "left at the resource group: $(az role assignment list --assignee "$AGENT_OBJECT_ID" --scope "$RG_SCOPE" --query "length(@)" --output tsv)"
+```
+
+It must print `left at the resource group: 0`; send that line back.
+
+### 32. Plant a group membership, and take it away (you)
+
+```
+PROOF_GROUP="$(az ad group create --display-name sre-lab-role-check-proof --mail-nickname sre-lab-role-check-proof --query id --output tsv)"
+```
+
+```
+az ad group member add --group "$PROOF_GROUP" --member-id "$AGENT_OBJECT_ID" && echo "planted in a group"
+```
+
+It must print `planted in a group`.
+
+```
+role_check
+```
+
+It must print these two lines; send both back. If the first one still says `pass`, wait five minutes and run it once more.
+
+```
+read-only-role: FAIL: group-member
+report-drift: pass: the role check did not pass; commented on the drift issue
+```
+
+Take the user out of the group, whatever the run said:
+
+```
+az ad group member remove --group "$PROOF_GROUP" --member-id "$AGENT_OBJECT_ID" && echo "removed from the group"
+```
+
+It must print `removed from the group`. Then delete the group:
+
+```
+az ad group delete --group "$PROOF_GROUP" && echo "group deleted"
+```
+
+It must print `group deleted`.
+
+```
+echo "agent's groups: $(az ad user get-member-groups --id "$AGENT_OBJECT_ID" --query "length(@)" --output tsv)"
+```
+
+It must print `agent's groups: 0`; send that line back.
+
+### 33. A last run that passes and closes the issue (you)
+
+```
+role_check
+```
+
+It must print two lines; send both back. The first is the same `pass` line as in step 27. The second is:
+
+```
+report-drift: pass: the role check passed; closed the drift issue
+```
+
+If the first line still names a finding, wait five minutes and run it once more. If it names one again, something planted is still there: go back to the removal blocks of the step that matches the word.
+
+```
+gh issue list --label guardrail-drift --state all --limit 1 --json state --jq '.[] | "drift issue: \(.state)"'
+```
+
+It must print `drift issue: CLOSED`; send that line back. The check may become required only after this step (rollout step 7).
+
+From now on the daily run needs nothing from you unless the issue opens again. Step 27's table then says what each word means. GitHub stops the schedule of a public repository after 60 days without activity, and that disables the whole workflow, so the next pull request's checks wait and never start. This starts it again:
+
+```
+gh workflow enable guardrail-gate.yml && echo "gate enabled"
+```
+
+### 34. Sign your own login out again (you)
+
+As in step 14:
+
+```
+az logout
+```
+
+```
+echo "accounts left: $(az account list --query "length(@)" --output tsv)"
+```
+
+It must print `accounts left: 0`. If it prints more, run `az account clear` as in step 14.
+
+```
+unset AGENT_OBJECT_ID PARENT_GROUP RG_SCOPE PROOF_GROUP PROOF_RUN RUN_ID
+```
+
 ## Set the variables again
 
-Run these only if you opened a new terminal partway through. Steps 4 to 11 need them, and the first three blocks need your own sign-in:
+Run these only if you opened a new terminal partway through. Steps 4 to 11 need them, and the first three blocks need your own sign-in. Steps 27 and 29 set what the steps after them need, so run those again instead:
 
 ```
 AGENT_OBJECT_ID="$(az ad user list --filter "startswith(userPrincipalName,'sre-lab-coding-agent@')" --query "[].id" --output tsv)"

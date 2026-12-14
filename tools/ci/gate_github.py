@@ -4,13 +4,17 @@ The jobs of ``.github/workflows/guardrail-gate.yml`` run on ``pull_request_targe
 so they hold a token while they judge a pull request whose content is untrusted
 (REQ-008.1, BR6.1). This module is their only way to GitHub:
 
-- **Reads only.** :class:`GitHub` sends GET requests to ``https://api.github.com``
+- **Reads only.** :class:`GitHub` offers GET requests to ``https://api.github.com``
   with the job's token. It follows no redirect, so the token never reaches another
-  host, and each request has a timeout and a size limit.
+  host, and each request has a timeout and a size limit. The one writer is
+  ``report_drift.py``, whose job reads no pull request: it adds its issue writes in a
+  class of its own.
 - **Whole lists or nothing.** A list is followed through every page by the ``Link``
   header. A page that cannot be read fails the check.
 - **Data types.** :class:`PullRequestFacts`, :class:`ChangedFile`, :class:`LabelEvent`
   and :class:`CheckOutcome` follow ``functional-design/entities.md``.
+  :class:`RoleFinding` holds the words of the read-only role check, for the check that
+  finds them and the report that publishes them.
 
 **Nothing from the pull request is printed.** The Actions runner reads workflow
 commands from a step's output: ``::name::`` at the start of a line, and ``##[name]``
@@ -99,6 +103,21 @@ class CheckOutcome:
         if self.findings:
             return [f"{self.check}: FAIL: {finding}" for finding in self.findings]
         return [f"{self.check}: pass: {self.note}" if self.note else f"{self.check}: pass"]
+
+
+class RoleFinding(StrEnum):
+    """Every finding ``read-only-role`` may print or publish, and nothing else (SD-11)."""
+
+    ROLE_GRANTS_WRITE = "role-grants-write"
+    ROLE_HAS_DATA_ACTIONS = "role-has-data-actions"
+    SECRET_READ_NOT_EXCLUDED = "secret-read-not-excluded"  # noqa: S105 - a finding's name
+    ROLE_TEXT_UNREADABLE = "role-text-unreadable"
+    ASSIGNMENT_COUNT = "assignment-count"
+    PRINCIPAL_NOT_USER = "principal-not-user"
+    OTHER_ROLE = "other-role"
+    GROUP_MEMBER = "group-member"
+    DIRECTORY_ROLE = "directory-role"
+    SIGN_IN_FAILED = "sign-in-failed"
 
 
 class LabelAction(StrEnum):
@@ -241,9 +260,9 @@ class GitHub:
         """Return the JSON value at ``path`` in the repository."""
         return self._read(self._url(path, query), what)[0]
 
-    def get_list(self, path: str, what: str) -> list[dict[str, Any]]:
+    def get_list(self, path: str, what: str, **query: str | int) -> list[dict[str, Any]]:
         """Return every entry of the list at ``path``, from all of its pages."""
-        url: str | None = self._url(path, {"per_page": PAGE_SIZE})
+        url: str | None = self._url(path, {**query, "per_page": PAGE_SIZE})
         entries: list[dict[str, Any]] = []
         for _ in range(MAX_PAGES):
             if url is None:
@@ -280,8 +299,16 @@ class GitHub:
 
     def _read(self, url: str, what: str) -> tuple[Any, str | None]:
         """Return the JSON at ``url`` and the URL of the next page, or raise GateError."""
+        return self._send("GET", url, what)
+
+    def _send(
+        self, method: str, url: str, what: str, body: bytes | None = None
+    ) -> tuple[Any, str | None]:
+        """Send one request, and return its JSON answer and the next page's URL."""
         request = urllib.request.Request(  # noqa: S310 - every URL starts with API_URL
             url,
+            data=body,
+            method=method,
             headers={
                 "Accept": "application/vnd.github+json",
                 "Authorization": f"Bearer {self._token}",
@@ -289,6 +316,8 @@ class GitHub:
                 "X-GitHub-Api-Version": API_VERSION,
             },
         )
+        if body is not None:
+            request.add_header("Content-Type", "application/json")
         try:
             with self._opener.open(request, timeout=TIMEOUT_SECONDS) as response:
                 raw = response.read(MAX_RESPONSE_BYTES + 1)
