@@ -109,8 +109,9 @@ warn_required_dynamic_aliases = true
 [tool.pytest.ini_options]
 minversion = "9.0"
 testpaths = ["tests"]
-# tools/claude-hooks holds u2's guard package, sre_guard, which the tests import.
-pythonpath = [".", "tools/claude-hooks"]
+# tools/claude-hooks holds u2's guard package, sre_guard, and tools/ci the scripts
+# of its CI gate, gate_*.py, which import each other. The tests import both.
+pythonpath = [".", "tools/claude-hooks", "tools/ci"]
 addopts = ["-ra", "--strict-markers", "--strict-config", "--import-mode=importlib"]
 xfail_strict = true
 

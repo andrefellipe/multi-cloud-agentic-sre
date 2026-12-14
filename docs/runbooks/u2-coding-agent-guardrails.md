@@ -8,7 +8,9 @@ This first part comes with the read-only role's pull request (`feat/REQ-013-agen
 
 The second part comes with the CI identities' pull request (`feat/REQ-013-ci-identities`; REQ-013, REQ-074, REQ-152). It covers rollout step 5: the review's own Foundry resource, the two CI environments, the three labels, and the two CI identities that `infra/azure/bootstrap.sh` creates.
 
-Later u2 pull requests add rollout steps 6 to 12.
+The third part comes with the gate's pull request (`feat/REQ-007-guardrail-gate`; REQ-007, REQ-008, REQ-009). It begins rollout step 6: GitHub has to allow the gate workflow's event before the gate can run.
+
+Later u2 pull requests add the rest of rollout step 6, and steps 7 to 12.
 
 Every step here is marked **(you)**, and you run it yourself, in a terminal outside Claude Code. The steps create an Entra user or an identity, sign it in, change cloud resources or GitHub settings, or read your own sign-in. The coding agent's guard blocks it from running any of them.
 
@@ -24,6 +26,7 @@ This file holds no IDs. The blocks read the tenant, the user's object ID and the
 4. Time the guard's Azure identity check: run it now, then again at least 90 minutes later (steps 12 and 13).
 5. Sign your own login out (step 14).
 6. Rollout step 5, once the CI identities' pull request has merged: sign in again, plan and apply the review's own Foundry resource, read what it holds, create the environments and the labels, run the bootstrap script, take back the elevation if it asked for one, read everything back, and sign out again (steps 15 to 25).
+7. Rollout step 6, once the gate's pull request has merged and before the next pull request opens: allow the gate workflow's event (step 26). It needs only the GitHub CLI, so you can do it before or after any of the Azure steps.
 
 ## Before you start
 
@@ -730,6 +733,70 @@ It must print `accounts left: 0`. If it prints more, run `az account clear` as i
 
 ```
 unset REVIEW_FOUNDRY_ID RC_SP RV_SP APP_ID
+```
+
+## Rollout step 6: the gate workflow
+
+### 26. Allow the gate workflow's event (you)
+
+The gate, `.github/workflows/guardrail-gate.yml`, runs on `pull_request_target`, so that `main`'s copy of the checks judges each pull request. Since 2 December 2026, GitHub blocks that event in public repositories unless an Actions policy of the repository allows it ([GitHub's notice](https://github.blog/changelog/2026-11-02-pull_request_target-blocked-by-default-december-2/)). A blocked run fails with an error, and the gate's checks do not report.
+
+This policy allows the event for the gate's file and for no other workflow, so GitHub's block still covers the rest. It also allows the two events that the next pull request adds to the same file: the daily `schedule` and the manual `workflow_dispatch`.
+
+First, check that the repository has no policy yet:
+
+```
+gh api "repos/{owner}/{repo}/actions/policies" --jq '"policies: \(.total_count)"'
+```
+
+It must print `policies: 0`. If it prints more, stop and send that line back.
+
+```
+gh api --method POST "repos/{owner}/{repo}/actions/policies" --input - --jq '"policy \(.name): \(.enforcement)"' <<'JSON'
+{
+  "name": "guardrail-gate events",
+  "enforcement": "active",
+  "conditions": {
+    "workflow_path": {
+      "include": [".github/workflows/guardrail-gate.yml"],
+      "exclude": []
+    }
+  },
+  "rules": [
+    {
+      "type": "restrict_action_events",
+      "parameters": {
+        "allowed_events": ["pull_request_target", "schedule", "workflow_dispatch"]
+      }
+    }
+  ]
+}
+JSON
+```
+
+It must print `policy guardrail-gate events: active`. If GitHub refuses it, send back only the status, such as `HTTP 422`, and stop.
+
+Read it back:
+
+```
+POLICY_ID="$(gh api "repos/{owner}/{repo}/actions/policies" --jq '.policies[] | select(.name == "guardrail-gate events") | .id')"
+```
+
+```
+gh api "repos/{owner}/{repo}/actions/policies/$POLICY_ID" --jq '"files: \(.conditions.workflow_path.include | join(", ")); events: \(.rules[0].parameters.allowed_events | sort | join(", "))"'
+```
+
+It must print `files: .github/workflows/guardrail-gate.yml; events: pull_request_target, schedule, workflow_dispatch`; send that line back.
+
+The gate then runs on the next pull request that is opened or updated. Until the guard is wired (rollout step 10), expect this:
+- **`settings-wiring` fails on every pull request,** with `no PreToolUse hook that starts tools/claude-hooks/guard.py`. That is true until then, and the check is not required yet, so it does not block a merge. Any other finding from it is a reason to stop.
+- **`guardrail-paths` fails on a pull request that changes a protected path,** until you add the `guardrail-change` label yourself.
+- **`pr-evidence` appears twice,** once from the gate and once from `methodology-checks.yml`, until rollout step 7 removes the old one. Merge only when both pass.
+
+Do not run the next block now. It is only for undoing this step later: it deletes the policy, and GitHub then blocks the gate's runs again.
+
+```
+gh api --method DELETE "repos/{owner}/{repo}/actions/policies/$POLICY_ID" --silent && echo "policy removed"
 ```
 
 ## Set the variables again
