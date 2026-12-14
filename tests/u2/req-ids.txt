@@ -45,3 +45,7 @@ REQ-007.1
 REQ-007.4
 REQ-008.1
 REQ-009.1
+
+# PR 6 (feat/REQ-013-read-only-role-check): the check of the agent's read-only role and
+# the daily check's issue. Their tests cite REQ-152.1 too, listed under PR 3.
+REQ-013.1

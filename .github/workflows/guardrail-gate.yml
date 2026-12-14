@@ -1,9 +1,16 @@
-# The guardrail gate: the privileged checks on every pull request (REQ-007, REQ-008,
-# REQ-009; SD-11). They protect the rules that the coding agent works under:
+# The guardrail gate: the privileged checks on every pull request, and the daily check of
+# the coding agent's Azure role (REQ-007, REQ-008, REQ-009, REQ-013, REQ-152; SD-11). They
+# protect the rules that the coding agent works under:
 #
 #   pr-evidence      the description says what the AI wrote and which requirements apply
 #   guardrail-paths  a protected path changes only with the owner's guardrail-change label
 #   settings-wiring  .claude/settings.json still starts the guard, and it fails closed
+#   read-only-role   the agent's Azure role only reads, and its user holds nothing else
+#   report-drift     one issue, labelled guardrail-drift, says that read-only-role fails
+#
+# A pull request runs the first four. The daily schedule and a manual run have no pull
+# request to judge: they run read-only-role on `main`'s text and the live role, and then
+# report-drift. A job that is skipped leaves no check waiting.
 #
 # It runs on `pull_request_target`, so GitHub takes this file from `main`, and each job
 # checks out `main` too. A pull request cannot change the checks that judge it. In return,
@@ -13,10 +20,15 @@
 #   - Check out `main` only, never a ref of the pull request, and keep no token in git.
 #   - Run `main`'s scripts only, and install nothing.
 #   - Put a pull request's value in `env:`, never in a `run` script.
-#   - Hold read permissions only: the code and the pull request.
+#   - Hold read permissions only: the code and the pull request. Two jobs hold one more:
+#     read-only-role asks for an OIDC token, to sign in to Azure, and report-drift writes
+#     issues. report-drift holds nothing else and never runs for a pull request.
+#   - Use the `guardrail-checks` environment in read-only-role only. It admits `main`
+#     alone, so no other workflow run can sign in as the role-check identity.
 #
 # The scripts read the pull request through GitHub's API as data, print none of its text,
-# and fail when they cannot read all of it. They need nothing but the runner's own Python.
+# and fail when they cannot read all of it. They need nothing but the runner's own Python,
+# and read-only-role the runner's own Azure CLI.
 #
 # A change to this file takes effect once it is on `main`: a pull request that edits it is
 # still judged by the old copy. In a public repository, GitHub also runs a
@@ -28,17 +40,24 @@ on:
     branches: [main]
     # Label changes and description edits run the gate again.
     types: [opened, reopened, edited, synchronize, labeled, unlabeled, ready_for_review]
+  schedule:
+    # Every day, in UTC, and not on the hour, when GitHub's queue is longest.
+    - cron: "23 5 * * *"
+  workflow_dispatch:
 
 permissions: {}
 
-# The newest run for a pull request decides, so it cancels an older one.
+# The newest run for a pull request decides, so it cancels an older one. The daily and the
+# manual runs share one group, where each waits for the one before it: they all write to
+# the same issue.
 concurrency:
-  group: guardrail-gate-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  group: guardrail-gate-${{ github.event.pull_request.number || 'main' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request_target' }}
 
 jobs:
   pr-evidence:
     name: pr-evidence
+    if: ${{ github.event_name == 'pull_request_target' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -61,6 +80,7 @@ jobs:
 
   guardrail-paths:
     name: guardrail-paths
+    if: ${{ github.event_name == 'pull_request_target' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -85,6 +105,7 @@ jobs:
 
   settings-wiring:
     name: settings-wiring
+    if: ${{ github.event_name == 'pull_request_target' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -106,3 +127,74 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: python3 tools/ci/gate_settings.py
+
+  read-only-role:
+    name: read-only-role
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+      id-token: write
+    environment: guardrail-checks
+    outputs:
+      findings: ${{ steps.check.outputs.findings }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out main
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: main
+          persist-credentials: false
+
+      # The three IDs are the environment's secrets, so GitHub masks them in the log.
+      - name: Sign in to Azure with GitHub OIDC
+        id: login
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      # It runs after a failed sign-in too: it then still reads the role's text, and reports
+      # sign-in-failed. The failed step fails the job whatever this one finds.
+      - name: The coding agent's Azure role only reads
+        id: check
+        if: ${{ !cancelled() }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          AZURE_LOGIN: ${{ steps.login.outcome }}
+          AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+        run: python3 tools/ci/check_read_only_role.py
+
+  report-drift:
+    name: report-drift
+    # A cancelled or skipped check is reported too, hence always().
+    if: ${{ always() && github.event_name != 'pull_request_target' }}
+    needs: read-only-role
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # A checkout would need a second permission, contents: read. The repository is public,
+      # so GitHub's contents API gives the two files of `main` to this token without it.
+      - name: Open, update or close the drift issue
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          ROLE_CHECK_RESULT: ${{ needs.read-only-role.result }}
+          ROLE_CHECK_FINDINGS: ${{ needs.read-only-role.outputs.findings }}
+        run: |
+          mkdir "$RUNNER_TEMP/gate"
+          for file in gate_github.py report_drift.py; do
+            gh api --method GET --header "Accept: application/vnd.github.raw+json" \
+              "repos/$GITHUB_REPOSITORY/contents/tools/ci/$file?ref=main" > "$RUNNER_TEMP/gate/$file"
+          done
+          python3 "$RUNNER_TEMP/gate/report_drift.py"
