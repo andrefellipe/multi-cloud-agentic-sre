@@ -1,0 +1,139 @@
+# Claude's review of a pull request, as inline comments (REQ-073, REQ-074, REQ-112, REQ-130;
+# SD-16, ADR-0026). It is advice: it is not a required check, and it cannot approve.
+#
+# It runs when a pull request to `main` opens, when a draft becomes ready, and when the owner
+# adds the label `claude-review`, which asks for another review. A pull request from a fork gets
+# none. To turn it off: `gh workflow disable claude-review.yml`.
+#
+# Claude runs on Microsoft Foundry. The job signs in to Azure with its GitHub OIDC token, as an
+# identity that can only call the review's own Foundry resource, so there is no model key here.
+# That resource has one deployment, so every model name below is that deployment's.
+#
+# The pull request is data here, never configuration. tests/u2/test_review_workflow.py holds the
+# file to these rules:
+#
+#   - Check out the pull request's base commit, never its head, and keep no token in git.
+#   - Write the diff outside the checkout, in a folder of its own. Claude may read that folder
+#     and the checkout, apart from `.git`, where the action keeps the job's token.
+#   - Put no text of the pull request (title, description, branch) in this file's expressions.
+#   - Load no settings file, hook, MCP server, skill or agent of the repository. CLAUDE.md is not
+#     loaded either, so the prompt tells Claude to read it.
+#   - Give Claude three tools that read files and one that posts an inline comment. It has no
+#     shell, no edits and no web, and what is not allowed is refused, not asked about.
+#   - Take the prompt and the script from the base commit, so a pull request that changes them is
+#     still reviewed by the old ones.
+#
+# The log is public. The action prints neither Claude's answers nor what Claude read while its
+# full output is off. The job summary gets the turns and the tokens alone.
+name: claude-review
+
+on:
+  pull_request:
+    # Another base branch would bring its own prompt, script and rules.
+    branches: [main]
+    types: [opened, ready_for_review, labeled]
+
+permissions: {}
+
+# The newest review of a pull request cancels an older one. Any other label starts a run too, and
+# its job is skipped. Such a run gets a group of its own, so that it cancels nothing.
+concurrency:
+  group: claude-review-${{ github.event.pull_request.number }}${{ github.event.action == 'labeled' && github.event.label.name != 'claude-review' && format('-label-{0}', github.run_id) || '' }}
+  cancel-in-progress: true
+
+jobs:
+  claude-review:
+    name: claude-review
+    if: ${{ github.event.pull_request.head.repo.full_name == github.repository && (github.event.action != 'labeled' || github.event.label.name == 'claude-review') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write
+      id-token: write
+    environment: claude-review
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out the pull request's base commit
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+
+      # It comes before the sign-in, so a missing prompt costs nothing and needs no access.
+      - name: Read the prompt
+        id: prompt
+        run: |
+          prompt=.github/claude-review/prompt.md
+          if [ ! -s "$prompt" ]; then
+            echo "::error title=No review::$prompt is missing or empty on main, at this pull request's base commit, so Claude did not review it. The job stopped before it signed in to Azure."
+            exit 1
+          fi
+          delimiter="prompt-$(openssl rand -hex 16)"
+          {
+            echo "text<<$delimiter"
+            printf '%s\n' "$(cat "$prompt")"
+            echo "$delimiter"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Write the diff outside the checkout
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          folder="$RUNNER_TEMP/claude-review"
+          mkdir "$folder"
+          gh pr diff "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --name-only > "$folder/changed-files.txt"
+          gh pr diff "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" > "$folder/pr.diff"
+
+      # The IDs are the environment's secrets, so GitHub masks them in the log. The sign-in is
+      # the last step before the review, because Claude Code gets its token through it.
+      - name: Sign in to Azure with GitHub OIDC
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      # --restricted and --setting-sources each turn the repository's settings off.
+      # --permission-mode is there because the action's own default, auto, lets a model approve
+      # tools that are not on the list, and calls a deployment that does not exist.
+      - name: Claude reviews the diff
+        id: review
+        uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
+        env:
+          ANTHROPIC_FOUNDRY_RESOURCE: ${{ secrets.ANTHROPIC_FOUNDRY_RESOURCE }}
+          ANTHROPIC_DEFAULT_SONNET_MODEL: claude-sonnet-5-5
+          ANTHROPIC_DEFAULT_HAIKU_MODEL: claude-sonnet-5-5
+          ANTHROPIC_DEFAULT_OPUS_MODEL: claude-sonnet-5-5
+        with:
+          use_foundry: "true"
+          github_token: ${{ github.token }}
+          allowed_bots: ""
+          classify_inline_comments: "false"
+          display_report: "false"
+          show_full_output: "false"
+          prompt: |
+            The folder with the pull request's two files is ${{ runner.temp }}/claude-review
+
+            ${{ steps.prompt.outputs.text }}
+          claude_args: |
+            --model claude-sonnet-5-5
+            --max-turns 10
+            --permission-mode dontAsk
+            --restricted
+            --setting-sources user
+            --strict-mcp-config
+            --tools "Read,Grep,Glob"
+            --allowedTools "mcp__github_inline_comment__create_inline_comment"
+            --disallowedTools "Read(./.git/**)" "Agent" "Bash" "Edit" "NotebookEdit" "Skill" "WebFetch" "WebSearch" "Write"
+            --add-dir "${{ runner.temp }}/claude-review"
+
+      # A failed or capped review is counted too. It is skipped when no review was started.
+      - name: Show the turns and the tokens
+        if: ${{ always() && steps.review.outcome != 'skipped' }}
+        env:
+          EXECUTION_FILE: ${{ steps.review.outputs.execution_file }}
+        run: python3 tools/ci/review_usage.py "$EXECUTION_FILE"
