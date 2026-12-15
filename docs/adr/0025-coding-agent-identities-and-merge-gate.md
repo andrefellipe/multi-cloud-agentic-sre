@@ -48,7 +48,7 @@ The guard that u2 builds runs before each tool call, but it is a check on your M
    - `.github/workflows/claude-review.yml` runs `anthropics/claude-code-action` with Claude Sonnet 5.5 when a PR opens, is marked ready for review, or gets the `claude-review` label. It never runs for a fork.
    - It signs in, in the `claude-review` environment, as its own Entra identity, `sre-lab-ci-claude-review`: an app with no secret and no certificate, one federated credential for that environment, and Cognitive Services User on the Foundry resource. No model secret is stored anywhere.
    - It checks out `main`'s copy and loads no project settings. The PR reaches it only as a diff written to the runner's temporary folder, so none of the PR's hooks, MCP servers or instructions run.
-   - It can only comment: `contents: read`, `pull-requests: write` and `id-token: write`, at most 10 turns and 10 minutes. It is advisory, not a required check.
+   - It can only comment: `contents: read`, `pull-requests: write` and `id-token: write`, at most 20 turns and 10 minutes. The limit was 10 until 2026-12-15, when two large pull requests (#94 and #95) needed 12 and 15 turns, at $0.41 and $0.25; past the limit the comments posted, but the check failed. It is advisory, not a required check.
    - If the action cannot use Foundry, the fallback is a Claude subscription token stored as a secret of that environment, and an ADR records why before that change merges (REQ-074.2).
 5. **CI checks the agent's role with an identity of its own** (SD-17, REQ-013.1, REQ-013.3).
    - `sre-lab-ci-role-check` is an app with no secret and no certificate, with one federated credential for the `guardrail-checks` environment. That environment admits runs from `main` only.
