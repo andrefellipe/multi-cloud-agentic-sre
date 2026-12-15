@@ -10,8 +10,16 @@ import json
 from pathlib import Path
 
 import pytest
-from sre_guard.model import Cloud, GuardPolicy, McpSource, McpToolRef, Outcome, Provider
-from sre_guard.reasons import AWS_NOT_IN_SCOPE, MCP_NOT_ALLOWLISTED
+from sre_guard.model import (
+    Cloud,
+    GuardPolicy,
+    McpSource,
+    McpToolRef,
+    Outcome,
+    Provider,
+    ToolType,
+)
+from sre_guard.reasons import AWS_NOT_IN_SCOPE, GUARD_INPUT, MCP_NOT_ALLOWLISTED
 from sre_guard.rules_mcp import (
     MAX_MCP_JSON_BYTES,
     McpRules,
@@ -19,7 +27,7 @@ from sre_guard.rules_mcp import (
     project_servers,
     server_source,
 )
-from sre_guard.tools import HookCall
+from sre_guard.tools import HookCall, Judge
 
 from tests.u2.support import SESSION, judge_for, write_mcp_json
 
@@ -135,6 +143,87 @@ def test_req_003_1_the_judge_reports_server_tool_and_provider(
     blocked = judge.assess(HookCall(SESSION, "mcp__context7__other", str(project), {}))
     assert blocked.decision.rule == MCP_NOT_ALLOWLISTED
     assert (blocked.decision.mcp_server, blocked.decision.mcp_tool) == ("context7", "other")
+
+
+RESOURCE_TOOLS = ("ListMcpResourcesTool", "ReadMcpResourceTool")
+
+
+def _with_resources(policy: GuardPolicy, server: str, source: McpSource) -> GuardPolicy:
+    """The policy with both resource tools of ``server`` on the allowlist."""
+    refs = tuple(
+        McpToolRef(server, source, tool, "Read the server's resources (made up).", Cloud.NONE)
+        for tool in RESOURCE_TOOLS
+    )
+    return dataclasses.replace(policy, mcp_allowlist=(*policy.mcp_allowlist, *refs))
+
+
+@pytest.mark.parametrize("tool", RESOURCE_TOOLS)
+@pytest.mark.parametrize(
+    "tool_input",
+    [
+        {"server": "context7", "uri": "docs://made-up"},
+        {"server": "example"},
+        {"server": "claude_ai_Example", "uri": "docs://made-up"},
+    ],
+)
+def test_req_003_1_mcp_resource_tools_are_judged_by_the_allowlist(
+    judge: Judge, project: Path, tool: str, tool_input: dict[str, object]
+) -> None:
+    """A resource tool reaches the server its input names, so it is an MCP call of that
+    server, and no resource tool is listed yet (REQ-003.1, REQ-005.1)."""
+    write_mcp_json(project)
+    decision = judge.judge(HookCall(SESSION, tool, str(project), tool_input))
+    assert decision.rule == MCP_NOT_ALLOWLISTED
+    assert decision.tool_type is ToolType.MCP
+    assert (decision.mcp_server, decision.mcp_tool) == (tool_input["server"], tool)
+
+
+@pytest.mark.parametrize("tool", RESOURCE_TOOLS)
+@pytest.mark.parametrize(
+    ("tool_input", "rule"),
+    [
+        ({}, MCP_NOT_ALLOWLISTED),
+        ({"server": ""}, MCP_NOT_ALLOWLISTED),
+        ({"server": None, "uri": "docs://made-up"}, MCP_NOT_ALLOWLISTED),
+        ({"server": "claude.ai Example"}, MCP_NOT_ALLOWLISTED),
+        ({"server": "x" * 201}, MCP_NOT_ALLOWLISTED),
+        ({"server": 7}, GUARD_INPUT),
+        ({"server": ["context7"]}, GUARD_INPUT),
+    ],
+)
+def test_req_003_1_mcp_resource_call_without_one_named_server_is_blocked(
+    judge: Judge, project: Path, tool: str, tool_input: dict[str, object], rule: str
+) -> None:
+    """No server reaches every server; a name the allowlist cannot hold, or input that is not
+    a name, blocks too, and the audit gets no server (REQ-003.1, REQ-006.1)."""
+    decision = judge.judge(HookCall(SESSION, tool, str(project), tool_input))
+    assert decision.rule == rule
+    assert decision.tool_type is ToolType.MCP
+    assert decision.mcp_server is None
+    assert decision.mcp_tool == tool
+
+
+def test_req_003_1_listed_mcp_resource_tool_passes_only_for_its_server_and_source(
+    policy: GuardPolicy, project: Path, home: Path
+) -> None:
+    """Once listed, a server's resource tools pass for that server and source only, by the
+    same exact match as its tools (REQ-003.1, REQ-015.1)."""
+    write_mcp_json(project, "context7", "example")
+    judge = judge_for(_with_resources(policy, "example", McpSource.PROJECT), project, home)
+    read = {"server": "example", "uri": "docs://made-up"}
+    allowed = judge.assess(HookCall(SESSION, "ReadMcpResourceTool", str(project), read))
+    assert allowed.decision.outcome is Outcome.ALLOW
+    assert (allowed.decision.mcp_server, allowed.decision.mcp_tool) == (
+        "example",
+        "ReadMcpResourceTool",
+    )
+    listing = HookCall(SESSION, "ListMcpResourcesTool", str(project), {"server": "example"})
+    assert judge.judge(listing).outcome is Outcome.ALLOW
+    for server in ("context7", "Example", "claude_ai_example"):
+        other = HookCall(SESSION, "ReadMcpResourceTool", str(project), {"server": server})
+        assert judge.judge(other).rule == MCP_NOT_ALLOWLISTED, server
+    everything = HookCall(SESSION, "ListMcpResourcesTool", str(project), {})
+    assert judge.judge(everything).rule == MCP_NOT_ALLOWLISTED
 
 
 def test_req_003_1_mcp_json_is_read_once(policy: GuardPolicy, project: Path) -> None:

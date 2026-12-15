@@ -68,6 +68,19 @@ def make_tree(root: Path, files: tuple[str, ...]) -> Path:
     return root
 
 
+def add_worktree(project: Path, name: str) -> Path:
+    """Make ``build/<name>`` a worktree of the project checkout, as ``git worktree add``
+    does: its ``.git`` file points into the checkout's ``.git/worktrees/``. Return it."""
+    admin = project / ".git" / "worktrees" / name
+    admin.mkdir(parents=True, exist_ok=True)
+    (admin / "HEAD").write_text("ref: refs/heads/example\n", "utf-8")
+    (admin / "commondir").write_text("../..\n", "utf-8")
+    worktree = project / "build" / name
+    worktree.mkdir(parents=True, exist_ok=True)
+    (worktree / ".git").write_text(f"gitdir: {admin}\n", "utf-8")
+    return worktree
+
+
 def call(tool_name: str, cwd: Path, **tool_input: object) -> HookCall:
     """Return a checked hook call for ``tool_name`` with ``tool_input``."""
     return HookCall(SESSION, tool_name, str(cwd), tool_input)

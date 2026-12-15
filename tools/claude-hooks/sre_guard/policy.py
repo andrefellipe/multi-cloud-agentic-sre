@@ -105,7 +105,7 @@ IDENTITY_KEYS = {
     "accountSource": "account_source",
 }
 AGENT_KEYS = frozenset({"loginSource", "tokenSource", "tokenPermissions"})
-PATH_KEYS = frozenset({"pattern", "scope", "credentialStore"})
+PATH_KEYS = frozenset({"pattern", "scope", "credentialStore", "runnable", "writtenBy"})
 PATH_REQUIRED = frozenset({"pattern", "scope"})
 LIMIT_KEYS = {
     "maxCommandBytes": "max_command_bytes",
@@ -119,6 +119,7 @@ TOOL_TYPE_KEYS = {
     "fileEdit": "file_edit",
     "knownTools": "known_tools",
     "localOnlyTools": "local_only_tools",
+    "mcpResource": "mcp_resource",
 }
 
 
@@ -245,6 +246,8 @@ def _protected_paths(value: object) -> tuple[PathPattern, ...]:
                 pattern=_text(table, "pattern"),
                 scope=PathScope(scope),
                 credential_store=_boolean(table, "credentialStore", default=False),
+                runnable=_boolean(table, "runnable", default=False),
+                written_by=_texts(table, "writtenBy") if "writtenBy" in table else (),
             )
         )
     return tuple(entries)

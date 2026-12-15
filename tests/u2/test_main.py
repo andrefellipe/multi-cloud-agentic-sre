@@ -166,6 +166,23 @@ def test_req_006_1_mcp_block_audits_server_and_tool(run_in_process: Runner, proj
     assert "secret words" not in (project / "docs" / "evidence" / "hook-audit.jsonl").read_text()
 
 
+def test_req_006_1_mcp_resource_block_audits_server_and_tool_only(
+    run_in_process: Runner, project: Path
+) -> None:
+    """An MCP resource read is audited like an MCP tool: its server and the resource tool,
+    never the resource's URI (REQ-006.1, REQ-003.1)."""
+    data = hook_input("ReadMcpResourceTool", project, server="example", uri="docs://made-up")
+    listing = hook_input("ListMcpResourcesTool", project)
+    assert run_in_process(data).rule == MCP_NOT_ALLOWLISTED
+    assert run_in_process(listing).rule == MCP_NOT_ALLOWLISTED
+    fields = {"ts": "2026-01-02T03:04:05Z", "toolType": "mcp", "rule": "mcp-not-allowlisted"}
+    assert _audit_lines(project) == [
+        {**fields, "mcpServer": "example", "mcpTool": "ReadMcpResourceTool"},
+        {**fields, "mcpTool": "ListMcpResourcesTool"},
+    ]
+    assert "made-up" not in (project / "docs" / "evidence" / "hook-audit.jsonl").read_text()
+
+
 def test_req_005_2_runtime_problem_blocks(run_in_process: Runner, project: Path) -> None:
     """A failed self-check blocks every call as guard-runtime (REQ-005.2)."""
     result = run_in_process(

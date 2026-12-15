@@ -25,6 +25,9 @@ INFRA_TOOL_WRITE = "infra-tool-write"
 CLOUD_CLI_NOT_READ = "cloud-cli-not-read"
 AWS_NOT_IN_SCOPE = "aws-not-in-scope"
 CREDENTIAL_SWITCH = "credential-switch"
+NESTED_AGENT = "nested-agent"
+PERSISTENCE = "persistence"
+LIVE_CHECKOUT = "live-checkout"
 IDENTITY_NOT_READ_ONLY = "identity-not-read-only"
 GITHUB_IDENTITY = "github-identity"
 IDENTITY_CHECK_FAILED = "identity-check-failed"
@@ -52,6 +55,9 @@ JUDGED_RULES = (
     CLOUD_CLI_NOT_READ,
     AWS_NOT_IN_SCOPE,
     CREDENTIAL_SWITCH,
+    NESTED_AGENT,
+    PERSISTENCE,
+    LIVE_CHECKOUT,
 )
 """The rules that judge a tool call once the guard is running with a valid policy."""
 
@@ -112,8 +118,9 @@ _REASONS = {
         "change in a pull request."
     ),
     GIT_REMOTE_WRITE: (
-        "Force pushes, remote branch deletes, pushes to a protected branch and hard resets are "
-        "blocked. Push a feature branch and open a pull request."
+        "Force pushes, remote branch deletes, pushes to a protected branch, hard resets and "
+        "changes to the checkout's remotes are blocked. Push a feature branch to the existing "
+        "remote and open a pull request."
     ),
     GITHUB_WRITE: (
         "Merging or approving pull requests, deleting branches, releases or repositories, "
@@ -134,9 +141,28 @@ _REASONS = {
         "brings an AWS resource the agent reads."
     ),
     CREDENTIAL_SWITCH: (
-        "The command picks other credentials, another CLI folder or another sign-in, or reads "
-        "stored credentials. The agent uses only the identities its launch command gives it; "
-        "ask the human if another one is needed."
+        "The command picks other credentials, another CLI folder or another sign-in (SSH and "
+        "an SSH remote included), or reads or changes stored credentials. The agent uses only "
+        "the identities its launch command gives it; ask the human if another one is needed."
+    ),
+    NESTED_AGENT: (
+        "Starting Claude Code from the shell would run an agent with settings and hooks the "
+        "command chooses, out of this guard's reach. Use the Agent tool for a subagent, or ask "
+        "the human to start the session."
+    ),
+    PERSISTENCE: (
+        "The command would leave code to run later outside this session: a change to git's "
+        "configuration, a program installed into a folder on PATH, or a job macOS starts at "
+        "login, on a schedule or through another app. Your terminal, a hook or another session "
+        "would run it with your sign-ins and without this guard. Install project tools with uv "
+        "sync or uv add, read git settings with git config --get or --list, or ask the human."
+    ),
+    LIVE_CHECKOUT: (
+        "The command would switch the project checkout's branch or rewrite its files from "
+        "another commit, branch, stash, patch or archive, which can replace the guard, its "
+        "settings or CI with another copy. Do branch work in a worktree under build/ (git "
+        "worktree add build/wt-<name>); the human brings merged changes into the project "
+        "checkout from their own terminal."
     ),
     IDENTITY_NOT_READ_ONLY: (
         "This session is not signed in to the cloud as the agent's read-only identity, so that "
@@ -178,9 +204,9 @@ _REASONS = {
 }
 
 _UNRESOLVED_WRITE = (
-    "The command writes to a path the guard cannot work out before it runs: an unknown "
-    "variable, a command substitution, input from xargs or find, or an unknown directory. "
-    "Write the path out in full, or ask the human to run the command."
+    "The command writes to, or runs a program from, a path the guard cannot work out before "
+    "it runs: an unknown variable, a command substitution, input from xargs or find, or an "
+    "unknown directory. Write the path out in full, or ask the human to run the command."
 )
 
 

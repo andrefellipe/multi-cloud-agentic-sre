@@ -1,7 +1,9 @@
 """The path rules: protected paths and credential stores (GC5, BR1.1 to BR1.5).
 
 - **protected-path** (BR1.1): a file-edit call whose target, normalised, is a
-  protected path or under a protected folder.
+  protected path or under a protected folder. The target counts as written too,
+  with no link followed, so a link inside a protected folder is protected
+  wherever it points.
 - **credential-store** (BR1.5, REQ-002.1): a shell segment that names a
   credential store in any spelling, whatever its command, reads included. A
   segment that names a folder above a credential store, such as ``~`` or
@@ -25,17 +27,39 @@
   not follow, a write command's argument or a redirection target holds an
   unknown part, or the command takes its arguments from ``xargs`` or
   ``find -exec``.
+- **protected-path-shell for programs** (REQ-002.1): a segment whose program
+  is a protected path, or under a protected folder, by any path to it
+  (relative, ``./``, absolute, ``~``, through a link), unless the deepest
+  protected path that holds it is marked ``runnable``, as the Homebrew CLIs
+  inside ``/opt/homebrew/`` and uv's Pythons are. The
+  wrappers (``env``, ``exec``, ``command``, ``nohup``, ``time``, ``xargs`` and
+  the others) are already unwrapped by the analyser, and a script given to a
+  shell, ``source`` or an interpreter is one of its words, so every form is
+  judged. A program given by a path the guard cannot resolve (an unknown
+  directory or variable) is blocked too, and so is a bare program name after a
+  PATH change in a protected folder, where the shell may find it there.
+- **protected-path-shell for writers** (REQ-002.1): a command on a protected
+  path's ``writtenBy`` list, such as ``uv python install``, which writes the
+  path without naming it.
 
 A segment names a path through its words, its redirection targets, the values
 it gives to variables, its heredoc and here-string bodies, and the text of its
-parameter expansions; the executable counts only for credential stores, so
-running a protected tool such as ``tools/ci/check_pins.sh`` is not naming it.
+parameter expansions. Its executable counts as the program it runs, above. A
+word that is one path is judged by where it resolves, with its links followed
+and as written: an absolute or ``~`` path exactly, a relative one from each
+working directory the guard knows. Free text (code given to an interpreter, a
+heredoc body, a parameter expansion, a flag with a value stuck to it, or a
+relative path from an unknown directory) may build a path from pieces, so the
+protected paths' bare names are searched for in it too. The credential stores'
+names are searched for in every text, one path or not.
 """
 
 import os
-from collections.abc import Iterable, Sequence
+import re
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 
+from sre_guard.commands import program, readings
 from sre_guard.model import CommandSegment, ExpandedWord, GuardPolicy
 from sre_guard.paths import (
     UNKNOWN,
@@ -44,6 +68,7 @@ from sre_guard.paths import (
     absolute,
     cwd_spellings,
     fold,
+    lexical,
     named_in_text,
     normalise,
     normalise_pattern,
@@ -89,12 +114,19 @@ class PathFinding:
 
 @dataclass(frozen=True, slots=True)
 class _View:
-    """What one segment names: folded texts, normalised paths and glob patterns."""
+    """What one segment names: folded texts, normalised paths and glob patterns.
+
+    ``texts`` holds every text, for the credential stores; ``free_texts`` only
+    the texts that are not one path the guard resolves exactly, for the other
+    protected paths. ``entries`` are the paths as written (:func:`lexical`).
+    """
 
     segment: CommandSegment
     texts: tuple[str, ...]
+    free_texts: tuple[str, ...]
     executable_text: str
     paths: tuple[str, ...]
+    entries: tuple[str, ...]
     executable_paths: tuple[str, ...]
     patterns: tuple[str, ...]
     relative: tuple[tuple[ProtectedRoot, str], ...]
@@ -107,13 +139,47 @@ def _words(segment: CommandSegment) -> list[ExpandedWord]:
 
 
 def _candidates(value: str) -> list[str]:
-    """Return the parts of a word value that may be a path: the value and what follows '='."""
+    """Return the parts of a word value that may be a path: the value, what follows '=',
+    and what follows a one-letter flag it is stuck to (``-o.claude/x``)."""
     found = [] if value.startswith("-") else [value]
     if "=" in value:
         after = value.split("=", 1)[1]
         if after:
             found.append(after)
+    elif value.startswith("-") and not value.startswith("--"):
+        found.append(value[2:])
     return [each for each in found if each and UNKNOWN not in each]
+
+
+PATH_TEXT = re.compile(r"[\w.\-/~+@%]+")
+"""Text made only of the characters of a path: no code, quote, list or second ``=``."""
+
+
+def _one_path(segment: CommandSegment, value: str) -> bool:
+    """Return True if a word value is one path the guard can resolve exactly.
+
+    That is a value of path characters only, or ``name=path`` once, not a
+    flag with a value stuck to it (``-o.claude/x``), whose paths are absolute
+    or ``~``, or relative to a working directory the guard knows. Such a value
+    is judged by where it resolves, so ``/elsewhere/.claude/x`` is not the
+    project's ``.claude/``. Anything else is free text, which a program may
+    split or build a path from (``a,.claude/x``, ``key=x=.claude/y``), and is
+    searched for the protected paths' names as well.
+    """
+    if UNKNOWN in value:
+        return False
+    name, equals, after = value.partition("=")
+    if not PATH_TEXT.fullmatch(after if equals else name):
+        return False
+    if equals and not PATH_TEXT.fullmatch(name):
+        return False
+    if value.startswith("-") and not equals:
+        return False
+    relative = any(
+        not (os.path.isabs(each) or each == "~" or each.startswith("~/"))
+        for each in _candidates(value)
+    )
+    return not relative or (bool(segment.cwds) and not segment.cwd_unknown)
 
 
 class PathRules:
@@ -125,6 +191,11 @@ class PathRules:
         self.home = home
         self.stores = protected.select(credential_stores=True)
         self.others = protected.select(credential_stores=False)
+        self.writers: dict[str, list[tuple[tuple[str, ...], ProtectedRoot]]] = {}
+        for root in protected.roots:
+            for entry in root.pattern.written_by:
+                words = tuple(word.casefold() for word in entry.split())
+                self.writers.setdefault(words[0], []).append((words[1:], root))
         self.write_commands, self.subcommand_writes = _split_entries(policy.write_commands)
         self.reads, self.subcommand_reads = _split_entries(policy.protected_path_read_commands)
         self.settings_keys = tuple((key, fold(key)) for key in policy.settings_keys)
@@ -132,10 +203,16 @@ class PathRules:
     # File edits -------------------------------------------------------------
 
     def check_edit(self, paths: Iterable[str], cwd: str) -> PathFinding | None:
-        """BR1.1: block an edit of a protected path, in any spelling."""
+        """BR1.1: block an edit of a protected path, in any spelling.
+
+        The path counts with its links followed and as written, so a link inside
+        a protected folder is protected wherever it points: an edit through it
+        would replace what the folder holds.
+        """
         for path in paths:
             normal = normalise(path, cwd, self.home)
-            root = None if normal is None else self.protected.containing(normal)
+            entry = lexical(path, cwd, self.home)
+            root = None if normal is None else self.protected.containing(normal, entry)
             if normal is None or root is not None:
                 return PathFinding(PROTECTED_PATH, None if root is None else root.pattern.pattern)
         return None
@@ -188,28 +265,35 @@ class PathRules:
 
     def _view(self, segment: CommandSegment) -> _View:
         words = _words(segment)
-        texts: list[str] = []
-        for word in words:
-            texts.extend(fold(value) for value in word.values)
-            texts.extend(fold(text) for text in word.texts)
-        texts.extend(fold(text) for text in segment.data_texts)
-        texts.extend(fold(target) for target in segment.write_targets)
         values = [value for word in words for value in word.values]
         values.extend(segment.write_targets)
+        texts = [fold(value) for value in values]
+        free = [fold(value) for value in values if not _one_path(segment, value)]
+        free.extend(fold(value[2:]) for value in values if value[:1] == "-" and value[1:2] != "-")
+        inner = [fold(text) for word in words for text in word.texts]
+        inner.extend(fold(text) for text in segment.data_texts)
         patterns = [normalise_pattern(each) for word in words for each in word.glob_patterns]
         return _View(
             segment=segment,
-            texts=tuple(dict.fromkeys(texts)),
+            texts=tuple(dict.fromkeys([*texts, *inner])),
+            free_texts=tuple(dict.fromkeys([*free, *inner])),
             executable_text=fold(segment.executable),
-            paths=self._paths(segment, values),
+            paths=self._paths(segment, values, normalise),
+            entries=self._paths(segment, values, lexical),
             executable_paths=self._paths(
-                segment, [segment.executable] if segment.executable else []
+                segment, [segment.executable] if segment.executable else [], normalise
             ),
             patterns=tuple(dict.fromkeys(patterns)),
             relative=tuple(cwd_spellings(self.protected.roots, segment.cwds)),
         )
 
-    def _paths(self, segment: CommandSegment, values: Iterable[str]) -> tuple[str, ...]:
+    def _paths(
+        self,
+        segment: CommandSegment,
+        values: Iterable[str],
+        resolve: Callable[[str, str, str], str | None],
+    ) -> tuple[str, ...]:
+        """Return each value's path parts made absolute by ``resolve``, from each cwd."""
         found: list[str] = []
         for value in values:
             for candidate in _candidates(value):
@@ -220,7 +304,7 @@ class PathRules:
                 else:
                     bases = segment.cwds
                 for base in bases:
-                    normal = normalise(candidate, base, self.home)
+                    normal = resolve(candidate, base, self.home)
                     if normal is not None:
                         found.append(normal)
         return tuple(dict.fromkeys(found))
@@ -246,12 +330,78 @@ class PathRules:
 
     def _protected(self, view: _View) -> PathFinding | None:
         segment = view.segment
+        ran = self._program(view)
+        if ran is not None:
+            return ran
+        written = self._writer(segment)
+        if written is not None:
+            return PathFinding(PROTECTED_PATH_SHELL, written)
         writes = self._writes(segment)
         named = self._named(view, writes)
         if named is not None and not (not writes and self._known_read(segment)):
             return PathFinding(PROTECTED_PATH_SHELL, named)
         if writes and self._unresolved_write(segment):
             return PathFinding(PROTECTED_PATH_SHELL)
+        return None
+
+    def _program(self, view: _View) -> PathFinding | None:
+        """Return the block for running a protected program that is not runnable, if any."""
+        segment = view.segment
+        if "/" not in segment.executable:
+            # A bare name is found on PATH, which holds no protected folder unless
+            # the command changed it; a changed PATH may then find the program in
+            # the protected folder the segment runs in.
+            if segment.path_changed:
+                for cwd in segment.cwds:
+                    here = normalise(cwd, "/", self.home)
+                    root = None if here is None else self._not_runnable(here)
+                    if root is not None:
+                        return PathFinding(PROTECTED_PATH_SHELL, root.pattern.pattern)
+            return None
+        if not view.executable_paths:
+            return PathFinding(PROTECTED_PATH_SHELL)
+        for path in view.executable_paths:
+            root = self._not_runnable(path)
+            if root is not None:
+                return PathFinding(PROTECTED_PATH_SHELL, root.pattern.pattern)
+        return None
+
+    def _not_runnable(self, path: str) -> ProtectedRoot | None:
+        """Return the protected path that holds ``path`` and is not runnable, if any.
+
+        The deepest protected path that holds it decides, so a runnable entry
+        inside a protected folder, such as ``/opt/homebrew/Cellar/uv/`` inside
+        ``/opt/homebrew/``, lets its programs run.
+        """
+        holding = [root for root in self.others if root.contains(path)]
+        if not holding:
+            return None
+        deepest = max(holding, key=lambda root: len(root.path))
+        return None if deepest.pattern.runnable else deepest
+
+    def _writer(self, segment: CommandSegment) -> str | None:
+        """Return the pattern a ``writtenBy`` command writes without naming it, if any."""
+        entries = self.writers.get(program(segment.executable))
+        if not entries:
+            return None
+
+        def relevant(words: tuple[str, ...]) -> bool:
+            return any(
+                len(words) < len(entry) and entry[: len(words)] == words for entry, _ in entries
+            )
+
+        found = readings(
+            segment.own_args,
+            start=0,
+            value_flags=frozenset(),
+            max_words=max(len(entry) for entry, _ in entries),
+            relevant=relevant,
+            more_args=segment.args_from_input,
+        )
+        for reading in found:
+            for entry, root in entries:
+                if reading.words[: len(entry)] == entry:
+                    return root.pattern.pattern
         return None
 
     def _named(self, view: _View, writes: bool) -> str | None:
@@ -261,13 +411,21 @@ class PathRules:
             for key, folded in self.settings_keys:
                 if folded in text:
                     return key
+        for text in view.free_texts:
             root = named_in_text(text, self.others, relative)
             if root is not None:
                 return root.pattern.pattern
-        for path in view.paths:
-            for root in self.others:
-                if root.contains(path) or (writes and root.is_below(path)):
-                    return root.pattern.pattern
+        holding = [
+            root
+            for root in self.others
+            for path in view.paths
+            if root.contains(path) or (writes and root.is_below(path))
+        ]
+        holding.extend(
+            root for root in self.others for entry in view.entries if root.contains_entry(entry)
+        )
+        if holding:
+            return max(holding, key=lambda root: len(root.path)).pattern.pattern
         for pattern in view.patterns:
             for root in self.others:
                 reach = pattern_reach(pattern, root)

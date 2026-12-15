@@ -62,7 +62,7 @@ def labelled(*events: dict[str, Any], **parts: Any) -> FakeGitHub:
         ["docs/notes.md"],
         ["docs/runbooks/notes.md", "infra/azure/permanent/main.tf", "src/app.py"],
         ["docs/.github/notes.md", "tools/cicd/x.py", "tools/claude-hooks-old/guard.py"],
-        ["~/.claude/settings.json", ".claude/settings.json.md"],
+        ["~/.claude/settings.json", ".claude.md", "docs/claude/settings.json"],
     ],
 )
 def test_no_protected_path_passes_without_a_label(names: list[str], base: Path) -> None:
@@ -76,7 +76,9 @@ def test_no_protected_path_passes_without_a_label(names: list[str], base: Path) 
     ("name", "pattern"),
     [
         (".mcp.json", ".mcp.json"),
-        (".claude/settings.json", ".claude/settings.json"),
+        (".claude/settings.json", ".claude/"),
+        (".claude/skills/aidlc/SKILL.md", ".claude/"),
+        (".claude/hooks/aidlc-audit.ts", ".claude/"),
         (".github/workflows/guardrail-gate.yml", ".github/"),
         (GUARD_FILE, "tools/claude-hooks/"),
         ("tools/ci/gate_paths.py", "tools/ci/"),
@@ -85,7 +87,7 @@ def test_no_protected_path_passes_without_a_label(names: list[str], base: Path) 
         (".GitHub/Workflows/new.yml", ".github/"),
         ("TOOLS/CI/NEW.PY", "tools/ci/"),
         ("tools", "tools/ci/"),
-        (".claude", ".claude/settings.json"),
+        (".claude", ".claude/"),
         ("tools/ci", "tools/ci/"),
     ],
 )

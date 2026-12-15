@@ -113,6 +113,13 @@ KNOWN_TOOL_INPUTS: dict[str, dict[str, object]] = {
     "TodoWrite": {"todos": []},
     "Skill": {"skill": "example"},
     "Agent": {"prompt": "look at the code"},
+    "TaskCreate": {"subject": "example", "description": "example"},
+    "TaskGet": {"taskId": "1"},
+    "TaskList": {},
+    "TaskUpdate": {"taskId": "1", "status": "completed"},
+    "SubagentHandback": {"message": "example report"},
+    "ReportFindings": {"findings": []},
+    "WaitForMcpServers": {"servers": ["context7"]},
 }
 
 
@@ -123,7 +130,28 @@ def test_req_005_1_known_tools_are_allowed(judge: Judge, project: Path, name: st
     assert decision.tool_type is ToolType.OTHER
 
 
-@pytest.mark.parametrize("name", ["PowerShell", "bash", "NewTool", "read"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "PowerShell",
+        "bash",
+        "NewTool",
+        "read",
+        "SendMessage",
+        "EnterWorktree",
+        "ExitWorktree",
+        "Workflow",
+        "CronCreate",
+        "ScheduleWakeup",
+        "RemoteTrigger",
+        "PushNotification",
+        "Artifact",
+        "SendUserFile",
+        "REPL",
+        "TaskOutput",
+        "SendToProject",
+    ],
+)
 def test_req_005_1_unknown_tools_are_denied(judge: Judge, project: Path, name: str) -> None:
     """A tool not on the known-tools list is denied (SD-6, REQ-005.1)."""
     decision = judge.judge(call(name, project, command="x"))

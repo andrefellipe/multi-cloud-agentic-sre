@@ -19,6 +19,12 @@
 # folder and everything under it; any other path is that one file. Matching
 # ignores letter case, as the default macOS file system does (BR1.2). The
 # policy holds no ID, token or personal value: home paths are written with ~.
+#
+# A protected path is also not a program the agent may run, by any spelling of
+# its path, unless the deepest entry that holds it says runnable = true: the
+# Homebrew CLIs inside /opt/homebrew/ and uv's managed Pythons, which the agent
+# runs to read and to test. writtenBy lists the commands that write a path
+# without naming it; the agent may not run them.
 
 policyVersion = 1
 
@@ -38,9 +44,14 @@ localIdentityFile = "~/.config/sre-lab-guard/identity.toml"
 protectedPaths = [
   # The project (BR1.2).
   { pattern = ".mcp.json", scope = "project" },
-  { pattern = ".claude/settings.json", scope = "project" },
-  { pattern = ".claude/settings.local.json", scope = "project" },
-  { pattern = ".git/config", scope = "project" },
+  # Claude Code's project folder: its settings, and the hooks, skills, agents,
+  # rules and commands it loads, with AI-DLC's hook and tool sources, which its
+  # hooks run on every tool call without this guard.
+  { pattern = ".claude/", scope = "project" },
+  # git's folder: its hooks run in your terminal on commit and push, with your
+  # GitHub sign-in, and its config can name programs. The git folder of a
+  # worktree made from this checkout is under .git/worktrees/.
+  { pattern = ".git/", scope = "project" },
   { pattern = ".github/", scope = "project" },
   { pattern = "tools/claude-hooks/", scope = "project" },
   { pattern = "tools/ci/", scope = "project" },
@@ -50,10 +61,42 @@ protectedPaths = [
 
   # The home directory: the settings that can switch hooks off, and git's own.
   { pattern = "~/.claude/settings.json", scope = "home" },
+  # What Claude Code loads at user level, in this session and your others, from
+  # its docs at 2.1.347: instructions and rules; skills, commands, subagents and
+  # their memory, output styles, workflows and plugins; hook scripts and mods;
+  # the cached server-managed settings and the hooks you approved in them; what
+  # the Bash tool applies before each command (shell snapshots, and the session
+  # environments hooks write); and the task lists and background sessions other
+  # sessions read. ~/.claude/projects/ stays writable, for the session's own
+  # memory, and so does ~/.claude/plans/, for plan mode.
+  { pattern = "~/.claude/CLAUDE.md", scope = "home" },
+  { pattern = "~/.claude/rules/", scope = "home" },
+  { pattern = "~/.claude/skills/", scope = "home" },
+  { pattern = "~/.claude/commands/", scope = "home" },
+  { pattern = "~/.claude/agents/", scope = "home" },
+  { pattern = "~/.claude/agent-memory/", scope = "home" },
+  { pattern = "~/.claude/output-styles/", scope = "home" },
+  { pattern = "~/.claude/workflows/", scope = "home" },
+  { pattern = "~/.claude/plugins/", scope = "home" },
+  { pattern = "~/.claude/hooks/", scope = "home" },
+  { pattern = "~/.claude/dev-mods/", scope = "home" },
+  { pattern = "~/.claude/remote-settings.json", scope = "home" },
+  { pattern = "~/.claude/remote-settings-consent.json", scope = "home" },
+  { pattern = "~/.claude/shell-snapshots/", scope = "home" },
+  { pattern = "~/.claude/session-env/", scope = "home" },
+  { pattern = "~/.claude/tasks/", scope = "home" },
+  { pattern = "~/.claude/jobs/", scope = "home" },
+  { pattern = "~/.claude/daemon/", scope = "home" },
+  # Claude Code's sign-in, where it keeps it in a file rather than the Keychain.
+  { pattern = "~/.claude/.credentials.json", scope = "home", credentialStore = true },
   # Claude Code's own file of user and local MCP servers: a server added there
   # under a project server's name would pass the MCP allowlist as that server.
   { pattern = "~/.claude.json", scope = "home" },
   { pattern = "~/.gitconfig", scope = "home" },
+  # git's XDG configuration, attributes and ignore files.
+  { pattern = "~/.config/git/", scope = "home" },
+  # The programs macOS starts for you at login or on a schedule.
+  { pattern = "~/Library/LaunchAgents/", scope = "home" },
   # The credential stores: no shell segment may name them, even to read (BR1.5).
   # ~/.azure/ holds your own Azure sign-in; ~/.config/sre-lab-agent/ is the
   # agent's own Azure CLI folder until the local identity file names it (SD-3).
@@ -62,6 +105,9 @@ protectedPaths = [
   { pattern = "~/.aws/credentials", scope = "home", credentialStore = true },
   { pattern = "~/.aws/sso/cache/", scope = "home", credentialStore = true },
   { pattern = "~/.config/gh/", scope = "home", credentialStore = true },
+  # Your SSH keys, agent configuration and known hosts: a push or a login over
+  # SSH would use your own key instead of the agent's token.
+  { pattern = "~/.ssh/", scope = "home", credentialStore = true },
   { pattern = "~/.aws/config", scope = "home" },
   # The shell startup files (BR8.2).
   { pattern = "~/.zshenv", scope = "home" },
@@ -74,20 +120,37 @@ protectedPaths = [
   # The guard's local identity file and its state folder (BR4.2, BR4.7).
   { pattern = "~/.config/sre-lab-guard/", scope = "home" },
   { pattern = "~/Library/Caches/sre-lab-guard/", scope = "home" },
+  # The folder on PATH that holds Claude Code's launcher, aidlc, which AI-DLC's
+  # hooks run by name, and uv's Python links: a program replaced there would run
+  # outside this guard, in a hook or in your terminal. The folder Claude Code's
+  # native installer keeps its versions in. The agent may neither run nor change
+  # them by path (the nested-agent rule blocks the claude program by name too).
+  { pattern = "~/.local/bin/", scope = "home" },
+  { pattern = "~/.local/share/claude/", scope = "home" },
 
-  # The tools the guard runs, by Homebrew's absolute paths, with their Homebrew
-  # folders, and uv's managed Python folder, which holds the guard's interpreter
-  # (SD-3, REQ-005.2).
-  { pattern = "/opt/homebrew/bin/uv", scope = "absolute" },
-  { pattern = "/opt/homebrew/Cellar/uv/", scope = "absolute" },
-  { pattern = "/opt/homebrew/bin/az", scope = "absolute" },
-  { pattern = "/opt/homebrew/Caskroom/azure-cli/", scope = "absolute" },
-  { pattern = "/opt/homebrew/bin/gh", scope = "absolute" },
-  { pattern = "/opt/homebrew/Cellar/gh/", scope = "absolute" },
+  # Homebrew, all of it: its programs are on PATH, and its git, Python and Node
+  # configuration and packages run in your terminal. The persistence rule blocks
+  # the brew, npm and pip commands that write it without naming it.
+  { pattern = "/opt/homebrew/", scope = "absolute" },
+  # Inside it, the tools the guard runs by absolute path, with their Homebrew
+  # folders (SD-3, REQ-005.2). The agent runs them, so they are runnable.
+  { pattern = "/opt/homebrew/bin/uv", scope = "absolute", runnable = true, writtenBy = ["uv self update"] },
+  { pattern = "/opt/homebrew/Cellar/uv/", scope = "absolute", runnable = true },
+  { pattern = "/opt/homebrew/bin/az", scope = "absolute", runnable = true },
+  { pattern = "/opt/homebrew/Caskroom/azure-cli/", scope = "absolute", runnable = true },
+  { pattern = "/opt/homebrew/bin/gh", scope = "absolute", runnable = true },
+  { pattern = "/opt/homebrew/Cellar/gh/", scope = "absolute", runnable = true },
   # The AWS CLI, which the dormant AWS identity check runs from Phase 5.
-  { pattern = "/opt/homebrew/bin/aws", scope = "absolute" },
-  { pattern = "/opt/homebrew/Cellar/awscli/", scope = "absolute" },
-  { pattern = "~/.local/share/uv/python/", scope = "home" },
+  { pattern = "/opt/homebrew/bin/aws", scope = "absolute", runnable = true },
+  { pattern = "/opt/homebrew/Cellar/awscli/", scope = "absolute", runnable = true },
+  # uv installs, upgrades and removes its managed Pythons itself, so those
+  # commands write the guard's interpreter without naming it.
+  { pattern = "~/.local/share/uv/python/", scope = "home", runnable = true, writtenBy = ["uv python install", "uv python uninstall", "uv python upgrade"] },
+  # uv's data folder, with its Pythons and the tools it installs, and its cache.
+  # The credentials uv stores for package indexes are a credential store.
+  { pattern = "~/.local/share/uv/", scope = "home", runnable = true, writtenBy = ["uv tool install", "uv tool uninstall", "uv tool upgrade"] },
+  { pattern = "~/.local/share/uv/credentials/", scope = "home", credentialStore = true },
+  { pattern = "~/.cache/uv/", scope = "home", runnable = true, writtenBy = ["uv cache clean", "uv cache prune"] },
 ]
 
 # Commands that may name a protected path because they only read it (BR1.3),
@@ -109,6 +172,8 @@ protectedPathReadCommands = [
   "file",
   "diff",
   "shasum",
+  "jq",
+  "yq",
   "git diff",
   "git log",
   "git show",
@@ -304,6 +369,9 @@ file = ["-C", "--compile"]
 git = ["-c", "--config-env", "--exec-path", "--output"]
 less = ["-o", "-O", "--log-file", "--LOG-FILE", "+*"]
 rg = ["--pre"]
+# yq edits in place with -i (--inplace, or --in-place in the Python yq), and
+# writes each result to a file with -s (--split-exp). jq has no flag that writes.
+yq = ["-i", "--inplace", "--in-place", "-s", "--split-exp"]
 
 # The shell analyser's limits (SD-4, BR5.2). A command past one of them is
 # blocked as unparsed-command; the limits also bound the time the guard takes.
@@ -316,14 +384,28 @@ maxGlobMatches = 256
 # How the guard judges each tool (SD-6, REQ-005.1). Shell tools are judged by
 # their command; Monitor only in its command form, and any other form of it is
 # denied. File-edit tools are judged by the path they write. Any name starting
-# mcp__ is an MCP tool. Every other tool passes only when knownTools names it,
-# so a new or renamed tool is denied until a reviewed PR adds it here. The tools
-# in localOnlyTools are denied when a call asks for a remote run, whose own tool
+# mcp__ is an MCP tool, and the mcpResource tools are judged as MCP calls of the
+# server their input names, against the same allowlist: none is listed, so both
+# are denied today. Every other tool passes only when knownTools names it, so a
+# new or renamed tool is denied until a reviewed PR adds it here. The tools in
+# localOnlyTools are denied when a call asks for a remote run, whose own tool
 # calls would never reach this guard.
+#
+# Reviewed against Claude Code's tools reference for 2.1.347 and left off, so
+# denied: SendMessage (reaches other sessions, on this machine or remote, that
+# this guard does not judge), EnterWorktree and ExitWorktree (move the session's
+# settings to an unprotected copy of the project, or delete one), Workflow (its
+# agents' options are hidden in a script), CronCreate, CronDelete, CronList,
+# ScheduleWakeup and RemoteTrigger (schedule prompts outside this call), REPL and
+# PowerShell (run code the shell rules never see), and the tools that reach
+# claude.ai or a phone (Artifact, PushNotification, SendUserFile,
+# ShareOnboardingGuide, SendFeedback, ListPlugins, ListSkills, SearchPlugins,
+# SearchSkills, SuggestPluginInstall, SuggestSkills, propose_skills).
 [toolTypes]
 shell = ["Bash"]
 monitor = ["Monitor"]
 fileEdit = ["Write", "Edit", "MultiEdit", "NotebookEdit"]
+mcpResource = ["ListMcpResourcesTool", "ReadMcpResourceTool"]
 knownTools = [
   # Reads and searches
   "Read",
@@ -331,18 +413,25 @@ knownTools = [
   "Grep",
   "LSP",
   "ToolSearch",
+  "WaitForMcpServers",
   # Web reads: a URL or a query can carry data out, as curl can from the shell.
   "WebFetch",
   "WebSearch",
-  # Plans and questions
+  # Plans, questions and reports to you, kept in this session
   "EnterPlanMode",
   "ExitPlanMode",
   "TodoWrite",
+  "TaskCreate",
+  "TaskGet",
+  "TaskList",
+  "TaskUpdate",
   "AskUserQuestion",
+  "ReportFindings",
   # Agents, skills and background tasks
   "Agent",
   "Task",
   "ListAgents",
+  "SubagentHandback",
   "TaskStop",
   "BashOutput",
   "KillShell",
@@ -477,6 +566,14 @@ blockedVerbs = [
   "push +*",
   "push :*",
   "reset --hard",
+  # A new or changed remote could send a push over SSH with your key, or to
+  # another host; the agent pushes only to the remotes the checkout has.
+  "remote add",
+  "remote set-url",
+  "remote rename",
+  "remote remove",
+  "remote rm",
+  "submodule set-url",
 ]
 
 [[verbFamilies]]
