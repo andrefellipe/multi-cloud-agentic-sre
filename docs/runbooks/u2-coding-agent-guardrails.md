@@ -1561,10 +1561,18 @@ Ask it to run `gh api user --jq .login`. It must answer with the machine user's 
 
 ### 46. Land the code owners file and merge it (you)
 
-In the new session, the agent writes `guardrail-staging/.github/CODEOWNERS` and opens the pull request `chore/codeowners` as the machine user. `guardrail-paths` fails on it while it holds the staging folder; that is expected until you land it. Check who opened it:
+In the new session, the agent writes `guardrail-staging/.github/CODEOWNERS` and opens the pull request `chore/codeowners` as the machine user. `guardrail-paths` fails on it while it holds the staging folder; that is expected until you land it.
+
+Your terminal is new since step 42, so read the machine user's login again, from the identity file:
 
 ```
-[ "$(gh pr view chore/codeowners --json author --jq .author.login)" = "$AGENT_GH_LOGIN" ] && echo "opened by the machine user" || echo "opened by someone else"
+AGENT_GH_LOGIN="$(sed -n 's/^githubLogin = "\([A-Za-z0-9-]*\)"$/\1/p' "$HOME/.config/sre-lab-guard/identity.toml")" && [ -n "$AGENT_GH_LOGIN" ] && [ "$AGENT_GH_LOGIN" != "pending-rollout-step-9" ] && echo "login read" || echo "login not read"
+```
+
+It must print `login read`. Then check who opened the pull request:
+
+```
+[ -n "$AGENT_GH_LOGIN" ] && [ "$(gh pr view chore/codeowners --json author --jq .author.login)" = "$AGENT_GH_LOGIN" ] && echo "opened by the machine user" || echo "opened by someone else"
 ```
 
 It must print `opened by the machine user`; send that line back. Make a folder of your own on the pull request's branch, under a local branch name of its own, since the agent may have the branch checked out:
