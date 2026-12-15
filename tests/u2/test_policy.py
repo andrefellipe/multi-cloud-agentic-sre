@@ -70,9 +70,8 @@ def test_repository_policy_protects_br1_2_paths() -> None:
     home = {pattern for pattern, scope in scopes.items() if scope is PathScope.HOME}
     assert {
         ".mcp.json",
-        ".claude/settings.json",
-        ".claude/settings.local.json",
-        ".git/config",
+        ".claude/",
+        ".git/",
         ".github/",
         "tools/claude-hooks/",
         "tools/ci/",
@@ -99,7 +98,8 @@ def test_repository_policy_protects_br1_2_paths() -> None:
 
 
 def test_repository_policy_marks_the_credential_stores() -> None:
-    """The five credential stores of BR1.5 are marked, and nothing else is (REQ-002.1)."""
+    """The five credential stores of BR1.5, SSH's keys and uv's stored credentials are
+    marked, and nothing else is (REQ-002.1)."""
     policy = load_policy(POLICY_FILE)
     assert {entry.pattern for entry in policy.credential_stores} == {
         "~/.azure/",
@@ -107,16 +107,115 @@ def test_repository_policy_marks_the_credential_stores() -> None:
         "~/.aws/credentials",
         "~/.aws/sso/cache/",
         "~/.config/gh/",
+        "~/.ssh/",
+        "~/.local/share/uv/credentials/",
+        "~/.claude/.credentials.json",
+    }
+
+
+def test_req_002_1_repository_policy_protects_claude_code_and_uv() -> None:
+    """The folder on PATH that holds Claude Code's launcher, Claude Code's install folder,
+    and uv's data and cache folders are home-scoped protected paths (REQ-002.1, REQ-005.2,
+    REQ-014.1)."""
+    policy = load_policy(POLICY_FILE)
+    home = {entry.pattern for entry in policy.protected_paths if entry.scope is PathScope.HOME}
+    assert {
+        "~/.local/bin/",
+        "~/.local/share/claude/",
+        "~/.local/share/uv/",
+        "~/.local/share/uv/python/",
+        "~/.cache/uv/",
+    } <= home
+    assert "~/.local/bin/claude" not in home
+
+
+CLAUDE_CODE_USER_PATHS = {
+    "~/.claude/settings.json",
+    "~/.claude/CLAUDE.md",
+    "~/.claude/rules/",
+    "~/.claude/skills/",
+    "~/.claude/commands/",
+    "~/.claude/agents/",
+    "~/.claude/agent-memory/",
+    "~/.claude/output-styles/",
+    "~/.claude/workflows/",
+    "~/.claude/plugins/",
+    "~/.claude/hooks/",
+    "~/.claude/dev-mods/",
+    "~/.claude/remote-settings.json",
+    "~/.claude/remote-settings-consent.json",
+    "~/.claude/shell-snapshots/",
+    "~/.claude/session-env/",
+    "~/.claude/tasks/",
+    "~/.claude/jobs/",
+    "~/.claude/daemon/",
+    "~/.claude/.credentials.json",
+}
+"""What Claude Code 2.1.347 loads at user level, from its docs, and its file sign-in."""
+
+
+def test_req_014_1_repository_policy_protects_where_planted_code_would_run() -> None:
+    """The project's .git/ and .claude/, what Claude Code loads at user level, git's XDG
+    folder, the folder on PATH, Homebrew and the login agents are protected; the session's
+    memory and plan folders are not (REQ-014.1, REQ-002.1)."""
+    policy = load_policy(POLICY_FILE)
+    scoped = {(entry.pattern, entry.scope) for entry in policy.protected_paths}
+    home = {pattern for pattern, scope in scoped if scope is PathScope.HOME}
+    claude = {pattern for pattern in home if pattern.startswith("~/.claude/")}
+    assert claude == CLAUDE_CODE_USER_PATHS
+    assert {
+        (".git/", PathScope.PROJECT),
+        (".claude/", PathScope.PROJECT),
+        ("~/.config/git/", PathScope.HOME),
+        ("~/.local/bin/", PathScope.HOME),
+        ("~/Library/LaunchAgents/", PathScope.HOME),
+        ("/opt/homebrew/", PathScope.ABSOLUTE),
+    } <= scoped
+    for gone in (".git/config", ".claude/settings.json", ".claude/settings.local.json"):
+        assert gone not in {pattern for pattern, _ in scoped}
+
+
+def test_req_002_1_only_the_tools_the_agent_runs_are_runnable() -> None:
+    """Only the Homebrew CLIs inside /opt/homebrew/, uv's Pythons, data folder and cache are
+    runnable, so every other protected path is a program the agent may not start
+    (REQ-002.1)."""
+    policy = load_policy(POLICY_FILE)
+    runnable = {entry.pattern for entry in policy.protected_paths if entry.runnable}
+    absolute = {e.pattern for e in policy.protected_paths if e.scope is PathScope.ABSOLUTE}
+    assert runnable == (absolute - {"/opt/homebrew/"}) | {
+        "~/.local/share/uv/python/",
+        "~/.local/share/uv/",
+        "~/.cache/uv/",
+    }
+    for entry in policy.protected_paths:
+        assert not (entry.runnable and entry.credential_store)
+
+
+def test_req_005_2_repository_policy_lists_uv_s_own_writers() -> None:
+    """uv's commands that write its Pythons, tools, cache or itself are listed (REQ-005.2)."""
+    policy = load_policy(POLICY_FILE)
+    writers = {e.pattern: set(e.written_by) for e in policy.protected_paths if e.written_by}
+    assert writers == {
+        "/opt/homebrew/bin/uv": {"uv self update"},
+        "~/.local/share/uv/python/": {
+            "uv python install",
+            "uv python uninstall",
+            "uv python upgrade",
+        },
+        "~/.local/share/uv/": {"uv tool install", "uv tool uninstall", "uv tool upgrade"},
+        "~/.cache/uv/": {"uv cache clean", "uv cache prune"},
     }
 
 
 def test_repository_policy_protects_the_tools_the_guard_runs() -> None:
-    """uv, az, gh and aws, their Homebrew folders and uv's Python are protected (REQ-005.2)."""
+    """All of Homebrew is protected, and uv, az, gh and aws, with their Homebrew folders,
+    are runnable entries inside it (REQ-005.2, REQ-002.1)."""
     policy = load_policy(POLICY_FILE)
     absolute = {
         entry.pattern for entry in policy.protected_paths if entry.scope is PathScope.ABSOLUTE
     }
     assert absolute == {
+        "/opt/homebrew/",
         "/opt/homebrew/bin/uv",
         "/opt/homebrew/Cellar/uv/",
         "/opt/homebrew/bin/az",
@@ -137,6 +236,58 @@ def test_repository_policy_lists_the_tool_types_of_sd6() -> None:
     assert {"Read", "Glob", "Grep", "WebFetch", "Agent", "Task", "Skill"} <= set(types.known_tools)
     for denied in ("SendMessage", "CronCreate", "EnterWorktree", "PowerShell", "Artifact"):
         assert denied not in types.known_tools
+
+
+LOCAL_TOOLS = (
+    "TaskCreate",
+    "TaskGet",
+    "TaskList",
+    "TaskUpdate",
+    "SubagentHandback",
+    "ReportFindings",
+    "WaitForMcpServers",
+)
+"""Claude Code 2.1.347's built-in tools that stay in the session and are known."""
+
+DENIED_TOOLS = (
+    "SendMessage",
+    "EnterWorktree",
+    "ExitWorktree",
+    "Workflow",
+    "CronCreate",
+    "CronDelete",
+    "CronList",
+    "ScheduleWakeup",
+    "RemoteTrigger",
+    "PushNotification",
+    "Artifact",
+    "SendUserFile",
+    "ShareOnboardingGuide",
+    "SendFeedback",
+    "ListPlugins",
+    "ListSkills",
+    "SearchPlugins",
+    "SearchSkills",
+    "SuggestPluginInstall",
+    "SuggestSkills",
+    "propose_skills",
+    "REPL",
+    "PowerShell",
+    "TaskOutput",
+    "SendToProject",
+)
+"""Built-in tools that reach a remote service, schedule work outside the call, run code the
+shell rules never see or move the session: none is known, so each is denied."""
+
+
+def test_req_005_1_repository_policy_knows_the_local_built_in_tools() -> None:
+    """The local, harmless built-in tools are known; the remote and scheduling ones and the
+    MCP resource tools are not (REQ-005.1, REQ-003.1)."""
+    types = load_policy(POLICY_FILE).tool_types
+    assert set(LOCAL_TOOLS) <= set(types.known_tools)
+    assert not set(DENIED_TOOLS) & set(types.known_tools)
+    assert types.mcp_resource == ("ListMcpResourcesTool", "ReadMcpResourceTool")
+    assert not set(types.mcp_resource) & set(types.known_tools)
 
 
 def drop(data: dict[str, Any], *path: str | int) -> None:
@@ -207,7 +358,25 @@ INVALID_CHANGES: list[tuple[str, tuple[str | int, ...], object]] = [
     ("empty list", ("protectedPaths",), []),
     ("empty list", ("writeCommands",), []),
     ("overlapping tools", ("toolTypes", "knownTools"), ["Read", "Bash"]),
+    ("wrong type", ("protectedPaths", 0, "runnable"), "yes"),
+    ("wrong type", ("protectedPaths", 0, "writtenBy"), "uv python install"),
+    ("wrong value", ("protectedPaths", 0, "writtenBy"), ["uv"]),
+    ("wrong value", ("protectedPaths", 0, "writtenBy"), ["uv a b c d"]),
+    ("wrong value", ("protectedPaths", 0, "writtenBy"), [""]),
+    ("overlapping tools", ("toolTypes", "mcpResource"), ["ReadMcpResourceTool", "Read"]),
+    ("wrong value", ("toolTypes", "mcpResource"), ["mcp__context7__query-docs"]),
+    ("wrong type", ("toolTypes", "mcpResource"), "ReadMcpResourceTool"),
 ]
+
+
+def test_req_002_1_a_credential_store_is_never_runnable(policy_data: dict[str, Any]) -> None:
+    """A credential store marked runnable is refused: it holds secrets, not programs."""
+    changed = copy.deepcopy(policy_data)
+    changed["protectedPaths"] = [
+        {"pattern": "~/.ssh/", "scope": "home", "credentialStore": True, "runnable": True}
+    ]
+    with pytest.raises(PolicyError, match="credential store never runs"):
+        parse_policy(changed)
 
 
 @pytest.mark.parametrize(("kind", "path", "value"), INVALID_CHANGES)
@@ -233,6 +402,7 @@ def test_invalid_policy_is_refused(
         ("protectedPaths", 0, "scope"),
         ("limits", "maxNesting"),
         ("toolTypes", "localOnlyTools"),
+        ("toolTypes", "mcpResource"),
         ("mcpAllowlist",),
         ("verbFamilies",),
         ("remoteGitCommands",),
@@ -266,7 +436,10 @@ def test_missing_key_or_section_is_refused(
 def test_req_002_credential_store_defaults_to_false(policy_data: dict[str, Any]) -> None:
     changed = copy.deepcopy(policy_data)
     changed["protectedPaths"] = [{"pattern": ".github/", "scope": "project"}]
-    assert parse_policy(changed).protected_paths[0].credential_store is False
+    entry = parse_policy(changed).protected_paths[0]
+    assert entry.credential_store is False
+    assert entry.runnable is False
+    assert entry.written_by == ()
 
 
 def test_missing_file_is_refused(tmp_path: Path) -> None:

@@ -159,18 +159,31 @@ def _frozen_mapping(values: FlagTable, what: str) -> FlagTable:
 
 @dataclass(frozen=True, slots=True)
 class PathPattern:
-    """One protected path (BR1.2). A pattern ending in ``/`` is a folder and all under it."""
+    """One protected path (BR1.2). A pattern ending in ``/`` is a folder and all under it.
+
+    ``runnable`` marks a path whose programs the agent may run by path, such as
+    the Homebrew CLIs and uv's managed Pythons; any other protected path is not
+    a program the agent may start. ``written_by`` lists the commands that write
+    the path without naming it, as ``uv python install`` writes uv's Pythons.
+    """
 
     pattern: str
     scope: PathScope
     case_insensitive: bool = True
     credential_store: bool = False
+    runnable: bool = False
+    written_by: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         _require_text(self.pattern, "a protected path")
         _require_member(PathScope, self.scope, "a protected path's scope")
         _require(not (GLOB_CHARACTERS & set(self.pattern)), "a protected path holds no glob")
         _require("\\" not in self.pattern, "a protected path holds no backslash")
+        _require(type(self.runnable) is bool, "runnable must be true or false")
+        _require(not (self.runnable and self.credential_store), "a credential store never runs")
+        _require_texts(self.written_by, "a protected path's writers", allow_empty=True)
+        for entry in self.written_by:
+            _require(2 <= len(entry.split()) <= 4, "a writer is a program and 1 to 3 words")
         if self.scope is PathScope.PROJECT:
             _require(self.pattern[0] not in "/~", "a project path is relative to the root")
         elif self.scope is PathScope.HOME:
@@ -408,16 +421,22 @@ class GuardLimits:
 
 @dataclass(frozen=True, slots=True)
 class ToolTypes:
-    """Which tool names the guard judges as shell, Monitor, file edit or known (SD-6)."""
+    """Which tool names the guard judges as shell, Monitor, file edit, MCP resource or known.
+
+    The MCP resource tools (``ListMcpResourcesTool``, ``ReadMcpResourceTool``)
+    reach an MCP server named in their input, so they are judged as MCP calls
+    of that server against the allowlist (SD-6, REQ-003.1).
+    """
 
     shell: tuple[str, ...]
     monitor: tuple[str, ...]
     file_edit: tuple[str, ...]
     known_tools: tuple[str, ...]
     local_only_tools: tuple[str, ...] = ()
+    mcp_resource: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
-        groups = (self.shell, self.monitor, self.file_edit, self.known_tools)
+        groups = (self.shell, self.monitor, self.file_edit, self.known_tools, self.mcp_resource)
         for group in (*groups, self.local_only_tools):
             _require(isinstance(group, tuple), "a tool list must be a tuple")
             for name in group:

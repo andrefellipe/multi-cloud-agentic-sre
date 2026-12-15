@@ -121,7 +121,7 @@ def test_protected_set_reports_ancestors(protected: ProtectedSet, project: Path)
 
 
 def test_select_splits_credential_stores(protected: ProtectedSet) -> None:
-    """The credential stores are the five of BR1.5 (REQ-002.1)."""
+    """The credential stores are the five of BR1.5, SSH's, uv's and Claude Code's (REQ-002.1)."""
     stores = {root.pattern.pattern for root in protected.select(credential_stores=True)}
     assert stores == {
         "~/.azure/",
@@ -129,6 +129,9 @@ def test_select_splits_credential_stores(protected: ProtectedSet) -> None:
         "~/.aws/credentials",
         "~/.aws/sso/cache/",
         "~/.config/gh/",
+        "~/.ssh/",
+        "~/.local/share/uv/credentials/",
+        "~/.claude/.credentials.json",
     }
     others = protected.select(credential_stores=False)
     assert len(others) + len(stores) == len(protected.roots)
@@ -166,7 +169,9 @@ def _pattern(protected: ProtectedSet, name: str) -> PathPattern:
     [
         ("{project}/.mcp.*", ".mcp.json", "names"),
         ("{project}/.mc?.json", ".mcp.json", "names"),
-        ("{project}/.git*/config", ".git/config", "names"),
+        ("{project}/.git*/config", ".git/", "names"),
+        ("{project}/.git*", ".git/", "names"),
+        ("{project}/.cl*/hooks/x.ts", ".claude/", "names"),
         ("{project}/.github/w*/ci.yml", ".github/", "names"),
         ("{project}/to*", "tools/ci/", "ancestor"),
         ("{project}/*.md", ".mcp.json", ""),

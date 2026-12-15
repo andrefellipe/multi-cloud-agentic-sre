@@ -62,3 +62,11 @@ REQ-112.1
 # PR 4, and REQ-112.1, listed under PR 7.
 REQ-073.1
 REQ-130.1
+
+# Fix (fix/REQ-002-guard-gaps): the gaps PR 9's live check found before wiring. A protected
+# program run by any path, Claude Code started from the shell, SSH and the Keychain, uv's
+# folders and its own writers, and the built-in tools Claude Code added. Their tests cite
+# REQ-001.1, REQ-002.1, REQ-003.1, REQ-005.1, REQ-005.2, REQ-011.1, REQ-012.2 and REQ-015.1 too,
+# listed above. Of REQ-014.1 they verify the guard's part: Claude Code runs only through the
+# launch command, and the agent cannot reach the Keychain that holds its token.
+REQ-014.1

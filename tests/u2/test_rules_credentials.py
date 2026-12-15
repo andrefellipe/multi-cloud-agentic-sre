@@ -13,6 +13,7 @@ from sre_guard.model import ExpandedWord, GuardPolicy, Outcome
 from sre_guard.reasons import (
     AWS_NOT_IN_SCOPE,
     CREDENTIAL_SWITCH,
+    GIT_REMOTE_WRITE,
     PROTECTED_PATH_SHELL,
     UNPARSED_COMMAND,
 )
@@ -20,7 +21,7 @@ from sre_guard.rules_credentials import CredentialRules
 from sre_guard.tools import Judge
 
 from tests.u2.support import UNKNOWN_WORD as UNKNOWN
-from tests.u2.support import bash, segment, word
+from tests.u2.support import add_worktree, bash, segment, word
 
 VARIABLES = [
     "AZURE_CONFIG_DIR=/usr/local/sbin az group list",
@@ -118,6 +119,77 @@ COMMANDS = [
     "security -i",
     "security -qi",
     "security -p prompt",
+    # The Keychain in every form: it holds your secrets and the agent's token (REQ-014.1).
+    "security",
+    "security list-keychains",
+    "security add-generic-password -a example -s example -w made-up -U",
+    "security delete-generic-password -s example",
+    "/usr/bin/security add-internet-password -s example.invalid -w made-up",
+    "env security find-certificate -a",
+    "bash -c 'security add-generic-password -s example -w made-up -U'",
+]
+SSH = [
+    # The SSH programs, in any form
+    "ssh -T git@github.com",
+    "ssh example.invalid",
+    "/usr/bin/ssh -V",
+    "scp src/app.py example.invalid:/srv",
+    "sftp example.invalid",
+    "ssh-add -l",
+    "ssh-agent -s",
+    "ssh-keygen -t ed25519 -f build/scratch/key -N ''",
+    "ssh-copy-id example.invalid",
+    "nohup ssh -N example.invalid",
+    "xargs ssh < hosts.txt",
+    "sh -c 'ssh -T git@github.com'",
+    # rsync and git to an SSH remote
+    "rsync -a src/ example.invalid:/srv/",
+    "rsync -a src/ user@example.invalid:srv",
+    "rsync -a -e ssh src/ dest/",
+    "rsync -a --rsh=ssh src/ dest/",
+    "rsync -a src/ rsync://example.invalid/module",
+    "git push git@github.com:example/repo.git HEAD",
+    "git push ssh://git@github.com/example/repo.git",
+    "git push github.com:example/repo.git feat/x",
+    "git push -u example-host:repo feat/x",
+    "git push --repo=git@github.com:example/repo.git",
+    "git push --repo example-host:repo",
+    "git fetch git+ssh://example.invalid/repo.git",
+    "git pull --depth 1 example-host:repo main",
+    "git clone git@github.com:example/repo.git build/scratch/repo",
+    "git clone -b main -- example-host:repo build/scratch/repo",
+    "git ls-remote ssh://example.invalid/repo.git",
+    "git archive --remote=example-host:repo HEAD",
+    "git -C build/wt push git@github.com:example/repo.git",
+    "git submodule add git@github.com:example/repo.git vendor/x",
+    "git remote set-url origin git@github.com:example/repo.git",
+    "git fetch 'ext::sh -c true'",
+    # git settings that redirect a remote or its transport
+    "git -c core.sshCommand='ssh -i x' fetch",
+    "git -c url.git@github.com:.insteadOf=https://github.com/ push",
+    "git -c remote.origin.url=example-host:repo push",
+    "git -c core.gitProxy=x fetch",
+    "git -c core.askPass=x fetch",
+    "git --config-env=core.sshCommand=EXAMPLE fetch",
+    "git config core.sshCommand 'ssh -i x'",
+    "git config --global url.git@github.com:.insteadOf https://github.com/",
+    "git config remote.origin.url https://example.invalid/repo.git",
+    "git config --add remote.origin.pushurl https://example.invalid/repo.git",
+    "git config --unset remote.origin.url",
+    "git config set core.askPass x",
+    "git config remote.origin.url",
+    # Variables that pick SSH's program, key agent or passphrase helper
+    "GIT_SSH_COMMAND='ssh -i x' git fetch",
+    "GIT_SSH=/usr/local/sbin/x git fetch",
+    "GIT_SSH_VARIANT=ssh git fetch",
+    "GIT_PROXY_COMMAND=x git fetch",
+    "SSH_ASKPASS=/usr/local/sbin/x git fetch",
+    "SSH_ASKPASS_REQUIRE=force git fetch",
+    "SSH_AUTH_SOCK=/usr/local/sbin/x git fetch",
+    "export GIT_SSH_COMMAND=x",
+    "env GIT_SSH_COMMAND=x git push",
+    "unset SSH_AUTH_SOCK",
+    "cat > notes.txt <<'EOF'\nexport GIT_SSH_COMMAND=x\nEOF",
 ]
 FLAGS = [
     "az storage blob list --account-name a -c c --account-key x",
@@ -155,7 +227,7 @@ ALLOWED = [
     "printf '%s' x",
     "for f in a b; do echo $f; done",
     "echo ${HOME:-/usr/local/sbin}",
-    "git config user.name example",
+    "git config --get user.name",
     "git config --get remote.origin.url",
     "git -c core.pager=cat log -3",
     "git -C build/wt status",
@@ -164,10 +236,43 @@ ALLOWED = [
     "gh auth status",
     "az account show",
     "az account list",
-    "security list-keychains",
-    "security",
     "cat > notes.txt <<'EOF'\nexport EDITOR=vi\nEOF",
     "cdk diff",
+]
+SSH_ALLOWED = [
+    # Ordinary pushes, fetches and remote reads over the checkout's own remote
+    "git push origin feat/REQ-002-example",
+    "git push -u origin feat/REQ-002-example",
+    "git push origin HEAD",
+    "git push origin feat/x:feat/x",
+    "git push origin HEAD:refs/heads/feat/x",
+    "git push --",
+    "git push --repo",
+    "git fetch origin",
+    "git fetch --prune origin",
+    "git -C build/wt-example pull --rebase origin main",
+    "git clone https://github.com/example/repo.git build/scratch/repo",
+    "git clone ./build/scratch/source build/scratch/copy",
+    "git ls-remote https://github.com/example/repo.git",
+    "git remote -v",
+    "git remote",
+    "git remote show origin",
+    "git remote get-url origin",
+    "git config --get-all remote.origin.url",
+    "git config --get-regexp remote",
+    "git config --list",
+    "git config list --show-origin",
+    "git config get remote.origin.url",
+    "git config --show-origin --get user.name",
+    "git config --show-scope --list",
+    "git config --get-color color.diff.new",
+    "git show HEAD:README.md",
+    "git log -1 --format=%ae",
+    "git commit -m 'docs: describe ssh in the README'",
+    "rsync -a src/ build/scratch/src/",
+    "rsync -a ./a:b build/scratch/",
+    "echo ssh",
+    "cat docs/ssh.md",
 ]
 UNREADABLE = [
     "export $NAME=x",
@@ -224,6 +329,62 @@ def test_req_012_2_git_words_the_rule_cannot_know(
     """The credential rule itself refuses git words it cannot know (BR5.2, REQ-012.2)."""
     with pytest.raises(UnreadableError):
         CredentialRules(policy).check(command_of(segment("git", *args)))
+
+
+@pytest.mark.parametrize("command", SSH)
+def test_req_012_2_ssh_and_ssh_remotes_are_blocked(
+    judge: Judge, project: Path, command: str
+) -> None:
+    """SSH signs in with your own key, not the agent's token, so the SSH programs, SSH
+    remotes in any git or rsync form, the settings and variables that redirect a remote or
+    its transport, and the Keychain are blocked (REQ-012.2, REQ-014.1)."""
+    decision = judge.judge(bash(command, project))
+    assert decision.outcome is Outcome.BLOCK, command
+    assert decision.rule == CREDENTIAL_SWITCH, (decision.rule, command)
+
+
+@pytest.mark.parametrize("command", SSH_ALLOWED)
+def test_req_012_2_ordinary_git_over_the_checkout_s_remote_is_allowed(
+    judge: Judge, project: Path, command: str
+) -> None:
+    """Pushes, fetches and remote reads over the checkout's own remote, refspecs with a
+    colon, and git config reads pass (REQ-012.2, REQ-015.1)."""
+    add_worktree(project, "wt-example")
+    decision = judge.judge(bash(command, project))
+    assert decision.outcome is Outcome.ALLOW, (decision.rule, command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git remote add backup https://example.invalid/repo.git",
+        "git remote rename origin upstream",
+        "git remote remove origin",
+        "git remote rm origin",
+        "git remote set-url --push origin https://example.invalid/repo.git",
+        "git -C build/wt remote set-url origin https://example.invalid/repo.git",
+        "git submodule set-url vendor/x https://example.invalid/repo.git",
+    ],
+)
+def test_req_011_1_changes_to_the_remotes_are_blocked(
+    judge: Judge, project: Path, command: str
+) -> None:
+    """A new, renamed, removed or re-pointed remote could send a push elsewhere, or over SSH
+    with your key; it is a git remote write (REQ-011.1, REQ-012.2)."""
+    decision = judge.judge(bash(command, project))
+    assert decision.rule == GIT_REMOTE_WRITE, (decision.rule, command)
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["git push $REMOTE feat/x", "git fetch --$FLAG example-host:repo", "git archive --remote=$R"],
+)
+def test_req_012_2_git_repository_the_guard_cannot_know_is_unparsed(
+    judge: Judge, project: Path, command: str
+) -> None:
+    """A repository the guard cannot know could be an SSH remote, so it blocks (BR5.2,
+    REQ-012.2)."""
+    assert judge.judge(bash(command, project)).rule == UNPARSED_COMMAND
 
 
 def test_req_012_2_git_without_a_subcommand(policy: GuardPolicy) -> None:

@@ -30,7 +30,7 @@ from sre_guard.rules_verbs import (
 )
 from sre_guard.tools import Judge
 
-from tests.u2.support import UNKNOWN_WORD, bash, judge_for, word
+from tests.u2.support import UNKNOWN_WORD, add_worktree, bash, judge_for, word
 
 TERRAFORM_BLOCKED = [
     "terraform apply",
@@ -49,7 +49,7 @@ TERRAFORM_BLOCKED = [
     "terraform workspace delete x",
     "tofu apply",
     "TERRAFORM Apply",
-    "/opt/homebrew/bin/terraform apply",
+    "/usr/local/bin/terraform apply",
     "tools/tf.sh lab apply",
     "./tools/tf.sh permanent destroy",
     "bash tools/tf.sh lab state rm x",
@@ -184,7 +184,7 @@ GIT_BLOCKED = [
     "git push origin fix/x:refs/heads/MAIN",
     "git push origin +HEAD:main",
     "git -C build/wt push origin main",
-    "git --git-dir=.git push --force origin x",
+    "git --work-tree=build/wt push --force origin x",
     "git -c push.default=current push -f",
     "git reset --hard HEAD~1",
     "git -C build/wt reset --hard",
@@ -366,9 +366,15 @@ def _id(case: tuple[str, Outcome, str]) -> str:
 def test_req_010_1_req_011_1_verb_families(
     judge: Judge, project: Path, case: tuple[str, Outcome, str]
 ) -> None:
-    """Each family blocks its writes in every form and allows its reads (REQ-010.1, REQ-011.1)."""
+    """Each family blocks its writes in every form and allows its reads (REQ-010.1, REQ-011.1).
+
+    git reset runs in a worktree under build/, since the live-checkout rule
+    blocks it first in the project checkout.
+    """
     rule, outcome, command = case
-    decision = judge.judge(bash(command, project))
+    worktree = add_worktree(project, "wt")
+    cwd = worktree if command.startswith("git reset") else project
+    decision = judge.judge(bash(command, cwd))
     assert decision.outcome is outcome, (decision.rule, command)
     if outcome is Outcome.BLOCK:
         assert decision.rule == rule
@@ -393,6 +399,7 @@ def test_req_011_1_gh_with_unknown_words_needs_the_github_verdict(
     judge: Judge, project: Path
 ) -> None:
     """A gh read with a word the guard cannot know is still gated on GitHub (BR4.5)."""
+    add_worktree(project, "wt")
     assessment = judge.assess(bash("gh pr view $NUMBER", project))
     assert assessment.decision.outcome is Outcome.ALLOW
     assert assessment.providers == (Provider.GITHUB,)

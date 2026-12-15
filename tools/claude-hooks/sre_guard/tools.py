@@ -3,15 +3,21 @@
 - **Shell:** the policy's shell tools (``Bash``), and ``Monitor`` when it runs a
   ``command``. The command goes through the shell analyser, then each rule
   over every segment, in this order: the path rules (credential stores, then
-  protected paths), the credential rule, the verb families, then the Azure
-  read model and the AWS switch. ``Monitor``'s WebSocket form is denied
-  (``monitor-not-command``).
+  protected paths), the credential rule, the nested Claude Code rule, the
+  persistence rule, the live-checkout rule, the verb families, then the Azure
+  read model and the AWS switch. ``Monitor``'s
+  WebSocket form is denied (``monitor-not-command``).
 - **File edit:** ``Write``, ``Edit``, ``MultiEdit`` and ``NotebookEdit``, judged
   by the path they write (``file_path``, or ``notebook_path``).
 - **Read tools:** ``Read``, ``Grep`` and ``Glob`` are known tools, also judged by
   the path they read against the credential stores (:data:`READ_TOOLS`).
 - **MCP:** any name that starts with ``mcp__``, split as
   ``mcp__<server>__<tool>`` and judged against the allowlist (``rules_mcp``).
+  The policy's MCP resource tools (``ListMcpResourcesTool``,
+  ``ReadMcpResourceTool``) are MCP calls too: of the server their ``server``
+  field names, with the resource tool's own name as the tool, against the same
+  allowlist. A call that names no server reaches every server, so it is
+  ``mcp-not-allowlisted``.
 - **Known tools:** any other tool passes only if the policy's known-tools list
   names it (``unknown-tool`` otherwise). An ``Agent`` or ``Task`` call that asks
   to run remotely is denied (``remote-agent``), because a remote agent's own
@@ -32,6 +38,7 @@ from dataclasses import dataclass
 
 from sre_guard.commands import Command, UnreadableError, command_of, leading_words, values
 from sre_guard.model import (
+    TOOL_NAME,
     CommandSegment,
     GuardDecision,
     GuardPolicy,
@@ -44,18 +51,25 @@ from sre_guard.paths import ProtectedSet
 from sre_guard.reasons import (
     CREDENTIAL_SWITCH,
     GUARD_INPUT,
+    LIVE_CHECKOUT,
+    MCP_NOT_ALLOWLISTED,
     MONITOR_NOT_COMMAND,
+    NESTED_AGENT,
+    PERSISTENCE,
     REMOTE_AGENT,
     UNKNOWN_TOOL,
     UNPARSED_COMMAND,
     allow,
     block,
 )
+from sre_guard.rules_agents import starts_claude
 from sre_guard.rules_aws import AwsRules
 from sre_guard.rules_azure import AzureRules, is_ungated
+from sre_guard.rules_checkout import CheckoutRules
 from sre_guard.rules_credentials import GIT_VALUE_FLAGS, CredentialRules
 from sre_guard.rules_mcp import McpRules
 from sre_guard.rules_paths import PathRules
+from sre_guard.rules_persistence import PersistenceRules
 from sre_guard.rules_verbs import VerbRules
 from sre_guard.shell import UnparsedCommandError, analyse, walk
 
@@ -165,6 +179,8 @@ class Judge:
         self.protected = ProtectedSet(policy.protected_paths, project_root, home)
         self.paths = PathRules(policy, self.protected, home)
         self.credentials = CredentialRules(policy)
+        self.persistence = PersistenceRules(home)
+        self.checkout = CheckoutRules(self.protected, project_root, home)
         self.verbs = VerbRules(policy)
         self.azure = AzureRules(policy)
         self.aws = AwsRules(policy)
@@ -183,6 +199,8 @@ class Judge:
             return _request(
                 call, ToolType.MCP, mcp_server=server, mcp_server_source=source, mcp_tool=tool
             )
+        if name in types.mcp_resource:
+            return self._mcp_resource(call)
         if name in types.monitor and "ws" in call.tool_input:
             return block(MONITOR_NOT_COMMAND, ToolType.OTHER)
         if name in types.shell or name in types.monitor:
@@ -202,6 +220,23 @@ class Judge:
                 return block(REMOTE_AGENT, ToolType.OTHER)
             return _request(call, ToolType.OTHER)
         return block(UNKNOWN_TOOL, ToolType.UNKNOWN, tool=name)
+
+    def _mcp_resource(self, call: HookCall) -> ToolCallRequest | GuardDecision:
+        """Return an MCP resource tool's call as an MCP call of the server it names."""
+        name = call.tool_name
+        server = call.tool_input.get("server")
+        if server is None or server == "":
+            # No server lists or reads the resources of every connected server.
+            return block(MCP_NOT_ALLOWLISTED, ToolType.MCP, tool=name, mcp_tool=name)
+        if not isinstance(server, str):
+            return block(GUARD_INPUT, ToolType.MCP, mcp_tool=name)
+        if TOOL_NAME.fullmatch(server) is None:
+            # Not a name the allowlist could hold, such as a connector's display name.
+            return block(MCP_NOT_ALLOWLISTED, ToolType.MCP, tool=name, mcp_tool=name)
+        source = self.mcp.source(server)
+        return _request(
+            call, ToolType.MCP, mcp_server=server, mcp_server_source=source, mcp_tool=name
+        )
 
     def judge(self, call: HookCall) -> GuardDecision:
         """Return the guard's decision on ``call``, before any identity check."""
@@ -278,6 +313,12 @@ class Judge:
             commands = [command_of(segment) for segment in all_segments]
             if any(self.credentials.check(command) for command in commands):
                 return Assessment(block(CREDENTIAL_SWITCH, ToolType.SHELL))
+            if any(starts_claude(command) for command in commands):
+                return Assessment(block(NESTED_AGENT, ToolType.SHELL))
+            if any(self.persistence.check(command) for command in commands):
+                return Assessment(block(PERSISTENCE, ToolType.SHELL))
+            if any(self.checkout.check(command) for command in commands):
+                return Assessment(block(LIVE_CHECKOUT, ToolType.SHELL))
             for check in (self.verbs.check, self._cloud):
                 for command in commands:
                     rule = check(command)

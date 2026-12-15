@@ -231,6 +231,11 @@ DIFFERENT: dict[str, tuple[Outcome, str]] = {
         Outcome.BLOCK,
         "stricter: az rest passes only as a GET on Azure Resource Manager (SD-5)",
     ),
+    "git reset -q origin/main": (
+        Outcome.BLOCK,
+        "stricter: any reset in the project checkout is live-checkout; a worktree under build/ "
+        "allows it",
+    ),
     "git commit -m 'docs: explain kubectl apply'": (
         Outcome.ALLOW,
         "the quote-aware parser reads the message as one word of data, not a command (SD-4)",

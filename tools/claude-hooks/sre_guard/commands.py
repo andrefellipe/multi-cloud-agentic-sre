@@ -177,6 +177,17 @@ def readings(
     return found
 
 
+def first_operand(words: Sequence[str], value_flags: frozenset[str]) -> int | None:
+    """Return the index of the first of ``words`` that is not a flag or a flag's value."""
+    index = 0
+    while index < len(words):
+        word = words[index]
+        if not word.startswith("-") or word == "-":
+            return index
+        index += 2 if word in value_flags else 1
+    return None
+
+
 def leading_words(
     args: Sequence[ExpandedWord], count: int, value_flags: frozenset[str] = frozenset()
 ) -> list[str]:

@@ -178,6 +178,37 @@ def test_path_pattern_rejects_bad_patterns(pattern: str, scope: PathScope) -> No
         PathPattern(pattern, scope)
 
 
+def test_req_002_1_path_pattern_runnable_and_writers() -> None:
+    """A path is not runnable and has no writers unless its entry says so (REQ-002.1)."""
+    plain = PathPattern("tools/ci/", PathScope.PROJECT)
+    assert plain.runnable is False
+    assert plain.written_by == ()
+    tool = PathPattern(
+        "~/.cache/example/", PathScope.HOME, runnable=True, written_by=("example cache clean",)
+    )
+    assert tool.runnable
+    assert tool.written_by == ("example cache clean",)
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"runnable": "yes"},
+        {"runnable": 1},
+        {"runnable": True, "credential_store": True},
+        {"written_by": ["example clean"]},
+        {"written_by": ("example",)},
+        {"written_by": ("example a b c d",)},
+        {"written_by": ("",)},
+    ],
+)
+def test_req_002_1_path_pattern_rejects_bad_runnable_or_writers(changes: dict[str, Any]) -> None:
+    """runnable is a bool and never on a credential store; a writer is a program and one to
+    three words (REQ-002.1)."""
+    with pytest.raises(ModelError):
+        PathPattern("~/.example/", PathScope.HOME, **changes)
+
+
 # MCP, verb families, read models and secret reads ------------------------------
 
 
@@ -300,6 +331,9 @@ def test_guard_limits_are_bounded_integers(changes: dict[str, Any]) -> None:
         {"known_tools": ("bad name",)},
         {"local_only_tools": ("Skill",)},
         {"known_tools": ["Read"]},
+        {"mcp_resource": ("Read",)},
+        {"mcp_resource": ("mcp__context7__query-docs",)},
+        {"mcp_resource": ["ReadMcpResourceTool"]},
     ],
 )
 def test_tool_types_reject_overlaps_and_mcp_names(changes: dict[str, Any]) -> None:
