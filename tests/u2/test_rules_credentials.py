@@ -18,6 +18,7 @@ from sre_guard.reasons import (
     UNPARSED_COMMAND,
 )
 from sre_guard.rules_credentials import CredentialRules
+from sre_guard.shell import analyse, walk
 from sre_guard.tools import Judge
 
 from tests.u2.support import UNKNOWN_WORD as UNKNOWN
@@ -163,7 +164,18 @@ SSH = [
     "git -C build/wt push git@github.com:example/repo.git",
     "git submodule add git@github.com:example/repo.git vendor/x",
     "git remote set-url origin git@github.com:example/repo.git",
+    "git remote add backup example-host:repo",
+    "git remote -v add -t main backup git@github.com:example/repo.git",
+    "git remote set-url --push origin example.invalid:repo",
+    "git submodule --quiet add -b main -- example-host:repo vendor/x",
+    "git submodule add --name x example.invalid:repo.git vendor/x",
+    "git fetch-pack git@github.com:example/repo.git",
+    "git send-pack example-host:repo main",
+    "git request-pull v1.0 git@github.com:example/repo.git",
     "git fetch 'ext::sh -c true'",
+    # A word that starts with an SSH URL blocks in any git command
+    "git archive --format=tar ssh://example.invalid/repo.git",
+    "git log --grep=ext::sh",
     # git settings that redirect a remote or its transport
     "git -c core.sshCommand='ssh -i x' fetch",
     "git -c url.git@github.com:.insteadOf=https://github.com/ push",
@@ -269,6 +281,20 @@ SSH_ALLOWED = [
     "git show HEAD:README.md",
     "git log -1 --format=%ae",
     "git commit -m 'docs: describe ssh in the README'",
+    # A word shaped like host:path where git takes no repository is not a remote
+    'git commit -m "README.md: fix typo"',
+    "git commit -m 'example@example.invalid: thanks'",
+    "git show v1.0:README.md",
+    'git log --grep "app.py: x"',
+    "git log --grep=example.invalid:x",
+    "git show origin/main:infra/azure/bootstrap.sh",
+    "git diff v1.2..v1.3 -- a.py",
+    "git push origin docs.update:docs.update",
+    "git push origin HEAD:example.invalid",
+    "git -C build/wt-example submodule update --remote vendor/x",
+    "git submodule add",
+    "git submodule status",
+    "git request-pull v1.0",
     "rsync -a src/ build/scratch/src/",
     "rsync -a ./a:b build/scratch/",
     "echo ssh",
@@ -377,7 +403,16 @@ def test_req_011_1_changes_to_the_remotes_are_blocked(
 
 @pytest.mark.parametrize(
     "command",
-    ["git push $REMOTE feat/x", "git fetch --$FLAG example-host:repo", "git archive --remote=$R"],
+    [
+        "git push $REMOTE feat/x",
+        "git fetch --$FLAG example-host:repo",
+        "git archive --remote=$R",
+        "git push --repo $R",
+        "git submodule add $REPO vendor/x",
+        "git remote add backup $URL",
+        "git request-pull v1.0 $URL",
+        "git clone -- $URL",
+    ],
 )
 def test_req_012_2_git_repository_the_guard_cannot_know_is_unparsed(
     judge: Judge, project: Path, command: str
@@ -385,6 +420,27 @@ def test_req_012_2_git_repository_the_guard_cannot_know_is_unparsed(
     """A repository the guard cannot know could be an SSH remote, so it blocks (BR5.2,
     REQ-012.2)."""
     assert judge.judge(bash(command, project)).rule == UNPARSED_COMMAND
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git remote add",
+        "git remote add backup",
+        "git remote set-url origin",
+        "git remote set-url --push origin https://example.invalid/repo.git",
+        "git remote rename origin upstream:x",
+        "git remote -v",
+    ],
+)
+def test_req_012_2_a_remote_change_without_an_ssh_url_is_no_credential_switch(
+    policy: GuardPolicy, project: Path, home: Path, command: str
+) -> None:
+    """The credential rule reads only a remote's URL operands; the verb rule blocks the
+    change itself as git-remote-write (REQ-012.2, REQ-011.1)."""
+    segments = analyse(command, cwd=str(project), home=str(home), env={}, limits=policy.limits)
+    rules = CredentialRules(policy)
+    assert not any(rules.check(command_of(each)) for each in walk(segments))
 
 
 def test_req_012_2_git_without_a_subcommand(policy: GuardPolicy) -> None:

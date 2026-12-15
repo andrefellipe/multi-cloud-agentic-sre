@@ -206,10 +206,31 @@ GIT_REMOTE_PLACES: dict[str, frozenset[str]] = {
         }
     ),
     "ls-remote": frozenset({"-o", "--server-option", "--upload-pack", "--sort"}),
+    "fetch-pack": frozenset({"--upload-pack", "--exec", "--depth"}),
+    "send-pack": frozenset({"--receive-pack", "--exec"}),
+    "request-pull": frozenset(),
 }
-"""git's subcommands that take a repository as their first operand, with the flags
-of each that take the next word as their value."""
-GIT_REPOSITORY_FLAGS = frozenset({"--repo", "--remote"})
+"""git's subcommands that take a repository as an operand, with the flags of each that
+take the next word as their value. The repository is the first operand, but for
+``request-pull`` (:data:`GIT_REPOSITORY_OPERANDS`)."""
+GIT_REPOSITORY_OPERANDS: dict[str, tuple[int, ...]] = {"request-pull": (1,)}
+"""The operands that are a repository, where it is not the first (``request-pull
+<start> <url>``)."""
+GIT_NESTED_PLACES: dict[str, dict[str, tuple[frozenset[str], tuple[int, ...]]]] = {
+    "remote": {
+        "add": (frozenset({"-t", "-m"}), (1,)),
+        "set-url": (frozenset(), (1, 2)),
+    },
+    "submodule": {
+        "add": (frozenset({"-b", "--branch", "--name", "--reference", "--depth"}), (0,)),
+    },
+}
+"""git's subcommands whose own subcommand takes a URL: its value flags, and which of
+its operands are a URL (``remote add <name> <url>``, ``submodule add <url>``)."""
+GIT_REPOSITORY_FLAGS: dict[str, frozenset[str]] = {
+    "push": frozenset({"--repo"}),
+    "archive": frozenset({"--remote"}),
+}
 """git flags whose value is a repository (``push --repo``, ``archive --remote``)."""
 
 SSH_URL = re.compile(r"(?:ssh|git\+ssh|ssh\+git)://|ext::", re.IGNORECASE)
@@ -352,7 +373,7 @@ class CredentialRules:
             return False
         rest = args[index + 1 :]
         known = [text for word in rest if (text := value(word)) is not None]
-        if any(_ssh_remote(word, place=False) for word in _word_values(known)):
+        if any(SSH_URL.match(word) for word in _word_values(known)):
             return True
         folded = subcommand.casefold()
         if folded.startswith("credential"):
@@ -419,12 +440,14 @@ def _word_values(words: Iterable[str]) -> list[str]:
 
 
 def _ssh_remote(word: str, *, place: bool) -> bool:
-    """Return True if ``word`` is an SSH remote.
+    """Return True if ``word``, in a place that takes a repository, is an SSH remote.
 
     Always: an ``ssh://``, ``git+ssh://`` or ``ext::`` URL, ``user@host:path``,
     and ``host.domain:path``. With ``place``, where the word can only be a
     repository, any ``host:path`` too: git reads a word with a colon and no
-    slash before it as an SSH remote, as rsync does.
+    slash before it as an SSH remote, as rsync does. A git word outside such a
+    place (a message, a ``rev:path``, a refspec) is judged only by
+    :data:`SSH_URL`, in :meth:`CredentialRules._git`.
     """
     if SSH_URL.match(word) or SCP_WITH_USER.match(word) or SCP_WITH_DOMAIN.match(word):
         return True
@@ -474,32 +497,70 @@ def _place_word(word: ExpandedWord | None) -> str:
 def _git_remote_place(subcommand: str, args: tuple[ExpandedWord, ...]) -> bool:
     """Return True if a git subcommand's repository is an SSH remote, in any spelling.
 
-    The repository is the value of ``--repo`` or ``--remote``, and for the
-    subcommands in :data:`GIT_REMOTE_PLACES` the first operand after the flags.
+    The repository is the value of ``push --repo`` or ``archive --remote``; for
+    the subcommands in :data:`GIT_REMOTE_PLACES` its operand after the flags;
+    and the URL operands of ``remote add``, ``remote set-url`` and ``submodule
+    add`` (:data:`GIT_NESTED_PLACES`). No other word is read as a repository.
     """
-    value_flags = GIT_REMOTE_PLACES.get(subcommand)
-    index = 0
-    while index < len(args):
-        following = args[index + 1] if index + 1 < len(args) else None
-        text = value(args[index])
-        raw = args[index].raw if text is None else text
-        flag, equals, _ = raw.partition("=")
-        if flag in GIT_REPOSITORY_FLAGS:
-            given = _place_word(args[index]).partition("=")[2] if equals else _place_word(following)
+    flags = GIT_REPOSITORY_FLAGS.get(subcommand, frozenset())
+    for index, word in enumerate(args):
+        text = value(word)
+        flag, equals, _ = (word.raw if text is None else text).partition("=")
+        if flag in flags:
+            following = args[index + 1] if index + 1 < len(args) else None
+            given = _place_word(word).partition("=")[2] if equals else _place_word(following)
             if _ssh_remote(given, place=True):
                 return True
-        if value_flags is None:
-            index += 1
+    if subcommand in GIT_REMOTE_PLACES:
+        wanted = GIT_REPOSITORY_OPERANDS.get(subcommand, (0,))
+        return _remote_operands(args, GIT_REMOTE_PLACES[subcommand], wanted)
+    nested = GIT_NESTED_PLACES.get(subcommand)
+    if nested is None:
+        return False
+    verb = _operands(args, frozenset(), 0)
+    if not verb or verb[0][1].casefold() not in nested:
+        return False
+    value_flags, wanted = nested[verb[0][1].casefold()]
+    return _remote_operands(args[verb[0][0] + 1 :], value_flags, wanted)
+
+
+def _remote_operands(
+    args: Sequence[ExpandedWord], value_flags: frozenset[str], wanted: tuple[int, ...]
+) -> bool:
+    """Return True if one of the ``wanted`` operands of ``args`` is an SSH remote."""
+    operands = _operands(args, value_flags, max(wanted))
+    return any(_ssh_remote(operands[i][1], place=True) for i in wanted if i < len(operands))
+
+
+def _operands(
+    args: Sequence[ExpandedWord], value_flags: frozenset[str], last: int
+) -> list[tuple[int, str]]:
+    """Return the operands of ``args`` up to the one at position ``last``, with their indexes.
+
+    Flags, and the next word of each flag in ``value_flags``, are skipped; every
+    word after ``--`` is an operand. A word the guard cannot know before these
+    operands raises :class:`UnreadableError`, since it may be one of them.
+    """
+    found: list[tuple[int, str]] = []
+    operands_only = False
+    index = 0
+    while index < len(args) and len(found) <= last:
+        word = args[index]
+        text = value(word)
+        if operands_only:
+            found.append((index, _place_word(word)))
+        elif text is None:
+            if not flag_with_value(word):
+                raise UnreadableError("a word before git's repository is not known")
+        elif text == "--":
+            operands_only = True
+        elif text.startswith("-") and len(text) > 1:
+            index += 2 if "=" not in text and text in value_flags else 1
             continue
-        if text is None and not flag_with_value(args[index]):
-            raise UnreadableError("a word before git's repository is not known")
-        if text == "--":
-            return _ssh_remote(_place_word(following), place=True)
-        if raw.startswith("-") and len(raw) > 1:
-            index += 2 if not equals and raw in value_flags else 1
-            continue
-        return _ssh_remote(raw, place=True)
-    return False
+        else:
+            found.append((index, text))
+        index += 1
+    return found
 
 
 def _rsync_remote(args: tuple[ExpandedWord, ...]) -> bool:
