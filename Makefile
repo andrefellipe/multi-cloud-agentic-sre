@@ -21,7 +21,7 @@ help:
 	@echo "make test        every test, without the coverage report"
 	@echo "make test-u2     u2's tests only: the guard, its hook process and its benchmark"
 	@echo "make coverage    every test, held to the 80% line coverage floor"
-	@echo "make shell-test  the guard hook's and the pin check's own tests"
+	@echo "make shell-test  the pin check's own tests"
 	@echo "make shellcheck  ShellCheck over every tracked shell script (needs shellcheck on PATH)"
 	@echo "make package     the function apps' packages and the images' build contexts"
 
@@ -58,9 +58,9 @@ test-u2:
 coverage:
 	uv run pytest --cov --cov-report=term-missing
 
-# The shell guardrails' own tests: the guard hook and the pin check.
+# The pin check's own shell tests. The guard's tests, the retired shell guard's
+# cases among them, are in tests/u2 and run with the others.
 shell-test:
-	bash tools/claude-hooks/test-guard.sh
 	bash tools/ci/test-check-pins.sh
 
 # ShellCheck over every tracked shell script, as the platform-render workflow runs it.

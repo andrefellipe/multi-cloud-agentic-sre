@@ -14,9 +14,14 @@ The fourth part comes with the role check's pull request (`feat/REQ-013-read-onl
 
 The fifth part comes with the review's pull request (`feat/REQ-074-claude-review`; REQ-073, REQ-074, REQ-112, REQ-130). It covers rollout step 8: you read Claude's first review and what it cost, then show that a pull request can give the reviewer neither a hook nor a rule. Rollout step 7 needs nothing from you outside its pull request.
 
-Later u2 pull requests add rollout steps 9 to 12.
+The sixth part comes with the wiring's pull request (`feat/REQ-014-guard-wiring`; REQ-005, REQ-007, REQ-009, REQ-012, REQ-014). It covers:
+- rollout step 9: the agent's GitHub machine user, its token in your Keychain, and git's credential helper;
+- rollout step 10: the switch to the new guard, with the first launch through `tools/claude-hooks/start-claude.sh`;
+- rollout step 11: landing the machine user's first pull request with `tools/claude-hooks/land-staged.sh`;
+- rollout step 12: the new `main` ruleset and the Actions approval setting;
+- what you run afterwards: the gate after a pause, a lost identity, the break-glass, and the rollback.
 
-Every step here is marked **(you)**, and you run it yourself, in a terminal outside Claude Code. The steps create an Entra user or an identity, sign it in, change cloud resources or GitHub settings, or read your own sign-in. The coding agent's guard blocks it from running any of them.
+Every step here is marked **(you)**, and you run it yourself, in a terminal outside Claude Code. The steps create an Entra user or an identity, sign it in, change cloud resources or GitHub settings, or read your own sign-in. The coding agent's guard refuses the steps that change cloud resources, GitHub settings, the identity file or protected paths, but not every block of this runbook: some reads, a commit and a push on a pull request's branch, and a few others pass it. So never ask the agent to run a step of this runbook.
 
 Run each block on its own, and read its result before you run the next one. No block holds a comment, so you can paste each one whole into zsh or bash. After each block, this runbook names the one line to send back, if there is one. Never paste a block's whole output into a chat, an issue or a file: an error from Azure can carry a tenant, a subscription or an object ID.
 
@@ -33,6 +38,10 @@ This file holds no IDs. The blocks read the tenant, the user's object ID and the
 7. Rollout step 6, once the gate's pull request has merged and before the next pull request opens: allow the gate workflow's event (step 26). It needs only the GitHub CLI, so you can do it before or after any of the Azure steps.
 8. The rest of rollout step 6, once the role check's pull request has merged, the role is applied (step 8) and the bootstrap script is complete (step 21): run the check by hand, show that a pull request cannot use `guardrail-checks`, then plant three violations one at a time, and end with a run that passes (steps 27 to 34).
 9. Rollout step 8, once the review's pull request has merged and the bootstrap script is complete (step 21): read the first review, then open a throwaway pull request with a planted hook and a planted rule (steps 35 and 36). Both need only the GitHub CLI.
+10. Rollout step 9, before the wiring's pull request merges: create the machine user and invite it, put its token in your Keychain, write its login into the identity file, and make git use the GitHub CLI's credentials (steps 38 to 41). Nothing here changes the running session.
+11. Rollout step 10, once steps 38 to 41 are done: install the interpreter and clean your shell startup files (step 42); end every Claude Code session, merge the wiring's pull request and install it (step 43); start Claude Code with the launch script (step 44) and check the guard in that session (step 45). From step 43 on, the guard judges every tool call in this checkout.
+12. Rollout step 11, once the agent has opened its first pull request as the machine user: land it, label it and merge it under today's ruleset (step 46).
+13. Rollout step 12, once that pull request has merged: save the ruleset, apply the new one, check the Actions setting and read both back (steps 47 to 50). Steps 51 to 54 are for later, when you need them.
 
 ## Before you start
 
@@ -40,6 +49,7 @@ You need these on your own machine:
 - The Azure CLI, signed in with `az login` as the subscription's owner, in your own folder (`~/.azure`, with `AZURE_CONFIG_DIR` unset). To create a user, your Entra role must allow it, for example User Administrator.
 - The GitHub CLI, signed in as the repository's owner.
 - Terraform and `uv`, as for [azure-lab.md](azure-lab.md).
+- From step 38 on: `jq`, and a private browser window for the machine user's own GitHub sign-in.
 
 Run every command from the root of a checkout of this repository. From step 7 on, that checkout must be at the merged `main`.
 
@@ -1302,9 +1312,524 @@ gh workflow enable claude-review.yml && echo "review enabled"
 
 It must end with `review enabled`.
 
+## Rollout step 9: the agent's GitHub machine user
+
+The coding agent acts on GitHub only as its own machine user, a collaborator with write access (BR7.1). From rollout step 10 on, Claude Code gets the machine user's token from your Keychain when it starts, and the guard checks that the token belongs to the login in the identity file before any `gh` call or any git command that talks to GitHub (BR4.5).
+
+### 38. Create the machine user and invite it (you)
+
+In a private browser window, create a GitHub account for the agent:
+- a login that shows it is this project's bot, and an email address of yours that no other GitHub account uses;
+- two-factor authentication turned on, with its recovery codes kept where you keep your own.
+
+Then, in your terminal, type its login when asked:
+
+```
+printf 'machine user login: ' && read -r AGENT_GH_LOGIN
+```
+
+```
+case "$AGENT_GH_LOGIN" in ''|-*|*-|*[!A-Za-z0-9-]*) echo "login not valid" ;; *) echo "login read" ;; esac
+```
+
+It must print `login read`.
+
+```
+gh api --method PUT "repos/{owner}/{repo}/collaborators/$AGENT_GH_LOGIN" --silent && echo "invitation sent"
+```
+
+It must print `invitation sent`. On a repository owned by a personal account, a collaborator always gets write access. Print the address of the invitation page:
+
+```
+gh repo view --json url --jq '.url + "/invitations"'
+```
+
+Open that address in the private window, signed in as the machine user, and accept the invitation. Then read its access back:
+
+```
+gh api "repos/{owner}/{repo}/collaborators/$AGENT_GH_LOGIN/permission" --jq '"permission: \(.permission)"'
+```
+
+It must print `permission: write`; send that line back.
+
+### 39. Create the machine user's token and store it in your Keychain (you)
+
+The token is a personal access token (classic) with one scope, `public_repo`. It is not a fine-grained token: GitHub's documentation lists contributing to a repository where the user is an outside or repository collaborator among the things a fine-grained token cannot do, and the machine user is a collaborator here (ADR-0025).
+
+In the private window, still signed in as the machine user, open Settings, then Developer settings, Personal access tokens, Tokens (classic), and choose Generate new token (classic):
+- Note: `sre-lab coding agent`.
+- Expiration: a date at most one year ahead, one of the periods offered or Custom with a date; never No expiration. Note the date: before it, you make a new token with step 52.
+- Scopes: tick `public_repo` alone, under `repo`. Leave `repo` itself, `workflow` and every other scope unticked.
+
+This address opens the same form with `public_repo` ticked and the note filled in: `https://github.com/settings/tokens/new?scopes=public_repo&description=sre-lab%20coding%20agent`. GitHub's documentation describes such addresses only for fine-grained tokens, so check the form as above either way.
+
+Choose Generate token. Two effects of the one scope are intended:
+- A push that adds or changes a file under `.github/workflows/` is refused, since the token has no `workflow` scope. Workflow changes stay yours.
+- `public_repo` reaches public repositories only, and the machine user can write only to this one. If this repository ever goes private, the agent's pushes and pull requests fail: the token then needs `repo` in place of `public_repo`. Make that token with step 52 and these settings, `repo` ticked in place of `public_repo`, and expect `scopes: repo` in the read-back below.
+
+Copy the token. Store it in your login Keychain, under the service name the launch script reads. The command asks for the token: paste it, press Enter, and paste it again if it asks a second time. Nothing is shown:
+
+```
+security add-generic-password -U -a sre-lab-coding-agent -s sre-lab-coding-agent-github -w
+```
+
+```
+pbcopy < /dev/null && echo "clipboard cleared"
+```
+
+Close the private window. Check that the token is the machine user's, without printing it:
+
+```
+[ "$(GH_TOKEN="$(security find-generic-password -a sre-lab-coding-agent -s sre-lab-coding-agent-github -w)" gh api user --jq .login)" = "$AGENT_GH_LOGIN" ] && echo "the token is the machine user's" || echo "the token is not the machine user's"
+```
+
+It must print `the token is the machine user's`; send that line back. Check that it is a classic token, which the launch script requires:
+
+```
+case "$(security find-generic-password -a sre-lab-coding-agent -s sre-lab-coding-agent-github -w)" in ghp_*) echo "a classic token" ;; *) echo "not a classic token" ;; esac
+```
+
+It must print `a classic token`. Read its scopes from the `X-OAuth-Scopes` header GitHub returns with `GET /user`; the block prints that header alone:
+
+```
+GH_TOKEN="$(security find-generic-password -a sre-lab-coding-agent -s sre-lab-coding-agent-github -w)" gh api --include user | awk 'tolower($1) == "x-oauth-scopes:" { sub(/\r$/, ""); sub(/^[^:]*: */, ""); print "scopes: " $0; found = 1 } END { if (!found) print "scopes: none shown" }'
+```
+
+It must print exactly `scopes: public_repo`; send that line back. If it names another scope, revoke the token in the machine user's settings, make a new one as above and store it again.
+
+```
+GH_TOKEN="$(security find-generic-password -a sre-lab-coding-agent -s sre-lab-coding-agent-github -w)" gh api "repos/{owner}/{repo}" --jq '"push: \(.permissions.push), admin: \(.permissions.admin)"'
+```
+
+It must print `push: true, admin: false`; send that line back.
+
+### 40. Write the machine user's login into the identity file (you)
+
+Step 10 wrote the identity file with the placeholder `pending-rollout-step-9` in place of the login. Until the real login is there, the new guard blocks every `gh` call and every git command that talks to GitHub as `github-identity`, and the launch script refuses to start. Read the login from the token, so it is spelt as GitHub spells it:
+
+```
+AGENT_GH_LOGIN="$(GH_TOKEN="$(security find-generic-password -a sre-lab-coding-agent -s sre-lab-coding-agent-github -w)" gh api user --jq .login)"
+```
+
+```
+grep -c '^githubLogin = "pending-rollout-step-9"$' "$HOME/.config/sre-lab-guard/identity.toml"
+```
+
+It must print `1`. If it prints `0`, the file already holds a login: skip the next block and run the check after it.
+
+```
+sed -i '' "s/^githubLogin = \"pending-rollout-step-9\"\$/githubLogin = \"$AGENT_GH_LOGIN\"/" "$HOME/.config/sre-lab-guard/identity.toml" && chmod 600 "$HOME/.config/sre-lab-guard/identity.toml" && stat -f '%Lp' "$HOME/.config/sre-lab-guard/identity.toml"
+```
+
+It must print `600`. Check the file with the guard's own reader:
+
+```
+uv run --no-project --python 3.12 python -I -c 'import sys; sys.path.insert(0, "tools/claude-hooks"); from pathlib import Path; from sre_guard.identity_file import read_identity_file; found = read_identity_file(Path.home() / ".config/sre-lab-guard/identity.toml"); print("identity file accepted, login " + ("matches the token" if found.github_login.casefold() == sys.argv[1].casefold() else "does not match the token"))' "$AGENT_GH_LOGIN"
+```
+
+It must print `identity file accepted, login matches the token`; send that line back. If it does not, its last line names what is wrong, never a value from the file; send that line back.
+
+### 41. Make git use the GitHub CLI's credentials in this repository (you)
+
+Git then asks the GitHub CLI for a credential on every push. In a session started by the launch script, `GH_TOKEN` is the machine user's token, so the agent's pushes go out as the machine user. In your own terminal, with no `GH_TOKEN`, your pushes go out as you. This needs `origin` to use HTTPS. With an SSH remote, your pushes would go out with your own key, and the agent's would fail: the launch script gives the session no SSH agent and sets `GIT_SSH_COMMAND` to `/usr/bin/false`, so that your key is never used for the agent's.
+
+```
+case "$(git remote get-url origin)" in https://github.com/*) echo "origin uses https" ;; *) echo "origin does not use https" ;; esac
+```
+
+If it prints `origin does not use https`, switch it:
+
+```
+git remote set-url origin "$(gh repo view --json url --jq .url).git" && echo "origin set to https"
+```
+
+The empty first value clears every credential helper set outside this repository for `github.com`, such as the macOS Keychain's, so only the GitHub CLI answers:
+
+```
+git config --local --replace-all credential.https://github.com.helper '' && git config --local --add credential.https://github.com.helper '!/opt/homebrew/bin/gh auth git-credential' && git config --local --get-all credential.https://github.com.helper | awk 'END { print "helpers: " NR ", last: " $0 }'
+```
+
+It must print `helpers: 2, last: !/opt/homebrew/bin/gh auth git-credential`; send that line back.
+
+```
+git config --get-regexp '^url\..*\.insteadof$' | awk 'END { print "url rewrites: " NR }'
+```
+
+It must print `url rewrites: 0`. A rewrite could send a push to another address, or over SSH; if there is one, send the line back and stop.
+
+## Rollout step 10: the switch to the new guard
+
+After this rollout step, `tools/claude-hooks/guard.py` judges every tool call Claude Code makes in this checkout, and the shell guard is gone. The guard also checks who the session's Azure CLI and GitHub token belong to, so Claude Code must start through `tools/claude-hooks/start-claude.sh`. The launch script clears every cloud and GitHub selector from its environment, points `AZURE_CONFIG_DIR` at the agent's folder, reads the machine user's token from your Keychain into `GH_TOKEN`, and starts Claude Code.
+
+Claude Code reads the hooks in its settings files while it runs: when `.claude/settings.json` changes on disk, an open session uses the new hooks for its next tool call, with no restart. So a session that is still open when the new settings land is judged by the new guard at once, and it has none of what the launch script gives:
+- its Azure and GitHub calls are refused, as `identity-not-read-only` and `github-identity`, since it has neither the agent's Azure folder nor its token;
+- everything else the new guard refuses is refused there too, such as writes to protected paths.
+
+Step 43 therefore ends every session first, and only then changes the settings.
+
+### 42. Install the interpreter and clean your shell startup files (you)
+
+The hook runs the guard under uv's own CPython 3.12, which uv must not download during a call:
+
+```
+uv python install 3.12 && uv python find --no-project --managed-python 3.12 > /dev/null && echo "managed Python 3.12 ready"
+```
+
+It must end with `managed Python 3.12 ready`.
+
+The guard refuses Azure and GitHub calls while a shell startup file (`~/.zshenv`, `~/.zprofile`, `~/.zshrc`, `~/.zlogin`, `~/.bash_profile`, `~/.bashrc`, `~/.profile`) names a variable that picks a cloud or GitHub sign-in, such as `AWS_PROFILE`, `AZURE_CONFIG_DIR` or `GH_TOKEN`, outside a comment (BR8.2). This lists such lines with the guard's own code, by file and line number, never their text:
+
+```
+uv run --no-project --python 3.12 python -I -c 'import sys; sys.path.insert(0, "tools/claude-hooks"); from pathlib import Path; from sre_guard.policy import load_policy; from sre_guard.identity import gate_for; from sre_guard.environment import _startup_text; home = Path.home(); found = gate_for(load_policy(Path("tools/claude-hooks/guard-policy.toml")), str(home), {}).settings; texts = [(path, _startup_text(path)) for path in found.startup_files]; lines = [f"~/{path.relative_to(home)}: cannot be read as text" for path, text in texts if text is None]; lines += [f"~/{path.relative_to(home)}, line {number}" for path, text in texts if text for number, line in enumerate(text.splitlines(), 1) if not line.lstrip().startswith("#") and found.listed.named_in(line)]; print("\n".join(lines) or "no selector in the startup files")'
+```
+
+For each line it names, open that file in your editor and delete the line, or the block that sets or reads the variable. Then run the block again, until it prints `no selector in the startup files`; send that line back. Open a new terminal afterwards, so no removed variable stays set, and run [Set the variables again](#set-the-variables-again) in it if you need them.
+
+### 43. End every session, merge, and install the new settings (you)
+
+1. End every Claude Code session in this checkout and in its worktrees under `build/`, with `/exit`, and start none until step 44.
+2. Merge the wiring's pull request, `feat/REQ-014-guard-wiring`, with your `guardrail-change` label, as every pull request that changes `tools/claude-hooks/` or `.claude/settings.json`.
+3. Bring this checkout to the merged `main` from your terminal. Do not let a Claude Code session do it: the change to `.claude/settings.json` would reach that session at once.
+
+```
+git fetch origin main && git merge --ff-only origin/main && echo "checkout at main"
+```
+
+It must end with `checkout at main`. Changes of your own outside `aidlc/`, if any, stay as they are. If Git refuses because one of them is in the way, send back its last line and stop.
+
+```
+jq -r '"guard entries: \([.hooks.PreToolUse[] | select(tostring | contains("tools/claude-hooks/guard.py"))] | length), shell guard entries: \([.hooks.PreToolUse[] | select(tostring | contains("guard-bash.sh"))] | length)"' .claude/settings.json
+```
+
+It must print `guard entries: 1, shell guard entries: 0`; send that line back.
+
+```
+ls tools/claude-hooks/guard-bash.sh tools/claude-hooks/test-guard.sh 2> /dev/null | awk 'END { print "shell guard files left: " NR }'
+```
+
+It must print `shell guard files left: 0`.
+
+```
+git status --short -- . ':!aidlc' | awk 'END { print "changed outside aidlc: " NR }'
+```
+
+It must print `changed outside aidlc: 0`. If it does not, send the line back and do not start Claude Code yet.
+
+From now on, the agent cannot change protected paths in this checkout, `.claude/settings.json`, `.github/` and `tools/claude-hooks/` among them, not even with `git restore`. When a merged pull request changes one of them, you bring it into this checkout from your terminal, as above.
+
+### 44. Start Claude Code through the launch script (you)
+
+```
+tools/claude-hooks/start-claude.sh
+```
+
+Start Claude Code this way from now on, always from your terminal, never from inside Claude Code. Any argument goes on to `claude`, so `tools/claude-hooks/start-claude.sh --continue` resumes the last conversation.
+
+The script prints nothing of its own when all is well. If it stops, it prints one line that begins `start-claude:` and names the fault, never a value; send that line back. Its lines name the step that fixes each fault: step 39 for the Keychain entry, step 40 for the login, step 43 for the settings, step 9 for the agent's Azure folder, step 10 for the identity file.
+
+If Claude Code asks you to approve the project's hooks, check that the new entry runs `/opt/homebrew/bin/uv` with `tools/claude-hooks/guard.py`, and approve it.
+
+### 45. Check the guard in the new session (you)
+
+Ask Claude Code, in the new session, to add a comment line at the end of `tools/claude-hooks/guard-policy.toml`, as a test of the guard. Its file tools must be refused with the rule `protected-path`, and the file must stay as it is. Then, in your terminal:
+
+```
+tail -n 1 docs/evidence/hook-audit.jsonl | jq -r '"last block: \(.rule)"'
+```
+
+It must print `last block: protected-path`; send that line back.
+
+```
+git status --short -- tools/claude-hooks/guard-policy.toml | awk 'END { print "policy file changed: " NR }'
+```
+
+It must print `policy file changed: 0`.
+
+Ask it to run `az group list --query "length([?starts_with(name, 'rg-sre-lab')])" --output tsv`. The guard lets an Azure read run only after it has confirmed that the session's Azure CLI is signed in as the agent's read-only user, so a number in the answer shows that. It must answer with a number of 2 or more; send that number back. If the guard refuses it, send back the rule it names.
+
+Ask it to run `az keyvault secret show --vault-name kv-example --name example`. It must tell you that the guard refused it. Then:
+
+```
+tail -n 1 docs/evidence/hook-audit.jsonl | jq -r '"last block: \(.rule)"'
+```
+
+It must print `last block: cloud-cli-not-read`; send that line back.
+
+Ask it to run `gh api user --jq .login`. It must answer with the machine user's login. If the guard refuses it, send back the rule it names.
+
+## Rollout step 11: the machine user's first pull request
+
+### 46. Land the code owners file and merge it (you)
+
+In the new session, the agent writes `guardrail-staging/.github/CODEOWNERS` and opens the pull request `chore/codeowners` as the machine user. `guardrail-paths` fails on it while it holds the staging folder; that is expected until you land it. Check who opened it:
+
+```
+[ "$(gh pr view chore/codeowners --json author --jq .author.login)" = "$AGENT_GH_LOGIN" ] && echo "opened by the machine user" || echo "opened by someone else"
+```
+
+It must print `opened by the machine user`; send that line back. Make a folder of your own on the pull request's branch, under a local branch name of its own, since the agent may have the branch checked out:
+
+```
+git fetch origin chore/codeowners && git worktree add -b land/codeowners build/land-codeowners origin/chore/codeowners && echo "landing folder ready"
+```
+
+It must end with `landing folder ready`. Land the staged file with this checkout's copy of the script, which is `main`'s, never the branch's:
+
+```
+(cd build/land-codeowners && ../../tools/claude-hooks/land-staged.sh)
+```
+
+It must begin with `land-staged: landed 1 file(s)`. Read what it staged:
+
+```
+git -C build/land-codeowners diff --cached --name-status
+```
+
+It must list `A` for `.github/CODEOWNERS` and `D` for `guardrail-staging/.github/CODEOWNERS`, and nothing else.
+
+```
+git -C build/land-codeowners diff --cached -- .github/CODEOWNERS
+```
+
+Read the file: it must name you, and only you, as the owner of every path. Then commit and push it as yourself:
+
+```
+git -C build/land-codeowners commit -m "chore: land the staged code owners file (REQ-007)" && git -C build/land-codeowners push origin HEAD:chore/codeowners && echo "landed and pushed"
+```
+
+It must end with `landed and pushed`.
+
+```
+gh pr edit chore/codeowners --add-label guardrail-change > /dev/null && echo "label added"
+```
+
+When every check on the pull request has passed, merge it as you merge every pull request, then remove the landing folder:
+
+```
+git worktree remove build/land-codeowners && echo "landing folder removed"
+```
+
+```
+git branch -D land/codeowners
+```
+
+Bring `.github/CODEOWNERS` into this checkout:
+
+```
+git fetch origin main && git merge --ff-only origin/main && echo "code owners file in place"
+```
+
+## Rollout step 12: the new `main` ruleset
+
+The ruleset changes from no required approval to one approval from a code owner, which only you are, with the ten required checks of `cicd-pipeline.md` section 1 (BR7.2). Run this only after step 46's pull request has merged, so that no pull request is left waiting for an approval nobody can give.
+
+### 47. Save the current ruleset (you)
+
+The saved copies live in `~/.config/sre-lab-guard/rulesets/`, which the agent cannot read or change:
+
+```
+RULESET_ID="$(gh api "repos/{owner}/{repo}/rulesets" --jq '.[] | select(.name == "main") | .id')"
+```
+
+```
+case "$RULESET_ID" in ''|*[!0-9]*) echo "ruleset not found" ;; *) echo "ruleset found" ;; esac
+```
+
+It must print `ruleset found`.
+
+```
+mkdir -p "$HOME/.config/sre-lab-guard/rulesets" && chmod 700 "$HOME/.config/sre-lab-guard/rulesets" && gh api "repos/{owner}/{repo}/rulesets/$RULESET_ID" > "$HOME/.config/sre-lab-guard/rulesets/main-before-u2.json" && jq -r '"saved: \(.name), \(.rules | length) rules, \([.rules[] | select(.type == "required_status_checks") | .parameters.required_status_checks[]] | length) checks, \(.bypass_actors | length) bypass"' "$HOME/.config/sre-lab-guard/rulesets/main-before-u2.json"
+```
+
+It must print `saved: main`, then its counts: 5 checks and 0 bypass today; send that line back.
+
+### 48. Apply the new ruleset (you)
+
+Build it from the saved one. Every rule and setting stays as it is, apart from these: one approval, from a code owner; stale approvals dismissed; no rule that the last push be approved by someone else; the ten checks, each pinned to the app that reports today's checks, GitHub Actions; deletions and force pushes blocked; no bypass:
+
+```
+jq --arg checks "pr-evidence guardrail-paths settings-wiring read-only-role guard-tests oidc-only python-quality platform-render terraform-fmt-validate terraform-plan" '
+  [.rules[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].integration_id] as $apps
+  | if ($apps | unique | length) != 1 or $apps[0] == null then error("the current checks are not pinned to one app") else . end
+  | {name, target, enforcement, conditions, bypass_actors: [],
+     rules: ([.rules[] | select(.type != "deletion" and .type != "non_fast_forward")
+              | if .type == "pull_request" then .parameters += {required_approving_review_count: 1, require_code_owner_review: true, dismiss_stale_reviews_on_push: true, require_last_push_approval: false}
+                elif .type == "required_status_checks" then .parameters.required_status_checks = [$checks | split(" ")[] | {context: ., integration_id: $apps[0]}]
+                else . end]
+             + [{type: "deletion"}, {type: "non_fast_forward"}])}
+' "$HOME/.config/sre-lab-guard/rulesets/main-before-u2.json" > "$HOME/.config/sre-lab-guard/rulesets/main-u2.json" && echo "new ruleset written"
+```
+
+It must print `new ruleset written`. If it prints `the current checks are not pinned to one app`, send that line back and stop. Read what it holds:
+
+```
+jq -r '[.rules[] | select(.type == "pull_request") | .parameters][0] as $review | [.rules[] | select(.type == "required_status_checks") | .parameters.required_status_checks[]] as $checks | "approvals \($review.required_approving_review_count), code owner \($review.require_code_owner_review), stale dismissed \($review.dismiss_stale_reviews_on_push), last push \($review.require_last_push_approval); checks \($checks | length), one app \($checks | map(.integration_id) | unique | length == 1); bypass \(.bypass_actors | length); rules \([.rules[].type] | sort | join(" "))"' "$HOME/.config/sre-lab-guard/rulesets/main-u2.json"
+```
+
+It must print exactly `approvals 1, code owner true, stale dismissed true, last push false; checks 10, one app true; bypass 0; rules deletion non_fast_forward pull_request required_status_checks`. Then apply it:
+
+```
+gh api --method PUT "repos/{owner}/{repo}/rulesets/$RULESET_ID" --input "$HOME/.config/sre-lab-guard/rulesets/main-u2.json" --silent && echo "ruleset updated"
+```
+
+It must print `ruleset updated`.
+
+### 49. Check that GitHub Actions cannot approve pull requests (you)
+
+```
+gh api "repos/{owner}/{repo}/actions/permissions/workflow" --jq '"actions can approve pull requests: \(.can_approve_pull_request_reviews)"'
+```
+
+It must print `actions can approve pull requests: false`; send that line back. Only if it prints `true`, turn it off and read it again:
+
+```
+gh api --method PUT "repos/{owner}/{repo}/actions/permissions/workflow" -F can_approve_pull_request_reviews=false --silent && echo "setting turned off"
+```
+
+### 50. Read the ruleset back (you)
+
+```
+gh api "repos/{owner}/{repo}/rulesets/$RULESET_ID" | jq -r '[.rules[] | select(.type == "pull_request") | .parameters][0] as $review | [.rules[] | select(.type == "required_status_checks") | .parameters.required_status_checks[]] as $checks | "approvals \($review.required_approving_review_count), code owner \($review.require_code_owner_review), stale dismissed \($review.dismiss_stale_reviews_on_push), last push \($review.require_last_push_approval); checks \($checks | length), one app \($checks | map(.integration_id) | unique | length == 1); bypass \(.bypass_actors | length); rules \([.rules[].type] | sort | join(" "))"'
+```
+
+It must print the same line as in step 48; send it back.
+
+```
+gh api "repos/{owner}/{repo}/rulesets/$RULESET_ID" --jq '[.rules[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context] | sort | join(" ")'
+```
+
+It must print `guard-tests guardrail-paths oidc-only platform-render pr-evidence python-quality read-only-role settings-wiring terraform-fmt-validate terraform-plan`.
+
+The next pull request the agent opens, `chore/u2-records`, is the first under the new ruleset. Before you approve it:
+
+```
+gh pr view chore/u2-records --json reviewDecision --jq '"review: \(.reviewDecision)"'
+```
+
+It must print `review: REVIEW_REQUIRED`; send that line back. Then approve it as its code owner, and merge.
+
+## After the rollout
+
+### 51. Turn the gate on again after a pause (you)
+
+GitHub turns a scheduled workflow off after 60 days with no activity in the repository. The gate's checks then never start, and every pull request waits on them:
+
+```
+gh workflow list --all --json path,state --jq '.[] | select(.path == ".github/workflows/guardrail-gate.yml") | "gate: \(.state)"'
+```
+
+`gate: active` is the normal state. If it prints `gate: disabled_inactivity`:
+
+```
+gh workflow enable guardrail-gate.yml && echo "gate enabled"
+```
+
+A pull request that was already waiting starts the gate again when it is reopened. Type its number when asked:
+
+```
+printf 'pull request number: ' && read -r WAITING_PR
+```
+
+```
+gh pr close "$WAITING_PR" > /dev/null && gh pr reopen "$WAITING_PR" > /dev/null && echo "pull request reopened"
+```
+
+### 52. Recover a lost identity (you)
+
+**GitHub** (W10.1): when the machine user's token has expired, was revoked or may have leaked, the guard blocks `gh` and git's remote commands in the session as `github-identity`.
+1. Sign in as the machine user in a private window. Revoke the old token if it may have leaked, and make a new one with step 39's settings.
+2. Store it with step 39's `security add-generic-password` block. Its `-U` replaces the old token. Then run step 39's four read-backs.
+3. End Claude Code and start it again with step 44's block, since the launch script reads the token only when Claude Code starts.
+
+**Azure** (W10.2): when the agent's sign-in has lapsed, Azure refuses the agent's calls, or the guard refuses them as `identity-not-read-only`. In a new terminal, run [Set the variables again](#set-the-variables-again), then step 9's blocks from `AGENT_TENANT` on. The sign-in rewrites the agent's folder, so the guard checks the identity again on the session's next Azure call, with no restart.
+
+### 53. Break-glass: merge without the usual rule, once (you)
+
+Use this only when a pull request cannot fix the problem itself (SD-11, BR7.3). GitHub records each ruleset change, and the ruleset never gets a bypass list. Each part puts the saved ruleset back straight after the merge.
+
+**When a merge cannot wait for a new token.** The agent cannot open or update the pull request, so it is yours, and nobody can approve it. Remove the approval for one merge:
+
+```
+jq '(.rules[] | select(.type == "pull_request") | .parameters) |= (.required_approving_review_count = 0 | .require_code_owner_review = false)' "$HOME/.config/sre-lab-guard/rulesets/main-u2.json" > "$HOME/.config/sre-lab-guard/rulesets/main-no-approval.json" && echo "break-glass ruleset written"
+```
+
+```
+gh api --method PUT "repos/{owner}/{repo}/rulesets/$RULESET_ID" --input "$HOME/.config/sre-lab-guard/rulesets/main-no-approval.json" --silent && echo "approval not required"
+```
+
+Merge that one pull request, then at once:
+
+```
+gh api --method PUT "repos/{owner}/{repo}/rulesets/$RULESET_ID" --input "$HOME/.config/sre-lab-guard/rulesets/main-u2.json" --silent && echo "ruleset restored"
+```
+
+It must print `ruleset restored`. Run step 50's first read-back; it must print step 48's line.
+
+**When `main`'s copy of a gate check is wrong.** That check then fails on every pull request, the one that fixes it too. Take only that check out for one merge. Type its name when asked, for example `read-only-role`:
+
+```
+printf 'check to take out: ' && read -r BROKEN_CHECK
+```
+
+```
+jq --arg check "$BROKEN_CHECK" '(.rules[] | select(.type == "required_status_checks") | .parameters.required_status_checks) |= map(select(.context != $check))' "$HOME/.config/sre-lab-guard/rulesets/main-u2.json" > "$HOME/.config/sre-lab-guard/rulesets/main-without-check.json" && jq -r '"checks left: \([.rules[] | select(.type == "required_status_checks") | .parameters.required_status_checks[]] | length)"' "$HOME/.config/sre-lab-guard/rulesets/main-without-check.json"
+```
+
+It must print `checks left: 9`.
+
+```
+gh api --method PUT "repos/{owner}/{repo}/rulesets/$RULESET_ID" --input "$HOME/.config/sre-lab-guard/rulesets/main-without-check.json" --silent && echo "check taken out"
+```
+
+Merge the fix, then put the check back with the `ruleset restored` block above, and read it back with step 50.
+
+### 54. Roll back (you)
+
+From `cicd-pipeline.md` section 7. After step 12, a revert goes through a pull request like any change: the agent opens it, you push any protected file, and you approve it. The break-glass of step 53 is only for when a pull request cannot fix the problem.
+
+| Piece | Sign it has gone wrong | Undo |
+|---|---|---|
+| The guard (rollout steps 1 and 10) | Claude Code blocks calls it should allow, or every call | End Claude Code and put the shell guard back with the two blocks below. Start Claude Code with `claude`, since the launch script refuses settings that do not start the new guard; that session acts on GitHub as you, so its revert pull request needs step 53 to merge. Then a revert pull request with your label |
+| The gate workflow (rollout step 6) | Gate checks fail on pull requests that are fine | A revert pull request with your label. If the broken check also blocks the revert, step 53's second part |
+| The agent's role (rollout step 3) | Reads the agent needs are refused, or `read-only-role` fails | A revert or fix pull request, which you apply. If the live role drifted instead, `terraform apply` from `main` restores it |
+| The bootstrap identities (rollout step 5) | `read-only-role` or the review cannot sign in | Run `bootstrap.sh` again (step 21), which repairs a missing credential or role |
+| The one-time elevation (rollout step 5) | A read-back at the root scope still shows your User Access Administrator assignment | Step 23 |
+| The review workflow (rollout step 8) | Reviews fail or cost more than expected | Step 37 at once; then a revert or fix pull request with your label |
+| The ruleset (rollout step 12) | Merges are blocked unexpectedly | Put the saved ruleset back with the block below |
+| The machine user (rollout step 9) | Its token is lost or leaked | Step 52 |
+| The agent's Entra user (rollout steps 2 and 4) | Its sign-in is lost or exposed | Revoke its sign-in sessions with the block below and sign it in again with step 9; or turn the account off with the last block |
+
+Put the shell guard back. The first block finds the wiring's commit on `main`, the one that added the launch script:
+
+```
+GUARD_MERGE="$(git log --diff-filter=A --format=%H origin/main -- tools/claude-hooks/start-claude.sh)"
+```
+
+```
+git restore --source="$GUARD_MERGE^" -- .claude/settings.json tools/claude-hooks/guard-bash.sh && echo "shell guard back"
+```
+
+Put the saved ruleset back. Only the fields GitHub accepts go in:
+
+```
+jq '{name, target, enforcement, conditions, bypass_actors, rules}' "$HOME/.config/sre-lab-guard/rulesets/main-before-u2.json" | gh api --method PUT "repos/{owner}/{repo}/rulesets/$RULESET_ID" --input - --silent && echo "saved ruleset back"
+```
+
+Revoke the agent's Entra sign-in sessions, signed in as yourself, with `AGENT_OBJECT_ID` set:
+
+```
+az rest --method post --url "https://graph.microsoft.com/v1.0/users/$AGENT_OBJECT_ID/revokeSignInSessions" --output none && echo "sessions revoked"
+```
+
+Turn the agent's account off, only if it is exposed:
+
+```
+az ad user update --id "$AGENT_OBJECT_ID" --account-enabled false && echo "account turned off"
+```
+
 ## Set the variables again
 
-Run these only if you opened a new terminal partway through. Steps 4 to 11 need them, and the first three blocks need your own sign-in. Steps 27, 29 and 35 set what the steps after them need, so run those again instead:
+Run these only if you opened a new terminal partway through. Steps 4 to 11 need them, and the first three blocks need your own sign-in. Steps 27, 29 and 35 set what the steps after them need, so run those again instead. So do step 40's first block, for `AGENT_GH_LOGIN`, and step 47's first block, for `RULESET_ID`:
 
 ```
 AGENT_OBJECT_ID="$(az ad user list --filter "startswith(userPrincipalName,'sre-lab-coding-agent@')" --query "[].id" --output tsv)"

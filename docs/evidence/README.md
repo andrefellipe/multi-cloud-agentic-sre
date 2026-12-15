@@ -4,7 +4,7 @@ Records that show the method was followed. Commit them, and never edit them by h
 
 | Path | Written by | Shows |
 | --- | --- | --- |
-| `hook-audit.jsonl` | `tools/claude-hooks/guard-bash.sh` | Commands Claude tried that only a human may run (rule name only) |
+| `hook-audit.jsonl` | `tools/claude-hooks/guard.py` (before it, the retired `guard-bash.sh`) | Tool calls the coding agent's guard blocked: the time, the tool type and the rule, never the call itself |
 | `rulesets/` | You, exported from GitHub | Branch rules and their history |
 | `telemetry/` | You (Phase 0, spike C onward) | Claude Code telemetry samples, metrics only |
 | `spike-a/` | Claude, from the runs of Phase 0's spike A, which you ran | `rancher-ai-mcp` called directly (A4) and through AgentCore Gateway (A5) |

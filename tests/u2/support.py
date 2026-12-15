@@ -189,7 +189,15 @@ def hook_command(guard: Path, interpreter: Path, *, through_uv: bool = False) ->
     script = str(guard / "guard.py")
     uv = uv_binary()
     if through_uv and uv is not None:
-        flags = ["--no-project", "--no-config", "--managed-python", "--no-python-downloads"]
+        flags = [
+            "--no-project",
+            "--no-config",
+            "--managed-python",
+            "--no-python-downloads",
+            "--no-cache",
+            "--directory",
+            "/",
+        ]
         return [uv, "run", *flags, "--python", "3.12", "python", "-I", "-S", script]
     return [str(interpreter), "-I", "-S", script]
 
