@@ -10,7 +10,8 @@ It runs on the standard library only, under uv-managed CPython 3.12 started with
 path, so it puts the folder first itself and then calls the package. If even the
 package cannot be imported, the call is blocked with exit status 2.
 
-Not wired yet: ``guard-bash.sh`` stays the live hook until the wiring PR.
+``settings.hooks.json`` beside it holds the hook entry that starts it, and
+``.claude/settings.json`` holds the same entry (REQ-005.1, REQ-009.1).
 """
 
 import sys

@@ -3,8 +3,9 @@
 Each line holds the time, the tool type, the rule, and the MCP server and tool
 when the call was an MCP call. Nothing else goes in: no command, argument,
 path, file content, identity or token (BR5.3). The keys ``ts`` and ``rule`` are
-the ones ``guard-bash.sh`` already writes, so one reader handles both guards'
-lines; ``toolType``, ``mcpServer`` and ``mcpTool`` follow the entity.
+the ones the retired ``guard-bash.sh`` wrote, so one reader handles the log's
+older lines and the new ones; ``toolType``, ``mcpServer`` and ``mcpTool`` follow
+the entity.
 
 The line is written with one ``write`` to a file opened in append mode, so
 lines from calls running at the same time never interleave. When the log cannot

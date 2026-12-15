@@ -6,8 +6,8 @@
 # nor by a shell command (BR1.4), and a pull request that changes it needs the
 # owner's guardrail-change label (BR6.2).
 #
-# Not wired yet: tools/claude-hooks/guard-bash.sh stays the live hook until the
-# wiring PR (plan Step 48) installs the new settings.
+# The hook entry in settings.hooks.json, and its copy in .claude/settings.json,
+# start the guard for every tool call (plan Step 48).
 #
 # It holds the limits, the protected paths, the read list, the settings keys and
 # the tool types; the verb families, the Azure read model and the dormant AWS
@@ -440,12 +440,13 @@ knownTools = [
 localOnlyTools = ["Agent", "Task"]
 
 # The coding agent's GitHub machine user (BR7.1, ADR-0025). Its login is in the
-# local identity file; its fine-grained token reaches the session as GH_TOKEN
-# from the launch command, with these permissions on this repository only.
+# local identity file; its token, a personal access token (classic) with this
+# one scope and no other, reaches the session as GH_TOKEN from the launch
+# command. The machine user can write to this repository only.
 [agentGithubIdentity]
 loginSource = "localIdentityFile"
 tokenSource = "GH_TOKEN"
-tokenPermissions = ["contents:write", "pull-requests:write", "metadata:read"]
+tokenPermissions = ["public_repo"]
 
 # The CLIs the identity checks run, by absolute path, each protected above
 # (SD-7). Nothing on PATH can stand in for them.

@@ -37,6 +37,9 @@ ARGS = [
     "--no-config",
     "--managed-python",
     "--no-python-downloads",
+    "--no-cache",
+    "--directory",
+    "/",
     "--python",
     "3.12",
     "python",
@@ -238,6 +241,16 @@ def test_a_command_that_starts_the_guard_another_way_fails(
     assert "differs from the one in main's" in text
 
 
+HARDENED = [
+    "--no-project",
+    "--no-config",
+    "--managed-python",
+    "--no-python-downloads",
+    "--no-cache",
+]
+"""The flags every accepted command gives uv, besides --directory / and --python."""
+
+
 @pytest.mark.parametrize(
     "interpreter", ["3.12", "3.12.11", "cpython3.12", "cpython-3.12", "cpython@3.12"]
 )
@@ -245,8 +258,75 @@ def test_a_command_that_starts_the_guard_another_way_fails(
 def test_the_spellings_uv_has_for_cpython_312(interpreter: str, joined: bool) -> None:
     """REQ-009.1: each way to write the interpreter, in one argument or two."""
     flags = [f"--python={interpreter}"] if joined else ["-p", interpreter]
-    hook = {"command": COMMAND, "args": ["run", "--no-config", *flags, *CALL]}
+    hook = {"command": COMMAND, "args": ["run", *HARDENED, "--directory", "/", *flags, *CALL]}
     assert gate_settings.command_problem(hook) is None
+
+
+@pytest.mark.parametrize("directory", [["--directory", "/"], ["--directory=/"]])
+def test_the_hardened_flags_pass_in_any_order(directory: list[str]) -> None:
+    """REQ-005.2: --directory / in either spelling, with the flags in another order."""
+    flags = [*reversed(HARDENED), "-p", "3.12", *directory, "--quiet"]
+    hook = {"command": COMMAND, "args": ["run", *flags, *CALL]}
+    assert gate_settings.command_problem(hook) is None
+
+
+DIRECTORY = ["--directory", "/"]
+
+
+@pytest.mark.parametrize(
+    ("args", "says"),
+    [
+        *[
+            (
+                ["run", *[f for f in HARDENED if f != gone], *DIRECTORY, *RUN[1:], *CALL],
+                f"does not give uv {gone}",
+            )
+            for gone in HARDENED
+        ],
+        (["run", *HARDENED, *RUN[1:], *CALL], "does not run uv from / with --directory"),
+        (
+            ["run", *HARDENED, "--directory", "/opt/example", *RUN[1:], *CALL],
+            "does not run uv from / with --directory",
+        ),
+        (
+            ["run", *HARDENED, "--directory=.", *RUN[1:], *CALL],
+            "does not run uv from / with --directory",
+        ),
+        (
+            ["run", *HARDENED, *DIRECTORY, "--directory", "/opt/example", *RUN[1:], *CALL],
+            "does not run uv from / with --directory",
+        ),
+        (["run", *HARDENED, *RUN[1:], "--directory", *CALL], "does not run uv from /"),
+        (["run", *RUN[1:], *CALL], "does not run uv from / with --directory"),
+        (
+            ["run", *DIRECTORY, *RUN[1:], *CALL],
+            "does not give uv --no-project, --no-config, --managed-python, "
+            "--no-python-downloads, --no-cache",
+        ),
+    ],
+)
+def test_req_005_2_a_command_without_the_hardened_flags_fails(args: list[str], says: str) -> None:
+    """REQ-005.2: uv runs from / with no cache, project, configuration or download, so a
+    virtual environment in the agent's folders never stands in for the interpreter.
+    """
+    problem = gate_settings.command_problem({"command": COMMAND, "args": args})
+    assert problem is not None
+    assert says in problem
+
+
+@pytest.mark.parametrize("gone", [*HARDENED, "--directory"])
+def test_req_005_2_settings_without_a_hardened_flag_fail_the_check(gone: str, base: Path) -> None:
+    """REQ-005.2, REQ-009.1: settings that drop one hardened flag fail settings-wiring."""
+
+    def drop(settings: Settings) -> None:
+        args = guard_hook(settings)["args"]
+        at = args.index(gone)
+        del args[at : at + (2 if gone == "--directory" else 1)]
+
+    status, text = judge(pull(changed_settings(drop)), base)
+    assert status is CheckStatus.FAIL
+    assert "does not give uv" in text or "does not run uv from /" in text
+    assert "differs from the one in main's" in text
 
 
 # The owner's label ---------------------------------------------------------------

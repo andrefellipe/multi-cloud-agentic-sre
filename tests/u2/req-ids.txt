@@ -69,4 +69,9 @@ REQ-130.1
 # REQ-001.1, REQ-002.1, REQ-003.1, REQ-005.1, REQ-005.2, REQ-011.1, REQ-012.2 and REQ-015.1 too,
 # listed above. Of REQ-014.1 they verify the guard's part: Claude Code runs only through the
 # launch command, and the agent cannot reach the Keychain that holds its token.
+#
+# PR 9 (feat/REQ-014-guard-wiring): the guard's wiring, the launch script and the script
+# that lands staged files. Their tests cite REQ-005.1, REQ-005.2 and REQ-009.1, listed under
+# PR 1 and PR 5, and REQ-007.4, listed under PR 5, whose script this is. With the fix above,
+# they verify the rest of REQ-014.1: the launch and the token it hands the session.
 REQ-014.1
