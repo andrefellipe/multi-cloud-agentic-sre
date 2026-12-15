@@ -1177,7 +1177,7 @@ Send that line back. Then:
 - `Read the prompt`: the pull request's base commit is older than the workflow. Update its branch from `main`, then ask for a review with the label.
 - `Write the diff outside the checkout`: GitHub gives no diff of more than 300 files, 20,000 lines or 1 MB. Such a pull request gets no review.
 - `Sign in to Azure with GitHub OIDC`: run steps 21 and 24 again.
-- `Claude reviews the diff`: if the run's page says `Reached maximum number of turns (10)`, the review stopped at its limit, and the comments it posted until then stay. Any other message: send back its status only, such as `403`, and stop.
+- `Claude reviews the diff`: if the run's page says `Reached maximum number of turns (20)`, or that Claude reported a result after more turns than the maximum of 20, the review reached its limit, and the comments it posted until then stay. Any other message: send back its status only, such as `403`, and stop.
 
 To ask for another review of the same pull request, take the label off, then add it again with the block above:
 

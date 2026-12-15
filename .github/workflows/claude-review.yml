@@ -121,7 +121,7 @@ jobs:
             ${{ steps.prompt.outputs.text }}
           claude_args: |
             --model claude-sonnet-5-5
-            --max-turns 10
+            --max-turns 20
             --permission-mode dontAsk
             --restricted
             --setting-sources user

@@ -7,7 +7,7 @@ anything new in it fails here until it is added on purpose:
 - the checkout is the pull request's base commit, never its head, with no token kept;
 - the pull request's diff goes outside the checkout, and its text into no expression;
 - no settings, hook, MCP server or skill of the repository is loaded;
-- Claude has three tools that read and one that comments, on one model, for ten turns;
+- Claude has three tools that read and one that comments, on one model, for twenty turns;
 - the job has three permissions, one environment, ten minutes and one run a pull request.
 
 The lint runs on the real workflow, which must pass, and on fixtures. Each fixture is the
@@ -93,7 +93,7 @@ REVIEW_INPUTS = {
 """The action's inputs, apart from the arguments for Claude Code."""
 ARGUMENTS = {
     "--model": [MODEL],
-    "--max-turns": ["10"],
+    "--max-turns": ["20"],
     "--permission-mode": ["dontAsk"],
     "--restricted": [],
     "--setting-sources": ["user"],
@@ -535,8 +535,8 @@ TITLE = "${{ github.event.pull_request.title }}"
         (f'--add-dir "{FOLDER}"', '--add-dir "${{ runner.temp }}"', {ARGUMENT_RULE}),
         (BOTS, BOTS + '          track_progress: "true"\n', {INPUT_RULE}),
         # The turn cap, the model, the bots and what the public log shows.
-        ("--max-turns 10", "--max-turns 100", {ARGUMENT_RULE}),
-        ("            --max-turns 10\n", "", {ARGUMENT_RULE}),
+        ("--max-turns 20", "--max-turns 100", {ARGUMENT_RULE}),
+        ("            --max-turns 20\n", "", {ARGUMENT_RULE}),
         (f"--model {MODEL}", "--model claude-opus-5-5", {ARGUMENT_RULE}),
         (f"HAIKU_MODEL: {MODEL}", "HAIKU_MODEL: claude-haiku-5-5", {ENV_RULE}),
         (BOTS, '          allowed_bots: "*"\n', {INPUT_RULE}),
