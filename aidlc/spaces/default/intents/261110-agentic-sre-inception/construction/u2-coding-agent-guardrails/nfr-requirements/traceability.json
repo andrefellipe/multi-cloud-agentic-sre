@@ -17,18 +17,217 @@
     "REQ-152"
   ],
   "coverage": [
-    { "id": "REQ-110", "status": "N/A", "target": "safety of the runtime agents' gate runs, delivered by u1 and u4 to u7; u2 guards the coding agent" },
-    { "id": "REQ-111", "status": "N/A", "target": "write limits of the Phase 2 runtime agents, delivered by u5" },
-    { "id": "REQ-112", "status": "OK", "target": "REQ-112.1" },
-    { "id": "REQ-120", "status": "N/A", "target": "incident latency, delivered by u1 and u5 to u7" },
-    { "id": "REQ-121", "status": "N/A", "target": "incident record timestamps, delivered by u1" },
-    { "id": "REQ-130", "status": "N/A", "target": "lab budget, delivered by u3" },
-    { "id": "REQ-131", "status": "N/A", "target": "lab teardown, delivered by u3" },
-    { "id": "REQ-132", "status": "N/A", "target": "model cost per incident, delivered by u5" },
-    { "id": "REQ-140", "status": "N/A", "target": "intake reliability, delivered by u1" },
-    { "id": "REQ-141", "status": "N/A", "target": "intake idempotency, delivered by u1" },
-    { "id": "REQ-150", "status": "OK", "target": "REQ-150.1" },
-    { "id": "REQ-151", "status": "OK", "target": "REQ-151.1" },
-    { "id": "REQ-152", "status": "OK", "target": "REQ-152.1" }
+    {
+      "id": "REQ-110",
+      "status": "N/A",
+      "target": "safety of the runtime agents' gate runs, delivered by u1 and u4 to u7; u2 guards the coding agent"
+    },
+    {
+      "id": "REQ-111",
+      "status": "N/A",
+      "target": "write limits of the Phase 2 runtime agents, delivered by u5"
+    },
+    {
+      "id": "REQ-112",
+      "status": "OK",
+      "target": "REQ-112.1"
+    },
+    {
+      "id": "REQ-120",
+      "status": "N/A",
+      "target": "incident latency, delivered by u1 and u5 to u7"
+    },
+    {
+      "id": "REQ-121",
+      "status": "N/A",
+      "target": "incident record timestamps, delivered by u1"
+    },
+    {
+      "id": "REQ-130",
+      "status": "OK",
+      "target": "REQ-130.1 (the review action's share of the lab budget; the budget itself is delivered by u3)"
+    },
+    {
+      "id": "REQ-131",
+      "status": "N/A",
+      "target": "lab teardown, delivered by u3"
+    },
+    {
+      "id": "REQ-132",
+      "status": "N/A",
+      "target": "model cost per incident, delivered by u5"
+    },
+    {
+      "id": "REQ-140",
+      "status": "N/A",
+      "target": "intake reliability, delivered by u1"
+    },
+    {
+      "id": "REQ-141",
+      "status": "N/A",
+      "target": "intake idempotency, delivered by u1"
+    },
+    {
+      "id": "REQ-150",
+      "status": "OK",
+      "target": "REQ-150.1"
+    },
+    {
+      "id": "REQ-151",
+      "status": "OK",
+      "target": "REQ-151.1"
+    },
+    {
+      "id": "REQ-152",
+      "status": "OK",
+      "target": "REQ-152.1"
+    }
+  ],
+  "reverse": [
+    {
+      "id": "REQ-001.1",
+      "status": "OK",
+      "target": "refines REQ-001, a functional requirement in u2's scope; its acceptance criteria are traced in functional-design/traceability.json"
+    },
+    {
+      "id": "REQ-002.1",
+      "status": "OK",
+      "target": "refines REQ-002, a functional requirement in u2's scope; its acceptance criteria are traced in functional-design/traceability.json"
+    },
+    {
+      "id": "REQ-003.1",
+      "status": "OK",
+      "target": "refines REQ-003, a functional requirement in u2's scope; its acceptance criteria are traced in functional-design/traceability.json"
+    },
+    {
+      "id": "REQ-004.1",
+      "status": "OK",
+      "target": "refines REQ-004, a functional requirement in u2's scope; its acceptance criteria are traced in functional-design/traceability.json"
+    },
+    {
+      "id": "REQ-005.1",
+      "status": "OK",
+      "target": "refines REQ-005, a functional requirement in u2's scope; its acceptance criteria are traced in functional-design/traceability.json"
+    },
+    {
+      "id": "REQ-005.2",
+      "status": "OK",
+      "target": "refines REQ-005, a functional requirement in u2's scope; its acceptance criteria are traced in functional-design/traceability.json"
+    },
+    {
+      "id": "REQ-005.3",
+      "status": "OK",
+      "target": "refines REQ-005, a functional requirement in u2's scope; its acceptance criteria are traced in functional-design/traceability.json"
+    },
+    {
+      "id": "REQ-006.1",
+      "status": "OK",
+      "target": "refines REQ-006, a functional requirement in u2's scope; its acceptance criteria are traced in functional-design/traceability.json"
+    },
+    {
+      "id": "REQ-007.1",
+      "status": "OK",
+      "target": "refines REQ-007, a functional requirement in u2's scope; its acceptance criteria are traced in functional-design/traceability.json"
+    },
+    {
+      "id": "REQ-007.2",
+      "status": "OK",
+      "target": "refines REQ-007, a functional requirement in u2's scope; its acceptance criteria are traced in functional-design/traceability.json"
+    },
+    {
+      "id": "REQ-007.3",
+      "status": "OK",
+      "target": "refines REQ-007, a functional requirement in u2's scope; its acceptance criteria are traced in functional-design/traceability.json"
+    },
+    {
+      "id": "REQ-007.4",
+      "status": "OK",
+      "target": "refines REQ-007, a functional requirement in u2's scope; its acceptance criteria are traced in functional-design/traceability.json"
+    },
+    {
+      "id": "REQ-008.1",
+      "status": "OK",
+      "target": "refines REQ-008, a functional requirement in u2's scope; its acceptance criteria are traced in functional-design/traceability.json"
+    },
+    {
+      "id": "REQ-009.1",
+      "status": "OK",
+      "target": "refines REQ-009, a functional requirement in u2's scope; its acceptance criteria are traced in functional-design/traceability.json"
+    },
+    {
+      "id": "REQ-010.1",
+      "status": "OK",
+      "target": "refines REQ-010, a functional requirement in u2's scope; its acceptance criteria are traced in functional-design/traceability.json"
+    },
+    {
+      "id": "REQ-011.1",
+      "status": "OK",
+      "target": "refines REQ-011, a functional requirement in u2's scope; its acceptance criteria are traced in functional-design/traceability.json"
+    },
+    {
+      "id": "REQ-011.2",
+      "status": "OK",
+      "target": "refines REQ-011, a functional requirement in u2's scope; its acceptance criteria are traced in functional-design/traceability.json"
+    },
+    {
+      "id": "REQ-011.3",
+      "status": "OK",
+      "target": "refines REQ-011, a functional requirement in u2's scope; its acceptance criteria are traced in functional-design/traceability.json"
+    },
+    {
+      "id": "REQ-012.1",
+      "status": "OK",
+      "target": "refines REQ-012, a functional requirement in u2's scope; its acceptance criteria are traced in functional-design/traceability.json"
+    },
+    {
+      "id": "REQ-012.2",
+      "status": "OK",
+      "target": "refines REQ-012, a functional requirement in u2's scope; its acceptance criteria are traced in functional-design/traceability.json"
+    },
+    {
+      "id": "REQ-012.3",
+      "status": "OK",
+      "target": "refines REQ-012, a functional requirement in u2's scope; its acceptance criteria are traced in functional-design/traceability.json"
+    },
+    {
+      "id": "REQ-013.1",
+      "status": "OK",
+      "target": "refines REQ-013, a functional requirement in u2's scope; its acceptance criteria are traced in functional-design/traceability.json"
+    },
+    {
+      "id": "REQ-013.2",
+      "status": "OK",
+      "target": "refines REQ-013, a functional requirement in u2's scope; its acceptance criteria are traced in functional-design/traceability.json"
+    },
+    {
+      "id": "REQ-013.3",
+      "status": "OK",
+      "target": "refines REQ-013, a functional requirement in u2's scope; its acceptance criteria are traced in functional-design/traceability.json"
+    },
+    {
+      "id": "REQ-014.1",
+      "status": "OK",
+      "target": "refines REQ-014, a functional requirement in u2's scope; its acceptance criteria are traced in functional-design/traceability.json"
+    },
+    {
+      "id": "REQ-015.1",
+      "status": "OK",
+      "target": "refines REQ-015, a functional requirement in u2's scope; its acceptance criteria are traced in functional-design/traceability.json"
+    },
+    {
+      "id": "REQ-073.1",
+      "status": "OK",
+      "target": "refines REQ-073, a functional requirement in u2's scope; its acceptance criteria are traced in functional-design/traceability.json"
+    },
+    {
+      "id": "REQ-074.1",
+      "status": "OK",
+      "target": "refines REQ-074, a functional requirement in u2's scope; its acceptance criteria are traced in functional-design/traceability.json"
+    },
+    {
+      "id": "REQ-074.2",
+      "status": "OK",
+      "target": "refines REQ-074, a functional requirement in u2's scope; its acceptance criteria are traced in functional-design/traceability.json"
+    }
   ]
 }

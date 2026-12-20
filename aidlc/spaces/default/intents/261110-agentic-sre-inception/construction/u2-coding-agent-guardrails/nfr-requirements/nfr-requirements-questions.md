@@ -32,3 +32,14 @@ C. No target now; measure it during code generation and decide then.
 X. Other (please specify)
 
 [Answer]: A
+
+## Q3. [Operations] How should the review action's model spend be bounded?
+
+Follow-up after the move to Azure (ADR-0013). The design now has a CI review action that asks Claude Sonnet 5.5 on Foundry to review each PR when it opens, when it is marked ready, and when the `claude-review` label is added (design Q10). Its calls count against the lab's US$200 monthly budget, which also pays for the lab and the agents' Claude calls (REQ-130). That budget alerts you at 50%, 80% and 100% of actual spend. Q1 and Q2 above stand; the Azure CLI starts in about 0.13 s here (measured 2026-12-10), so the 3-second identity check of Q2 also holds for Azure.
+
+A. Cap each review run at 10 turns and 10 minutes, and show its token use in the job summary. The lab budget's alerts cover the monthly total. (Recommended)
+B. As A, plus a separate Sonnet 5.5 deployment for reviews with a low tokens-per-minute quota, so review spend is limited by rate and shows apart from the agents'.
+C. No cap per run; rely on the lab budget's alerts.
+X. Other (please specify)
+
+[Answer]: A

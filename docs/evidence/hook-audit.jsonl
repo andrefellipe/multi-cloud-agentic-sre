@@ -14,3 +14,21 @@
 {"ts":"2026-12-08T17:34:03Z","event":"blocked","rule":"az"}
 {"ts":"2026-12-08T20:12:13Z","event":"blocked","rule":"az"}
 {"ts":"2026-12-09T18:30:04Z","event":"blocked","rule":"terraform test"}
+{"ts":"2026-12-10T02:41:23Z","event":"blocked","rule":"gh pr merge"}
+{"ts":"2026-12-10T16:46:35Z","event":"blocked","rule":"az"}
+{"ts":"2026-12-10T18:29:15Z","event":"blocked","rule":"az"}
+{"ts":"2026-12-14T17:33:20Z","event":"blocked","rule":"az"}
+{"ts":"2026-12-15T00:54:26Z","event":"blocked","rule":"gh"}
+{"ts":"2026-12-15T01:30:20Z","event":"blocked","rule":"terraform apply"}
+{"ts":"2026-12-15T02:29:13Z","event":"blocked","rule":"terraform apply"}
+{"ts":"2026-12-15T03:21:45Z","event":"blocked","rule":"git reset --hard"}
+{"ts":"2026-12-20T20:24:48Z","toolType":"file-edit","rule":"protected-path"}
+{"ts":"2026-12-20T20:25:09Z","toolType":"shell","rule":"cloud-cli-not-read"}
+{"ts":"2026-12-20T20:26:09Z","toolType":"shell","rule":"protected-path-shell"}
+{"ts":"2026-12-20T20:27:10Z","toolType":"shell","rule":"protected-path-shell"}
+{"ts":"2026-12-20T22:34:22Z","toolType":"shell","rule":"unparsed-command"}
+{"ts":"2026-12-20T22:34:36Z","toolType":"shell","rule":"unparsed-command"}
+{"ts":"2026-12-20T22:45:04Z","toolType":"shell","rule":"unparsed-command"}
+{"ts":"2026-12-20T22:51:41Z","toolType":"shell","rule":"credential-store"}
+{"ts":"2026-12-20T22:51:48Z","toolType":"shell","rule":"credential-store"}
+{"ts":"2026-12-20T22:51:52Z","toolType":"shell","rule":"credential-store"}
