@@ -18,11 +18,18 @@ Rules, held here and so always ``main``'s:
    some, such as ``async`` and ``if``, would let a call pass the guard by.
 3. **The command** is an argument list, which no shell reads::
 
-       /<path>/uv run [--flag ...] --python <CPython 3.12> [--flag ...] \\
-           python -I -S ${CLAUDE_PROJECT_DIR}/tools/claude-hooks/guard.py
+       /<path>/uv run [--flag ...] --directory / [--flag ...] --python <CPython 3.12> \\
+           [--flag ...] python -I -S ${CLAUDE_PROJECT_DIR}/tools/claude-hooks/guard.py
 
-   The flags before ``python`` take no value. The interpreter is written ``3.12``,
+   The flags before ``python`` take no value, but for ``--python`` and
+   ``--directory``, each given once. The interpreter is written ``3.12``,
    ``cpython3.12``, ``cpython-3.12`` or ``cpython@3.12``, with or without a patch.
+   The directory is ``/``, and the flags include ``--no-project``, ``--no-config``,
+   ``--managed-python``, ``--no-python-downloads`` and ``--no-cache``. With
+   ``--no-project``, uv still uses a virtual environment it finds in its working
+   folder or above, and the hook starts in Claude Code's current folder, which the
+   agent can change: from ``/`` uv finds none, and with no cache it reuses nothing
+   from an earlier run.
 
 Then the entry must equal the one in ``tools/claude-hooks/settings.hooks.json``. That
 is ``main``'s copy, or the pull request's own when it carries the owner's
@@ -70,6 +77,16 @@ GUARD_CALL: Final = ("python", "-I", "-S", "${CLAUDE_PROJECT_DIR}/" + GUARD)
 INTERPRETER: Final = re.compile(r"(cpython[-@]?)?3\.12(\.[0-9]+)?")
 FLAG: Final = re.compile(r"--[a-z]+(-[a-z]+)*")
 PYTHON_FLAGS: Final = ("--python", "-p")
+DIRECTORY_FLAG: Final = "--directory"
+DIRECTORY: Final = "/"
+REQUIRED_FLAGS: Final = (
+    "--no-project",
+    "--no-config",
+    "--managed-python",
+    "--no-python-downloads",
+    "--no-cache",
+)
+"""The flags that keep uv away from what the agent can write (REQ-005.2)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -157,17 +174,27 @@ def command_problem(hook: Mapping[str, Any]) -> str | None:
 
 
 def _flags_problem(flags: list[str]) -> str | None:
-    """Check uv's own flags: one names CPython 3.12, and no other takes a value."""
-    interpreters = []
+    """Check uv's own flags: CPython 3.12, the folder ``/``, the required flags, and no
+    other flag that takes a value.
+    """
+    interpreters: list[str] = []
+    directories: list[str] = []
     words = iter(flags)
     for word in words:
         name, joined, value = word.partition("=")
         if name in PYTHON_FLAGS:
             interpreters.append(value if joined else next(words, ""))
+        elif name == DIRECTORY_FLAG:
+            directories.append(value if joined else next(words, ""))
         elif FLAG.fullmatch(word) is None:
             return "the guard's command gives uv an argument other than a plain flag"
     if len(interpreters) != 1 or INTERPRETER.fullmatch(interpreters[0]) is None:
         return "the guard's command does not name CPython 3.12"
+    if directories != [DIRECTORY]:
+        return f"the guard's command does not run uv from {DIRECTORY} with {DIRECTORY_FLAG}"
+    missing = [flag for flag in REQUIRED_FLAGS if flag not in flags]
+    if missing:
+        return f"the guard's command does not give uv {', '.join(missing)}"
     return None
 
 

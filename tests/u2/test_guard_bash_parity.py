@@ -1,7 +1,11 @@
 """Parity with ``guard-bash.sh``'s own suite, ``test-guard.sh`` (REQ-010.1, REQ-011.1 to REQ-011.3).
 
-Each case below is a ``check`` line of ``tools/claude-hooks/test-guard.sh``, in
-its order, with the exit status ``guard-bash.sh`` gives it: 2 blocks, 0 allows.
+The wiring PR (plan Step 51) retired both shell files, after checking that every
+one of the suite's 174 ``check`` lines is below, in order, with the same status
+and command. This file is where those cases live on.
+
+Each case below is a ``check`` line of the retired ``tools/claude-hooks/test-guard.sh``,
+in its order, with the exit status ``guard-bash.sh`` gave it: 2 blocks, 0 allows.
 The new guard decides each the same way, except where the design is stricter
 or reads the command differently, and each such case is in ``DIFFERENT`` with
 its reason. The two differences the plan allows are ``--dry-run`` values and
@@ -256,13 +260,19 @@ def _id(case: tuple[int, str]) -> str:
     return case[1].replace("\n", "\\n").replace("\t", "\\t")
 
 
+TEST_GUARD_SH_CHECKS = 174
+"""How many ``check`` lines test-guard.sh held when the wiring PR retired it."""
+
+
 def test_req_010_1_the_cases_are_test_guard_sh() -> None:
-    """The list holds every check of test-guard.sh, so none is dropped (REQ-010.1)."""
-    script = (POLICY_FILE.parent / "test-guard.sh").read_text("utf-8")
-    calls = [line for line in script.splitlines() if line.startswith("check ")]
-    assert len(calls) == len(CASES)
+    """The list still holds every check of the retired test-guard.sh, each once, so none
+    is dropped (REQ-010.1).
+    """
+    assert not (POLICY_FILE.parent / "test-guard.sh").exists()
+    assert len(CASES) == TEST_GUARD_SH_CHECKS
     assert len({command for _, command in CASES}) == len(CASES)
     assert set(DIFFERENT) <= {command for _, command in CASES}
+    assert set(DESCRIBED) <= {command for _, command in CASES}
 
 
 @pytest.mark.parametrize("case", CASES, ids=_id)
