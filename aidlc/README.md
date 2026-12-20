@@ -6,7 +6,7 @@ AI-DLC walks each piece of work through ordered stages: requirements, user stori
 
 ## These files are evidence
 
-The records are not edited by hand, by the owner or by Claude. The framework writes them, and the audit trail records each change with the turn that caused it. A correction goes through the workflow, as a new decision or a new revision, never as an edit to an old file. They are committed in their own pull requests, copied byte for byte from the working checkout.
+The records are not edited by hand, by the owner or by Claude. The framework writes them, and the audit trail records each change with the turn that caused it. A correction goes through the workflow, as a new decision or a new revision, never as an edit to an old file. They are committed in their own pull requests, copied byte for byte from the working checkout. Since u2, such a pull request comes from the coding agent's machine user and needs the owner's approval as code owner. When it also carries the guard's log, `docs/evidence/hook-audit.jsonl`, it needs the owner's `guardrail-change` label too, because that log is a protected path. After the merge, the owner brings the working checkout to `main` with a mixed reset, `git reset origin/main`, which leaves the live record files as they are.
 
 This page is the one file in the folder written by hand. The framework does not read it.
 

@@ -1510,10 +1510,10 @@ ls tools/claude-hooks/guard-bash.sh tools/claude-hooks/test-guard.sh 2> /dev/nul
 It must print `shell guard files left: 0`.
 
 ```
-git status --short -- . ':!aidlc' | awk 'END { print "changed outside aidlc: " NR }'
+git status --short -- . ':!aidlc' ':!docs/evidence/hook-audit.jsonl' | awk 'END { print "changed outside aidlc: " NR }'
 ```
 
-It must print `changed outside aidlc: 0`. If it does not, send the line back and do not start Claude Code yet.
+It must print `changed outside aidlc: 0`. If it does not, send the line back and do not start Claude Code yet. The guard's log, `docs/evidence/hook-audit.jsonl`, is left out: it gains a line each time a guard blocks a call, and is committed with the records.
 
 From now on, the agent cannot change protected paths in this checkout, `.claude/settings.json`, `.github/` and `tools/claude-hooks/` among them, not even with `git restore`. When a merged pull request changes one of them, you bring it into this checkout from your terminal, as above.
 
@@ -1593,7 +1593,7 @@ It must begin with `land-staged: landed 1 file(s)`. Read what it staged:
 git -C build/land-codeowners diff --cached --name-status
 ```
 
-It must list `A` for `.github/CODEOWNERS` and `D` for `guardrail-staging/.github/CODEOWNERS`, and nothing else.
+It must list one line, `R100` with `guardrail-staging/.github/CODEOWNERS` and `.github/CODEOWNERS`, and nothing else: the file is unchanged, so Git shows the move as a rename.
 
 ```
 git -C build/land-codeowners diff --cached -- .github/CODEOWNERS
@@ -1680,7 +1680,7 @@ It must print exactly `approvals 1, code owner true, stale dismissed true, last 
 gh api --method PUT "repos/{owner}/{repo}/rulesets/$RULESET_ID" --input "$HOME/.config/sre-lab-guard/rulesets/main-u2.json" --silent && echo "ruleset updated"
 ```
 
-It must print `ruleset updated`.
+It must print `ruleset updated`. The settings of the pull request rule that this step leaves as they are, GitHub's extra approval for unattributed changes among them, are listed in [ADR-0025](../adr/0025-coding-agent-identities-and-merge-gate.md) point 6.
 
 ### 49. Check that GitHub Actions cannot approve pull requests (you)
 
@@ -1714,7 +1714,13 @@ The next pull request the agent opens, `chore/u2-records`, is the first under th
 gh pr view chore/u2-records --json reviewDecision --jq '"review: \(.reviewDecision)"'
 ```
 
-It must print `review: REVIEW_REQUIRED`; send that line back. Then approve it as its code owner, and merge.
+It must print `review: REVIEW_REQUIRED`; send that line back. Then approve it as its code owner. It carries the guard's log, `docs/evidence/hook-audit.jsonl`, which is a protected path, so it also needs your `guardrail-change` label, as any pull request that changes a protected path does. Adding the label pushes no commit, so your approval stays.
+
+```
+gh pr view chore/u2-records --json reviewDecision,mergeStateStatus --jq '"review: \(.reviewDecision), merge state: \(.mergeStateStatus)"'
+```
+
+Merge it when this prints `review: APPROVED, merge state: CLEAN`. Until every required check has passed, the merge state is `BLOCKED`. If the review still reads `REVIEW_REQUIRED` after your approval, send the line back and do not merge.
 
 ## After the rollout
 
