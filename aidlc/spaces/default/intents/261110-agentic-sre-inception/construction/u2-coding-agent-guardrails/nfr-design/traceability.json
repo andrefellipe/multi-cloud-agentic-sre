@@ -13,46 +13,200 @@
     "REQ-007.1",
     "REQ-007.2",
     "REQ-007.3",
+    "REQ-007.4",
     "REQ-008.1",
     "REQ-009.1",
     "REQ-010.1",
     "REQ-011.1",
+    "REQ-011.2",
+    "REQ-011.3",
     "REQ-012.1",
     "REQ-012.2",
+    "REQ-012.3",
     "REQ-013.1",
+    "REQ-013.2",
+    "REQ-013.3",
     "REQ-014.1",
     "REQ-015.1",
     "REQ-073.1",
+    "REQ-074.1",
+    "REQ-074.2",
     "REQ-112.1",
+    "REQ-130.1",
     "REQ-150.1",
     "REQ-151.1",
     "REQ-152.1"
   ],
   "coverage": [
-    { "id": "REQ-001.1", "status": "OK", "target": "security-design.md SD-3 (normalisation); logical-components.md GC4" },
-    { "id": "REQ-002.1", "status": "OK", "target": "security-design.md SD-3 (shell commands, settings keys), SD-4; GC3, GC4" },
-    { "id": "REQ-003.1", "status": "OK", "target": "security-design.md SD-6; GC4" },
-    { "id": "REQ-004.1", "status": "OK", "target": "security-design.md SD-6; policy file GC2 on a protected path" },
-    { "id": "REQ-005.1", "status": "OK", "target": "security-design.md SD-2, SD-6 (named tool lists, remote agents), SD-10; GC1, GC8" },
-    { "id": "REQ-005.2", "status": "OK", "target": "security-design.md SD-2 (self-check), SD-3 (the tools the guard runs), SD-10 (wiring); logical-components.md Isolation" },
-    { "id": "REQ-005.3", "status": "OK", "target": "security-design.md SD-15 time budget and benchmark test" },
-    { "id": "REQ-006.1", "status": "OK", "target": "security-design.md SD-9; GC6" },
-    { "id": "REQ-007.1", "status": "OK", "target": "security-design.md SD-11 changed files and guardrail-paths job; GC9" },
-    { "id": "REQ-007.2", "status": "OK", "target": "security-design.md SD-13; GC13" },
-    { "id": "REQ-007.3", "status": "OK", "target": "security-design.md SD-13; GC12" },
-    { "id": "REQ-008.1", "status": "OK", "target": "security-design.md SD-11 (simulation role), SD-12; logical-components.md Isolation" },
-    { "id": "REQ-009.1", "status": "OK", "target": "security-design.md SD-10, SD-11 settings-wiring job" },
-    { "id": "REQ-010.1", "status": "OK", "target": "security-design.md SD-4 (limits, dry runs); GC3" },
-    { "id": "REQ-011.1", "status": "OK", "target": "security-design.md SD-4 verb families and dry runs, SD-5 read model and deny table; GC4" },
-    { "id": "REQ-012.1", "status": "OK", "target": "security-design.md SD-7 identity checks and verdict store, SD-3 (the tools the guard runs); GC5" },
-    { "id": "REQ-012.2", "status": "OK", "target": "security-design.md SD-7 credential selection; GC4" },
-    { "id": "REQ-013.1", "status": "OK", "target": "security-design.md SD-11 iam-simulation job and simulation role, SD-5 (the role behind the table); GC11, GC14" },
-    { "id": "REQ-014.1", "status": "OK", "target": "security-design.md SD-8; GC7" },
-    { "id": "REQ-015.1", "status": "OK", "target": "security-design.md SD-12 guard-tests and meta-test; GC10" },
-    { "id": "REQ-073.1", "status": "OK", "target": "security-design.md SD-13 ruleset applies checks to every author; GC12" },
-    { "id": "REQ-112.1", "status": "OK", "target": "security-design.md SD-12 pinning; GC10" },
-    { "id": "REQ-150.1", "status": "OK", "target": "security-design.md SD-12 quality; GC10" },
-    { "id": "REQ-151.1", "status": "OK", "target": "security-design.md SD-12 traceability; GC10" },
-    { "id": "REQ-152.1", "status": "OK", "target": "security-design.md SD-12 oidc-only; GC10" }
+    {
+      "id": "REQ-001.1",
+      "status": "OK",
+      "target": "security-design.md SD-3 (normalisation); logical-components.md GC4"
+    },
+    {
+      "id": "REQ-002.1",
+      "status": "OK",
+      "target": "security-design.md SD-3 (credential stores, shell commands, settings keys), SD-4; GC3, GC4"
+    },
+    {
+      "id": "REQ-003.1",
+      "status": "OK",
+      "target": "security-design.md SD-6 (allowlist of tools needing no cloud credential; AWS-calling tools blocked); GC4"
+    },
+    {
+      "id": "REQ-004.1",
+      "status": "OK",
+      "target": "security-design.md SD-6; policy file GC2 on a protected path"
+    },
+    {
+      "id": "REQ-005.1",
+      "status": "OK",
+      "target": "security-design.md SD-2, SD-6 (known-tools list, remote agents), SD-10; GC1, GC8"
+    },
+    {
+      "id": "REQ-005.2",
+      "status": "OK",
+      "target": "security-design.md SD-2 (self-check, CPython 3.12), SD-3 (the tools the guard runs), SD-8 (UV_ cleared), SD-10 (wiring); logical-components.md Isolation"
+    },
+    {
+      "id": "REQ-005.3",
+      "status": "OK",
+      "target": "security-design.md SD-15 time budget and benchmark test"
+    },
+    {
+      "id": "REQ-006.1",
+      "status": "OK",
+      "target": "security-design.md SD-9; GC6"
+    },
+    {
+      "id": "REQ-007.1",
+      "status": "OK",
+      "target": "security-design.md SD-11 changed files and guardrail-paths job; GC9"
+    },
+    {
+      "id": "REQ-007.2",
+      "status": "OK",
+      "target": "security-design.md SD-13 machine user and token; GC13"
+    },
+    {
+      "id": "REQ-007.3",
+      "status": "OK",
+      "target": "security-design.md SD-13 ruleset (one approval, stale dismissed, no last-push rule, no bypass); GC12"
+    },
+    {
+      "id": "REQ-007.4",
+      "status": "OK",
+      "target": "security-design.md SD-13 protected-path change through guardrail-staging/ and land-staged.sh, SD-11 guardrail-paths fails while staging remains"
+    },
+    {
+      "id": "REQ-008.1",
+      "status": "OK",
+      "target": "security-design.md SD-11 (permissions per job, guardrail-checks environment, lint), SD-12; logical-components.md Isolation"
+    },
+    {
+      "id": "REQ-009.1",
+      "status": "OK",
+      "target": "security-design.md SD-10, SD-11 settings-wiring job"
+    },
+    {
+      "id": "REQ-010.1",
+      "status": "OK",
+      "target": "security-design.md SD-4 (limits, dry runs); GC3"
+    },
+    {
+      "id": "REQ-011.1",
+      "status": "OK",
+      "target": "security-design.md SD-4 verb families and dry runs; GC4"
+    },
+    {
+      "id": "REQ-011.2",
+      "status": "OK",
+      "target": "security-design.md SD-5 Azure CLI read model (secret reads, read words, az rest as an ARM read, --debug blocked); GC2, GC4"
+    },
+    {
+      "id": "REQ-011.3",
+      "status": "OK",
+      "target": "security-design.md SD-5 AWS switch off and dormant read model, SD-12 guard-tests with the switch on in a test policy"
+    },
+    {
+      "id": "REQ-012.1",
+      "status": "OK",
+      "target": "security-design.md SD-7 Azure and GitHub identity checks, watched files and verdict store, SD-15; GC5, GC14"
+    },
+    {
+      "id": "REQ-012.2",
+      "status": "OK",
+      "target": "security-design.md SD-7 credential selection; GC4"
+    },
+    {
+      "id": "REQ-012.3",
+      "status": "OK",
+      "target": "security-design.md SD-7 startup files and the guard's own environment"
+    },
+    {
+      "id": "REQ-013.1",
+      "status": "OK",
+      "target": "security-design.md SD-11 read-only-role steps 1 to 3 and report-drift, SD-5 (the role behind the list); GC9, GC11"
+    },
+    {
+      "id": "REQ-013.2",
+      "status": "OK",
+      "target": "security-design.md SD-5 (the role behind the list), SD-13 Entra user; logical-components.md GC11 and What Infrastructure Design picks up (Key Vault access mode)"
+    },
+    {
+      "id": "REQ-013.3",
+      "status": "OK",
+      "target": "security-design.md SD-17 role-check identity (management-group read role, GroupMember.Read.All and RoleManagement.Read.Directory), SD-11 step 3 scope-by-scope listing and planted violations; GC16"
+    },
+    {
+      "id": "REQ-014.1",
+      "status": "OK",
+      "target": "security-design.md SD-8; GC7, GC14"
+    },
+    {
+      "id": "REQ-015.1",
+      "status": "OK",
+      "target": "security-design.md SD-12 guard-tests and meta-test; GC10"
+    },
+    {
+      "id": "REQ-073.1",
+      "status": "OK",
+      "target": "security-design.md SD-13 ruleset applies checks to every author; SD-16 allowed bots stay empty until u6; GC12"
+    },
+    {
+      "id": "REQ-074.1",
+      "status": "OK",
+      "target": "security-design.md SD-16 (OIDC in claude-review, permissions, tools, no approval, not required, no forks), SD-17 review identity; GC16, GC17"
+    },
+    {
+      "id": "REQ-074.2",
+      "status": "OK",
+      "target": "security-design.md SD-16 fallback"
+    },
+    {
+      "id": "REQ-112.1",
+      "status": "OK",
+      "target": "security-design.md SD-12 pinning, review action included; GC10"
+    },
+    {
+      "id": "REQ-130.1",
+      "status": "OK",
+      "target": "security-design.md SD-16 bounds and token use; logical-components.md Shared resources"
+    },
+    {
+      "id": "REQ-150.1",
+      "status": "OK",
+      "target": "security-design.md SD-12 quality; GC10"
+    },
+    {
+      "id": "REQ-151.1",
+      "status": "OK",
+      "target": "security-design.md SD-12 traceability; GC10"
+    },
+    {
+      "id": "REQ-152.1",
+      "status": "OK",
+      "target": "security-design.md SD-12 oidc-only, SD-17 identities without secrets; GC10, GC16"
+    }
   ]
 }

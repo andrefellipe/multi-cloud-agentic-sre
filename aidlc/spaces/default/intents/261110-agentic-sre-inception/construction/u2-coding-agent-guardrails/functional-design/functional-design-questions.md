@@ -89,3 +89,34 @@ C. No, keep 0 approvals. The guard blocks merge commands, and your merge stays t
 X. Other (please specify)
 
 [Answer]: A
+
+## Q8. [Security] Which kind of read-only Azure identity should the coding agent sign in as?
+
+Follow-up after the move to Azure (ADR-0013). Q1 to Q7 were answered when the design still assumed AWS. The revised requirements make the Azure CLI the agent's cloud CLI. REQ-013 allows either a separate Entra user or a service principal holding a custom read-only role. Today Claude Code's Azure CLI uses your default folder and your owner login, which REQ-014 rules out. The guard checks the signed-in identity before any `az` command runs (REQ-012).
+
+A. A separate Entra user in your tenant with the custom read-only role. From your own terminal, you sign it in once into the agent's own Azure CLI folder, by device code with MFA. No secret is stored on disk. You sign it in again when its sign-in lapses. (Recommended)
+B. A service principal with a certificate. There is no interactive sign-in, but the Azure CLI keeps its credential in the agent's own folder, where the agent's shell can read it.
+X. Other (please specify)
+
+[Answer]: A
+
+## Q9. [Security] Should the coding agent use the AWS CLI at all during Phases 1 to 3?
+
+Follow-up after the move to Azure. Azure holds everything until EKS joins in Phase 5. Today's one AWS resource is the DNS delegation in `infra/aws/dns`, which you apply with your admin profile. Claude Code's shell still exports the old read-only AWS profile, and `.mcp.json` still lists four AWS MCP servers. REQ-012 checks the AWS identity once an AWS resource exists again.
+
+A. Block the AWS CLI, and every AWS MCP tool that calls AWS, until Phase 5, and drop the AWS profile from the agent's launch command. The AWS read model and identity check stay in the design and switch on with EKS. AWS documentation tools that need no credentials stay allowed. (Recommended)
+B. Keep the AWS CLI on reads only, under the read-only profile and its identity check, as the design had it for AWS.
+X. Other (please specify)
+
+[Answer]: A
+
+## Q10. [Operations] When should the CI review action ask Claude on Foundry to review a PR?
+
+The review action (REQ-074, US4.10) reaches Claude on Foundry through GitHub OIDC, with no stored secret. Its model calls count against the lab's monthly budget together with the agents' (REQ-130). Every PR now comes from the agent's machine user (Q7), so the action reviews all of them. The agent's GitHub token has no workflows permission, so the agent cannot change which jobs get the Foundry token.
+
+A. When a PR opens or is marked ready for review, and again whenever the `claude-review` label is added, with Sonnet 5.5. (Recommended)
+B. On every push to every PR, with Sonnet 5.5.
+C. Only when the `claude-review` label is added, with Sonnet 5.5.
+X. Other (please specify)
+
+[Answer]: A

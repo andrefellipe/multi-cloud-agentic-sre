@@ -1,0 +1,29 @@
+## Review
+
+**Verdict:** READY
+**Reviewer:** aidlc-architecture-reviewer-agent
+**Date:** 2026-12-10T01:27:25Z
+**Iteration:** 1
+**Verdict Dictated:** no
+
+### Findings
+
+| ID | Severity | Location | Finding | Required action | Status |
+|---|---|---|---|---|---|
+| R-01 | Major | aidlc/spaces/default/intents/261110-agentic-sre-inception/construction/u2-coding-agent-guardrails/infrastructure-design/cicd-pipeline.md > section 4 The review workflow (Environment, Permissions, Steps, Instructions rows) | The review job starts on `opened` and runs `claude-code-action` on a checkout of the PR head. It holds `id-token: write` and the `claude-review` environment, which has no branch limit, so its Azure token (Cognitive Services User on the Foundry resource) is reachable from any PR branch. Claude Code loads `.claude/settings.json`, `CLAUDE.md` and `.mcp.json` from the checkout. A PR that changes those files, for example a hook, can therefore run commands inside the job that holds the Azure token and a `pull-requests: write` token. The label gate does not stop this: `guardrail-paths` is a merge check and runs after the review job has started. The "Instructions" row protects only `.github/claude-review/prompt.md`. | Close the hole in section 4. For example, check out `main`'s `.claude/`, `CLAUDE.md`, `.mcp.json` and the prompt, and give the PR head to the action as data only. Or start the review only when the PR touches no protected path, or has your label. State which of these the workflow does. | New |
+| R-02 | Minor | aidlc/spaces/default/intents/261110-agentic-sre-inception/construction/u2-coding-agent-guardrails/infrastructure-design/cicd-pipeline.md > section 2 `read-only-role` job and section 5 role-check identity | The role-check script must report eligible (PIM) directory-role assignments of the agent's user as empty "where the tenant has Privileged Identity Management", and security-design SD-11 hands the question of whether the tenant has PIM to this design to record. This file never records the answer. The design leaves the script's behaviour on the eligible-role check undecided: skipped, or failing when the tenant has no PIM. | Record whether the lab tenant has PIM. State whether the script checks eligible roles and which Graph permission it needs. Add that permission to the role-check identity row in section 5 if the answer is yes. | New |
+| R-03 | Minor | aidlc/spaces/default/intents/261110-agentic-sre-inception/construction/u2-coding-agent-guardrails/infrastructure-design/cicd-pipeline.md > section 6 step 5 (and section 5 role-check identity) | The custom role for the role-check identity is assigned at the management group above the subscription. In a personal or lab tenant this is the tenant root. The step says the script "stops and names the one-time elevation you run first". Nothing says to remove that elevation afterwards, or how to confirm it is gone. A standing tenant-root User Access Administrator grant would sit beside the least-privilege design. | Add to step 5's "Done when" and to section 7 a read-back that the elevation was removed after the script ran. Or name the intermediate management group that avoids the elevation. | New |
+| R-04 | Minor | aidlc/spaces/default/intents/261110-agentic-sre-inception/construction/u2-coding-agent-guardrails/infrastructure-design/cicd-pipeline.md > section 5 `main` ruleset row and section 9 last paragraph | Under the one-approval ruleset the agent's machine user holds write access, and write access is enough for an approval to count. For a PR authored by anyone else, such as the owner's own PR, the agent's token could supply the required approval. Only the local guard prevents it. The design admits that "Its token could". Q1 makes the agent the author of every PR, so this applies only to the rare PR you open yourself. It is still a software-only control on a gate the design calls absolute. | Optionally add a server-side backstop. For example, `CODEOWNERS` naming you, with the ruleset's code-owner review required, so only your approval counts. Or record the residual risk in the ADR listed under section 6. | New |
+| R-05 | Minor | aidlc/spaces/default/intents/261110-agentic-sre-inception/construction/u2-coding-agent-guardrails/infrastructure-design/cicd-pipeline.md > section 5, paragraph "None of these costs money" | The review action is the only running cost. It is bounded by turn and time caps (REQ-130.1) and by the lab budget's alerts. No expected cost per run or per month is given, and a review also starts each time the `claude-review` label is added. | Add an order-of-magnitude estimate (tokens per run times the model price, runs per month) so the human can judge the cap. | New |
+
+### Validation Tool Results
+
+| Tool | Result | Interpretation |
+|---|---|---|
+| Stage validation tools | None declared | Checked by hand instead |
+| traceability.json against NFR requirements | PASS: 34 REQ-NNN.n IDs in `security-requirements.md` and the other NFR files, and the same 34 in `traceability.json` (OK or N/A with a target) | Full coverage. Every OK row points to a section that exists |
+| Repository claims | PASS: four workflows exist. The live `main` ruleset has five required checks pinned to integration 15368, 0 approvals and no bypass. `check_plan.py` has the `role-scope` rule. `guard-bash.sh` is wired on the Bash tool only. Key Vaults set `rbac_authorization_enabled = true`. `terraform-plan-azure` uses the `terraform-plan` environment with a reviewer | The "today" statements in the design match the repository. The ten required checks in section 1 add up to ten rows |
+
+### Summary
+
+The design is implementable. The checks, identities, rollout order and rollback trace to SD and GC items, and the claims about the existing repository hold. One Major gap remains: the Azure-credentialed review job runs on PR-head configuration before any label gate applies. Four Minor points are left for the human to weigh.
