@@ -1329,7 +1329,7 @@ printf 'machine user login: ' && read -r AGENT_GH_LOGIN
 ```
 
 ```
-case "$AGENT_GH_LOGIN" in ''|-*|*-|*[!A-Za-z0-9-]*) echo "login not valid" ;; *) echo "login read" ;; esac
+case "$AGENT_GH_LOGIN" in ''|-*|*-|*[^A-Za-z0-9-]*) echo "login not valid" ;; *) echo "login read" ;; esac
 ```
 
 It must print `login read`.
@@ -1640,7 +1640,7 @@ RULESET_ID="$(gh api "repos/{owner}/{repo}/rulesets" --jq '.[] | select(.name ==
 ```
 
 ```
-case "$RULESET_ID" in ''|*[!0-9]*) echo "ruleset not found" ;; *) echo "ruleset found" ;; esac
+case "$RULESET_ID" in ''|*[^0-9]*) echo "ruleset not found" ;; *) echo "ruleset found" ;; esac
 ```
 
 It must print `ruleset found`.
