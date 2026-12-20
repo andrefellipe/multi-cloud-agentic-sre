@@ -1,0 +1,4 @@
+# Every path in this repository is owned by the repository owner. With the main
+# ruleset's code owner review (rollout step 12, ADR-0025), each pull request needs the
+# owner's approval before it can merge; the agent's machine user is never a code owner.
+* @andrefellipe
