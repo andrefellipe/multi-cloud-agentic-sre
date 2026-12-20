@@ -44,6 +44,8 @@ The last line is Claude Code's native installer. Install Docker Desktop (`brew i
 
 ## 3. Create the repository (about 20 minutes)
 
+> Added on 2026-12-20: steps 3 and 4 install the Phase 0 shell guard, `tools/claude-hooks/guard-bash.sh`, and run its tests, `test-guard.sh`. u2 replaced both with `tools/claude-hooks/guard.py` in #95, so those blocks work only at a commit before that one. Today the guard is installed and first started by rollout step 10 of the [u2 runbook](u2-coding-agent-guardrails.md#rollout-step-10-the-switch-to-the-new-guard), and its tests run as the `guard-tests` check on every pull request.
+
 `~/Downloads` is a risky home for a months-long project. If you move the folder (to `~/Projects`, say), do it now, before `git init`.
 
 Put the PR template and the CI workflow, which ship in `tools/github-setup/`, in place, and run the guardrail hook's tests. They must print `26 passed, 0 failed`:

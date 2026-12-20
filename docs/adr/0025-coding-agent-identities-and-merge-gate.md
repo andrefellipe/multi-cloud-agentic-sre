@@ -1,6 +1,6 @@
 # ADR-0025: The coding agent works as its own GitHub and Entra users, and `main` needs your approval as code owner
 
-- Status: Proposed; the review identity's Foundry resource is amended by [ADR-0026](0026-review-action-own-foundry-resource.md); the machine user's token amended here on 2026-12-14 (point 1)
+- Status: Proposed; the review identity's Foundry resource is amended by [ADR-0026](0026-review-action-own-foundry-resource.md); the machine user's token amended here on 2026-12-14 (point 1); the ruleset's other settings noted on 2026-12-20 (point 6)
 - Date: 2026-12-10
 - Requirements: REQ-007, REQ-011.3, REQ-012, REQ-013, REQ-014, REQ-073, REQ-074; contract C11
 
@@ -64,6 +64,11 @@ The guard that u2 builds runs before each tool call, but it is a check on your M
    - Force pushes and deletions stay blocked, and there is no bypass list.
    - `.github/CODEOWNERS` names you for every path.
    - The repository setting that lets GitHub Actions create and approve pull requests stays off.
+   - **The rule's other settings stay as GitHub set them** (noted on 2026-12-20, when the ruleset was applied). Rollout step 12 changes only what this point names. GitHub's pull request rule also carries:
+     - all three merge methods allowed, so squash-only merging stays team practice, not a rule;
+     - no required reviewers by file pattern;
+     - no required resolution of review threads;
+     - GitHub's extra approval for unattributed changes, a public-preview setting that is on by default. It asks for one more approval on a pull request that Copilot opens without a human collaborator. The machine user is a user account, so it does not apply here: #98, the first pull request under the new ruleset, merged on your one approval.
    - **Why code owners.** The machine user has write access, and on GitHub a write collaborator's approval counts. The guard keeps the agent from approving, but that check is on your Mac. With the code-owner rule, only your approval meets the ruleset, so an approval given with the agent's token never counts.
    - **Order.** The machine user's first PR, the one that adds the code owners file, merges under today's ruleset. Only then do you apply the new ruleset (rollout step 12). So no PR ever waits for an approval nobody can give.
 7. **A change to a protected path goes through a staging folder** (REQ-007.4, `cicd-pipeline.md` section 9). The protected paths include the guard and its policy, `tools/ci/`, `.github/`, the settings files, the audit log and the role's Terraform file.
@@ -116,6 +121,7 @@ The guard that u2 builds runs before each tool call, but it is a check on your M
   - after the machine user's first PR merges, apply the new ruleset and read it back.
 - **How you work changes.**
   - Every PR comes from the machine user. You review and approve it, then merge.
+  - A PR you open yourself cannot merge, because GitHub does not let you approve your own: ask the agent to open it, or use the runbook's break-glass, step 53.
   - A change to a protected path takes more steps: you land the staged files, push, label and approve.
   - The team practice says the ruleset requires 0 approvals. It changes after rollout step 12, through AI-DLC's learning step, not by editing `team.md`.
 - **Lapsed sign-ins.**
