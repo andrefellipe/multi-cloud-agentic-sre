@@ -57,6 +57,70 @@
   - Step 50: the same read-back line, and the ten check names.
 
   I also read the live rules on `main` myself: 1 approval from a code owner, ten checks pinned to one app, and one ruleset. Guard false positive found: `cut -d/` in a pipeline is refused as `credential-store`. The guard seems to take the `/` delimiter for the root folder, which holds the credential store. It is a harmless refusal; the fix goes with the other guard notes. Next: PR 11, the records.
+- 2026-12-20T23:00:10Z — [unit u2-coding-agent-guardrails] PR 11 opened as #98 by the machine user (message 33218b16), as commit fc32745. The owner copied the 30 files with a `cmp` check (`30 copied`), because the AI-DLC hook stops the agent writing the audit shard: 29 record files and the guard's log. The privacy scan found only kinds of values already on `main` from #80: home-folder paths, the git author name, the public handle, AI-DLC session and intent IDs, and the number in the scratch folder path. Its 12-digit hits sat in AI-DLC hash strings. The records replace the pre-Azure u2 drafts committed in #38. Step 54 is to be ticked after the merge.
+- 2026-12-20T23:06:26Z — [unit u2-coding-agent-guardrails] #98 merged as 7d1f957, and step 54 ticked. All 54 plan steps are now done.
+
+  #98 was the first pull request under the new ruleset, and it behaved as designed:
+  - Before review, it read `review: REVIEW_REQUIRED`.
+  - The owner's approval counted (`APPROVED`). GitHub's extra approval for unattributed changes did not apply to the machine user.
+  - It stayed `BLOCKED` until every required check had passed.
+
+  `guardrail-paths` failed at first: `docs/evidence/hook-audit.jsonl` is a protected path, and the owner had not yet added the `guardrail-change` label. That is the gate working, but I had not warned the owner. The records flow should note that a pull request carrying the guard's log needs the label. After the label went on, the gate passed and the approval stood. Claude's review passed on the push; the run the label triggered was skipped, as designed.
+
+  The owner synced the checkout with the mixed reset (messages 660b0da1, 1581efc0, b391f8a4): nothing changed outside the records, before or after. I removed the worktrees of #97 and #98 and their local branches.
+- 2026-12-20T23:22:12Z — [unit u2-coding-agent-guardrails] The owed doc fixes opened as #99 by the machine user (message 89004e30), as commit c315965 on `docs/REQ-007-u2-rollout-fixes`:
+  - runbook steps 43, 46, 48 and 50;
+  - ADR-0025 point 6, listing the pull request rule's other settings, and a consequence: a pull request the owner opens cannot merge;
+  - the records guide, `aidlc/README.md`, which is hand-written and not a record;
+  - notes in the Phase 0 runbook and the setup copy that the shell guard was retired in #95.
+
+  `make check` passed: 4221 tests, coverage 95.34%. Left for later:
+  - The guard's `cut -d/` false positive is a separate change to a protected path, which needs the staging flow.
+  - The design records' stale wording is for the stage review: the fine-grained token, the three new guard rules missing from `rules.md`, and 10 review turns rather than 20.
+  - So is a stale line in the project memory: the line on `guard-bash.sh` in `project.md`'s Forbidden list.
+- 2026-12-21T00:51:56Z — [unit u2-coding-agent-guardrails] #99 merged as ed13b88 (messages ba2a1028), and the checkout fast-forwarded. The guard's first false positive since going live is fixed in #100, opened by the machine user (message f979d7fe), commit d1e3b60 on `fix/REQ-002-guard-separator-flags`.
+  - The cause: `_candidates` takes a one-letter flag's stuck value as a path, so `cut -d/` named `/`, the folder above every credential store.
+  - The fix: `SEPARATOR_FLAGS` lists nine text tools whose field-separator value is searched as text but not resolved as a path. It applies only to the bare program name with PATH unchanged, and only before `--`.
+  - The tests: 12 cases that must pass and 8 that must stay blocked.
+  - Fault checks: without the fix, the 12 fail. Each of the three safeguards, taken out alone, fails exactly its own case.
+  - `make check` passed with the fix in place: 4241 tests, coverage 95.35%.
+  - The guard's two files are staged for the owner to land. ADR-0027's "To watch" records the case.
+- 2026-12-21T18:27:42Z — [unit u2-coding-agent-guardrails] #100 merged as 6da2577 (message f4fa120c).
+  - The owner's steps:
+    - landed the staged files as da77b9a with `land-staged.sh`: 2 files, 4 lines;
+    - labelled the PR, approved it and merged it;
+    - fast-forwarded the checkout;
+    - removed the landing folder and branch.
+  - All ten required checks passed on da77b9a, and `guard-tests` ran 3889 tests.
+  - A `report-drift` "fail" in `gh pr checks` was the push's run, cancelled when the label started the gate again. The run that counts skipped it, as on every PR.
+  - Claude's review passed in 6 turns with no comments. Under the staging flow it sees the guard's files as new files, not as a diff, so the owner's read of the diff is the only line-by-line review of a staged guard change.
+  - Live proof in this session:
+    - `git status --short | cut -d/ -f1-3 | sort | uniq -c` now runs;
+    - `cut -d/ -f1 ~` is still refused as `credential-store`.
+- 2026-12-21T19:09:06Z — [unit u2-coding-agent-guardrails] Closing the stage (message 8f43c970).
+  - A question still open from 2026-12-10, whether PR 2 (#83) had merged, was asked again and answered "Merged" (message 1ae9cd25).
+  - Step 5's files are written:
+    - `code-summary.md`;
+    - `source-manifest.json`, with the 115 paths changed since 3245e19, the guard's log included as u1 did;
+    - `traceability.json`, with 72 rows `OK` to an existing test or file and 5 rows `N/A`.
+  - The `N/A` rows:
+    - AC4.4.1 to AC4.4.4 belong to u6's Reviewer agent and GitHub App, as functional design found;
+    - AC4.10.2's fallback was never taken.
+  - The summary records the deviations owed:
+    - the classic token;
+    - the rule names missing from `rules.md`;
+    - 20 review turns;
+    - the role-check's third action;
+    - `project.md`'s line on `guard-bash.sh`;
+    - `team.md`'s "0 approvals" and `test-guard.sh` lines.
+- 2026-12-21T20:02:48Z — [unit u2-coding-agent-guardrails] The stage closed, and the owner approved the Unit (message b7a26941).
+  - The architect's advisory review found the work READY, with 3 minor points:
+    - R-01: the reviewer could not run the verification command or u2's citation check, because the guard refused both as `protected-path-shell` (they name `tools/ci/`);
+    - R-02: BR7.1 to BR7.3 trace to the runbook, not to a test;
+    - R-03: the design records, the three Proposed ADRs and runbook steps 13, 25 and 30 to 34 are still owed.
+  - The Unit checkpoint ran the recorded verification command itself, which settled R-01's main part. It exited 0 (`make check` 4241 passed, 1 skipped, coverage 95.35%; u1 citations; pin tests 14; `terraform fmt` and three `validate` runs).
+  - u2's own citation check is still unverified in this session. The guard refuses it for the same reason.
+  - The owner approved without naming a finding to fix. R-02 and R-03 stay on record as open.
 
 ## Tradeoffs
 <!-- example: 2026-05-29T10:14:32Z — picked TDD over BDD this run; the team is unit-first and the domain is well-understood -->
