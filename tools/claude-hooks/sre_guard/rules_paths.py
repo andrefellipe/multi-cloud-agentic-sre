@@ -10,7 +10,8 @@
   ``~/.config``, counts too, unless its command only moves around or lists
   names (``cd``, ``ls``, ``echo`` and the others in
   :data:`ANCESTOR_SAFE_COMMANDS`), because a recursive read or copy of that
-  folder reaches the store.
+  folder reaches the store. A text tool's field separator (``cut -d/``,
+  ``awk -F/``: :data:`SEPARATOR_FLAGS`) is not taken for the root folder.
 - **credential-store for the read tools** (BR1.5 extended, REQ-002.1): a
   ``Read``, ``Grep`` or ``Glob`` call whose path is in a credential store. A
   ``Grep`` from a folder above a store counts too, since it searches the store's
@@ -45,7 +46,8 @@
 A segment names a path through its words, its redirection targets, the values
 it gives to variables, its heredoc and here-string bodies, and the text of its
 parameter expansions. Its executable counts as the program it runs, above. A
-word that is one path is judged by where it resolves, with its links followed
+field separator's value is the one word that is searched as text but not
+resolved as a path. A word that is one path is judged by where it resolves, with its links followed
 and as written: an absolute or ``~`` path exactly, a relative one from each
 working directory the guard knows. Free text (code given to an interpreter, a
 heredoc body, a parameter expansion, a flag with a value stuck to it, or a
@@ -59,7 +61,7 @@ import re
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 
-from sre_guard.commands import program, readings
+from sre_guard.commands import program, readings, value
 from sre_guard.model import CommandSegment, ExpandedWord, GuardPolicy
 from sre_guard.paths import (
     UNKNOWN,
@@ -103,6 +105,26 @@ ANCESTOR_SAFE_COMMANDS = frozenset(
 )
 """Commands that may name a folder above a credential store: they read no file's content."""
 
+SEPARATOR_FLAGS: dict[str, frozenset[str]] = {
+    "cut": frozenset({"-d", "--delimiter"}),
+    "paste": frozenset({"-d", "--delimiters"}),
+    "sort": frozenset({"-t", "--field-separator"}),
+    "join": frozenset({"-t"}),
+    "column": frozenset({"-s", "--separator"}),
+    "awk": frozenset({"-F", "--field-separator"}),
+    "gawk": frozenset({"-F", "--field-separator"}),
+    "mawk": frozenset({"-F"}),
+    "nawk": frozenset({"-F"}),
+}
+"""Each text tool's flags whose value is a field separator, never a file.
+
+``cut -d/`` splits on ``/``; it does not name the root folder, which holds the
+credential stores. Such a value is not resolved as a path, but it is still
+searched as text for the protected paths' and the credential stores' names.
+It counts only when the command is named bare, with PATH unchanged, as for
+:data:`ANCESTOR_SAFE_COMMANDS`: ``./cut`` may be any program.
+"""
+
 
 @dataclass(frozen=True, slots=True)
 class PathFinding:
@@ -136,6 +158,39 @@ def _words(segment: CommandSegment) -> list[ExpandedWord]:
     words = [*segment.args, *segment.assignment_values]
     words.extend(item.target for item in segment.redirections if item.target is not None)
     return words
+
+
+def _separator_words(segment: CommandSegment) -> frozenset[int]:
+    """Return the indexes, in the segment's words, of field-separator values (``cut -d/``).
+
+    A value counts when it is known: stuck to its flag (``-d/``,
+    ``--delimiter=/``) or the word after the flag (``-d /``). The scan stops
+    at ``--``, after which every word is an operand. See :data:`SEPARATOR_FLAGS`.
+    """
+    flags = SEPARATOR_FLAGS.get(segment.executable)
+    if flags is None or segment.path_changed:
+        return frozenset()
+    short = tuple(flag for flag in flags if not flag.startswith("--"))
+    long = tuple(flag + "=" for flag in flags if flag.startswith("--"))
+    own = segment.own_args
+    found: set[int] = set()
+    index = 0
+    while index < len(own):
+        text = value(own[index])
+        if text == "--":
+            break
+        if text in flags:
+            if index + 1 < len(own) and value(own[index + 1]) is not None:
+                found.add(index + 1)
+            index += 2
+            continue
+        if text is not None and (
+            any(text.startswith(flag) and len(text) > len(flag) for flag in short)
+            or any(text.startswith(flag) for flag in long)
+        ):
+            found.add(index)
+        index += 1
+    return frozenset(found)
 
 
 def _candidates(value: str) -> list[str]:
@@ -265,11 +320,19 @@ class PathRules:
 
     def _view(self, segment: CommandSegment) -> _View:
         words = _words(segment)
-        values = [value for word in words for value in word.values]
+        values = [text for word in words for text in word.values]
         values.extend(segment.write_targets)
-        texts = [fold(value) for value in values]
-        free = [fold(value) for value in values if not _one_path(segment, value)]
-        free.extend(fold(value[2:]) for value in values if value[:1] == "-" and value[1:2] != "-")
+        separators = _separator_words(segment)
+        path_values = [
+            text
+            for index, word in enumerate(words)
+            if index not in separators
+            for text in word.values
+        ]
+        path_values.extend(segment.write_targets)
+        texts = [fold(text) for text in values]
+        free = [fold(text) for text in values if not _one_path(segment, text)]
+        free.extend(fold(text[2:]) for text in values if text[:1] == "-" and text[1:2] != "-")
         inner = [fold(text) for word in words for text in word.texts]
         inner.extend(fold(text) for text in segment.data_texts)
         patterns = [normalise_pattern(each) for word in words for each in word.glob_patterns]
@@ -278,8 +341,8 @@ class PathRules:
             texts=tuple(dict.fromkeys([*texts, *inner])),
             free_texts=tuple(dict.fromkeys([*free, *inner])),
             executable_text=fold(segment.executable),
-            paths=self._paths(segment, values, normalise),
-            entries=self._paths(segment, values, lexical),
+            paths=self._paths(segment, path_values, normalise),
+            entries=self._paths(segment, path_values, lexical),
             executable_paths=self._paths(
                 segment, [segment.executable] if segment.executable else [], normalise
             ),
@@ -295,8 +358,8 @@ class PathRules:
     ) -> tuple[str, ...]:
         """Return each value's path parts made absolute by ``resolve``, from each cwd."""
         found: list[str] = []
-        for value in values:
-            for candidate in _candidates(value):
+        for text in values:
+            for candidate in _candidates(text):
                 if os.path.isabs(candidate) or candidate == "~" or candidate.startswith("~/"):
                     bases: Sequence[str] = ("/",)
                 elif segment.cwd_unknown:
