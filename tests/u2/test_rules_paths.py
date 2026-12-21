@@ -474,6 +474,55 @@ def test_req_002_1_path_change_makes_an_ancestor_reader_unsafe(judge: Judge, pro
     assert changed.rule == PROTECTED_PATH_SHELL
 
 
+SEPARATOR_COMMANDS = [
+    "cut -d/ -f1",
+    "cut -d / -f1",
+    "cut -f1 -d/",
+    "cut --delimiter=/ -f1",
+    "cut -d~ -f1",
+    "git status --short | cut -d/ -f1-3 | sort | uniq -c",
+    "awk -F/ '{print $1}'",
+    "awk -F / '{print $1}'",
+    "sort -t/ -k2",
+    "paste -d/ a b",
+    "join -t/ a b",
+    "column -t -s/",
+]
+
+SEPARATOR_STILL_BLOCKED = [
+    "cut -d/ -f1 ~/.azure/azureProfile.json",
+    "awk -F/ '{print $1}' ~/.config/gh/hosts.yml",
+    "cut -d/ -f1 ~",
+    "cut -d/ -- /",
+    "cut -f1 -- -d/",
+    "./cut -d/ -f1",
+    "PATH=/usr/local/sbin cut -d/ -f1",
+    "tar -C/ -cf out.tar .",
+]
+
+
+@pytest.mark.parametrize("command", SEPARATOR_COMMANDS)
+def test_req_002_1_a_field_separator_is_not_a_folder(
+    judge: Judge, project: Path, command: str
+) -> None:
+    """``cut -d/`` splits on ``/``; it names no folder above a store (REQ-002.1).
+
+    The guard refused ``git status --short | cut -d/ -f1-3`` as credential-store on
+    2026-12-20, taking the separator for the root folder.
+    """
+    decision = judge.judge(bash(command, project))
+    assert decision.outcome is Outcome.ALLOW, decision.reason
+
+
+@pytest.mark.parametrize("command", SEPARATOR_STILL_BLOCKED)
+def test_req_002_1_only_the_separator_is_spared(judge: Judge, project: Path, command: str) -> None:
+    """The file operands still count, and so do another program, a changed PATH, the
+    words after ``--`` and a flag that is not a separator, such as ``tar -C/``."""
+    decision = judge.judge(bash(command, project))
+    assert decision.outcome is Outcome.BLOCK
+    assert decision.rule == CREDENTIAL_STORE
+
+
 def test_req_002_1_cd_alone_reaches_home(judge: Judge, project: Path) -> None:
     """After a bare cd, a relative folder above a store is judged from home (REQ-002.1)."""
     assert judge.judge(bash("rm -rf .config", project)).outcome is Outcome.ALLOW

@@ -1,6 +1,6 @@
 # ADR-0027: The coding agent's guard is hardened before it is wired in
 
-- Status: Proposed
+- Status: Proposed; a false positive fixed on 2026-12-20 (To watch)
 - Date: 2026-12-15
 - Requirements: REQ-001, REQ-002, REQ-003, REQ-005, REQ-011, REQ-012, REQ-014
 
@@ -111,6 +111,7 @@ All of this is one pull request, #94. It sits outside the twelve pull requests o
 - **To watch.**
   - Claude Code's tool list and its user-level folders at each upgrade. A new tool is denied until listed, but a new extension point under `~/.claude/` is writable until it is protected.
   - False positives in daily use. A guard that blocks ordinary work invites switching it off, so each one goes back to a test case and a fix.
+    - **2026-12-20, the first since the guard went live:** `git status --short | cut -d/ -f1-3` was refused as `credential-store`. The guard took a flag's stuck value for a path, as it must for `tar -C/`, so `cut`'s separator became the root folder, which holds the credential stores. The fix: for nine text tools, the field separator's value (`cut -d`, `paste -d`, `sort -t`, `join -t`, `column -s`, `awk -F` and its variants) is still searched as text but no longer resolved as a path. It counts only for the bare program name with PATH unchanged, and only before `--`. Tests keep the file operands, `./cut`, a changed PATH, the words after `--` and `tar -C/` blocked.
   - The deferred decision on managed settings, a guard outside the agent's reach, and the Bash sandbox.
 
 ## AI involvement
