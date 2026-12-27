@@ -1,0 +1,22 @@
+# REQ IDs that u3's tests must cite (REQ-151.2). The python-quality workflow runs
+# tools/ci/check_req_citations.py against this list and tests/u3, and fails when
+# a listed ID is cited by no test. tests/u3/test_requirement_citations.py also
+# fails when a test cites a detailed ID that this list leaves out.
+#
+# Each u3 PR adds the IDs its tests verify.
+
+# PR 1 (feat/REQ-131-lab-settings): the settings file, its model, and its place
+# among the Terraform workflow's inputs.
+REQ-025.1
+REQ-025.2
+REQ-025.3
+REQ-130.5
+REQ-131.2
+REQ-131.3
+REQ-131.4
+REQ-131.5
+REQ-131.6
+REQ-131.11
+REQ-131.12
+REQ-131.17
+REQ-151.2

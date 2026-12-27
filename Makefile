@@ -10,7 +10,7 @@ PYTHON_LINT_PATHS := $(PYTHON_SOURCES) $(wildcard tests)
 
 SHELL_SCRIPTS := $(shell git ls-files '*.sh')
 
-.PHONY: help check lint fmt typecheck test test-u1 test-u2 coverage shell-test shellcheck package
+.PHONY: help check lint fmt typecheck test test-u1 test-u2 test-u3 coverage shell-test shellcheck package
 
 # List the targets.
 help:
@@ -20,6 +20,7 @@ help:
 	@echo "make typecheck   mypy in strict mode"
 	@echo "make test        every test, without the coverage report"
 	@echo "make test-u2     u2's tests only: the guard, its hook process and its benchmark"
+	@echo "make test-u3     u3's tests only: the lab's settings, the stop job and the lab tool"
 	@echo "make coverage    every test, held to the 80% line coverage floor"
 	@echo "make shell-test  the pin check's own tests"
 	@echo "make shellcheck  ShellCheck over every tracked shell script (needs shellcheck on PATH)"
@@ -53,6 +54,10 @@ test-u1:
 # u2's tests only: the guard's rules, its hook process and its timing benchmark.
 test-u2:
 	uv run pytest tests/u2 -q
+
+# u3's tests only: the lab's settings, the stop job and the lab tool.
+test-u3:
+	uv run pytest tests/u3 -q
 
 # Every test, held to the 80% line coverage floor set in pyproject.toml (REQ-150.1).
 coverage:

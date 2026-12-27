@@ -1,0 +1,79 @@
+{
+  "lab": {
+    "groups": {
+      "env": "rg-sre-lab-env",
+      "aks_nodes": "rg-sre-lab-aks-nodes",
+      "cae": "rg-sre-lab-cae"
+    },
+    "cluster": "aks-sre-lab",
+    "host": "vm-sre-rancher"
+  },
+  "lease": {
+    "idle_minutes": 120,
+    "keep_min_minutes": 15,
+    "keep_max_minutes": 1440
+  },
+  "mark": {
+    "refresh_minutes": 5,
+    "lost_after_minutes": 10,
+    "stale_after_minutes": 15
+  },
+  "job": {
+    "schedule": "0 0 * * * *",
+    "nightly_time_utc": "03:00",
+    "decision_minutes": 2,
+    "run_minutes": 25,
+    "power_read_seconds": 30,
+    "call_timeout_seconds": 10,
+    "retry": {
+      "attempts": 3,
+      "backoff_base_seconds": 1,
+      "backoff_max_seconds": 8
+    }
+  },
+  "waits": {
+    "poll_first_seconds": 5,
+    "poll_max_seconds": 30,
+    "prompt_minutes": 30,
+    "rebuild": {
+      "rancher_answers_minutes": 15,
+      "rancher_configured_minutes": 15,
+      "fleet_ready_minutes": 20,
+      "gateway_token_minutes": 2,
+      "dashboard_loaded_minutes": 2,
+      "collector_scraped_minutes": 15
+    },
+    "slow_checks": {
+      "span_metrics_minutes": 15,
+      "log_store_minutes": 15,
+      "dashboard_data_minutes": 5
+    },
+    "start": {
+      "cluster_minutes": 20,
+      "host_minutes": 10
+    },
+    "status": {
+      "read_seconds": 20,
+      "deadline_seconds": 50
+    }
+  },
+  "notices": {
+    "stopped_after_hours": 48,
+    "repeat_every_hours": 24
+  },
+  "records": {
+    "expiry_days": 90
+  },
+  "targets": {
+    "rebuild_minutes": 60,
+    "start_minutes": 20,
+    "teardown_minutes": 30
+  },
+  "costs": {
+    "stopped_lab_daily_usd": {
+      "low": 4.00,
+      "high": 5.50
+    },
+    "registry_daily_usd": 0.17
+  }
+}
