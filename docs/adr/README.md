@@ -33,5 +33,6 @@ The system was first designed for AWS and moved to Azure on 2026-12-01 ([ADR-001
 | [0025](0025-coding-agent-identities-and-merge-gate.md) | The coding agent works as its own GitHub and Entra users, and `main` needs your approval as code owner | 2026-12-10 | Proposed |
 | [0026](0026-review-action-own-foundry-resource.md) | The review action calls Claude on a Foundry resource of its own | 2026-12-10 | Proposed |
 | [0027](0027-coding-agent-guard-hardening.md) | The coding agent's guard is hardened before it is wired in | 2026-12-15 | Proposed; u2's `functional-design/rules.md` gains its three rule names at the code generation review |
+| [0028](0028-lab-teardown-split-and-unattended-stop-job.md) | Teardown is split in two, and an unattended job with stop-only rights stops the idle lab | 2026-12-27 | Proposed |
 
 The full status of each record, with what replaced it, is on its `Status:` line.
