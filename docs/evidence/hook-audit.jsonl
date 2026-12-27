@@ -32,3 +32,9 @@
 {"ts":"2026-12-20T22:51:41Z","toolType":"shell","rule":"credential-store"}
 {"ts":"2026-12-20T22:51:48Z","toolType":"shell","rule":"credential-store"}
 {"ts":"2026-12-20T22:51:52Z","toolType":"shell","rule":"credential-store"}
+{"ts":"2026-12-20T22:57:39Z","toolType":"shell","rule":"protected-path-shell"}
+{"ts":"2026-12-20T23:18:33Z","toolType":"shell","rule":"protected-path-shell"}
+{"ts":"2026-12-20T23:37:01Z","toolType":"shell","rule":"protected-path-shell"}
+{"ts":"2026-12-21T18:27:40Z","toolType":"shell","rule":"credential-store"}
+{"ts":"2026-12-21T19:10:27Z","toolType":"shell","rule":"protected-path-shell"}
+{"ts":"2026-12-21T19:12:29Z","toolType":"shell","rule":"protected-path-shell"}

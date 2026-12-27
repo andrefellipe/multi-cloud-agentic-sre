@@ -393,7 +393,7 @@ The machine user's first PR. Requirements: REQ-007. Stories: US1.3, US1.4.
 
 ### PR 11: `chore/u2-records`
 
-- [ ] **Step 54. u2's AI-DLC records,** copied into a worktree byte for byte and scanned, as the records flow does. It is the first PR under the new ruleset, so it needs your approval as code owner.
+- [x] **Step 54. u2's AI-DLC records,** copied into a worktree byte for byte and scanned, as the records flow does. It is the first PR under the new ruleset, so it needs your approval as code owner.
   - After it merges, I offer the change to the team practice on approvals. It is written only through AI-DLC's learning step, and only with your yes.
 
 ## Traceability to stories
