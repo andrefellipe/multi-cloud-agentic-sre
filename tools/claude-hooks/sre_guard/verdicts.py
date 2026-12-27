@@ -6,8 +6,12 @@ repository. The folder is owner-only (0700) and a protected path, so neither a
 file edit nor a shell command of the agent can write it; only the guard does.
 
 - **What a file holds.** The session ID, the provider, the status, the time of
-  the check, the latest change time of the files the verdict rests on, and a
-  reason code. Never an identity, an ID other than the session's, or a token.
+  the check, the latest change time of the files the verdict rests on, a
+  reason code, and the launch fingerprint: a SHA-256 digest of the launch
+  environment the check ran under (see :func:`sre_guard.identity.launch_fingerprint`).
+  Never an identity, an ID other than the session's, or a token. A file without
+  the fingerprint, as written before it was added, is out of shape and so reads
+  as no verdict.
 - **Writing.** The verdict is written whole to a new temporary file, created
   exclusively at mode 0600, and then put in place. A first verdict is linked
   into place, which fails if another check got there first: the first written
@@ -45,7 +49,15 @@ MAX_VERDICT_BYTES = 4096
 FOLDER_MODE = 0o700
 FILE_MODE = 0o600
 KEYS = frozenset(
-    {"sessionId", "provider", "status", "checkedAt", "watchedFilesChangedAt", "reasonCode"}
+    {
+        "sessionId",
+        "provider",
+        "status",
+        "checkedAt",
+        "watchedFilesChangedAt",
+        "reasonCode",
+        "launchFingerprint",
+    }
 )
 
 
@@ -74,6 +86,7 @@ def encode(verdict: SessionIdentityVerdict) -> bytes:
         "checkedAt": _time(verdict.checked_at),
         "watchedFilesChangedAt": _time(verdict.watched_files_changed_at),
         "reasonCode": verdict.reason_code,
+        "launchFingerprint": verdict.launch_fingerprint,
     }
     return json.dumps(data, sort_keys=True, separators=(",", ":")).encode("ascii")
 
@@ -82,7 +95,7 @@ def decode(raw: bytes) -> SessionIdentityVerdict:
     """Return the verdict a file holds; raise ValueError if it is out of shape."""
     data = json.loads(raw.decode("ascii"))
     if not isinstance(data, dict) or set(data) != KEYS:
-        raise ValueError("a verdict file holds exactly its six keys")
+        raise ValueError("a verdict file holds exactly its seven keys")
     try:
         return SessionIdentityVerdict(
             session_id=data["sessionId"],
@@ -91,6 +104,7 @@ def decode(raw: bytes) -> SessionIdentityVerdict:
             checked_at=_parse_time(data["checkedAt"]),
             watched_files_changed_at=_parse_time(data["watchedFilesChangedAt"]),
             reason_code=data["reasonCode"],
+            launch_fingerprint=data["launchFingerprint"],
         )
     except ModelError as error:
         raise ValueError(str(error)) from None

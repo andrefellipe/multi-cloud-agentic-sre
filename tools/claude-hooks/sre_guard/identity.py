@@ -31,9 +31,21 @@ service error is transient and writes no verdict. An error output the guard
 does not recognise gives ``none`` (``cli-error``), which fails closed.
 
 **The gate.** :class:`IdentityGate` answers, for one session and provider,
-whether the call may go on. A trusted verdict whose watched files have not
-changed since it was taken is reused (BR4.1, BR4.8). Otherwise the check runs
-and its verdict is stored (``verdicts``). The watched files are, for Azure, the
+whether the call may go on. A trusted verdict is reused only while its watched
+files have not changed since it was taken and Claude Code runs under the same
+launch environment (BR4.1, BR4.8). Otherwise the check runs and its verdict is
+stored (``verdicts``).
+
+The launch environment counts because a session can be resumed: ``claude
+--continue`` keeps the session ID, so a verdict taken under the launch script
+would otherwise stand for a later start without it, whose ``gh`` and ``az`` use
+your own sign-ins. Each verdict therefore keeps a fingerprint
+(:func:`launch_fingerprint`): a SHA-256 digest of the names and values of the
+variables that pick a sign-in, the launch variables and every listed one. A
+start with another token, another Azure folder, or none of them gives another
+fingerprint, and the check runs again.
+
+The watched files are, for Azure, the
 agent's folder's ``azureProfile.json`` and ``config`` and the identity file;
 for GitHub, the folder ``~/.config/gh/`` and the files in it and the identity
 file; for AWS, ``~/.aws/config`` and ``~/.aws/credentials``; and for every
@@ -44,12 +56,13 @@ modification and status-change times, so a changed mode counts too.
 import base64
 import binascii
 import configparser
+import hashlib
 import json
 import os
 import re
 import signal
 import subprocess
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -347,6 +360,32 @@ def check_aws(
     return IdentityResult(VerdictStatus.CONFIRMED)
 
 
+LAUNCH_FINGERPRINT_DOMAIN = b"sre-lab-guard launch environment v1\x00"
+"""Prefixed to every launch fingerprint, so the digest means nothing outside this use."""
+
+
+def launch_fingerprint(
+    env: Mapping[str, str], listed: ListedVariables, launch_variables: Iterable[str]
+) -> str:
+    """Return the SHA-256 digest of the variables in ``env`` that pick a sign-in (BR4.8).
+
+    Each launch variable and each listed variable that is set goes in by name and
+    value, in name order, each part prefixed with its length so that no two
+    environments run together. Other variables, ``allowedCloudVariables``
+    included, do not count. Only the digest leaves this function.
+    """
+    launch = frozenset(launch_variables)
+    digest = hashlib.sha256(LAUNCH_FINGERPRINT_DOMAIN)
+    for name in sorted(env):
+        if name not in launch and name not in listed:
+            continue
+        for part in (name, env[name]):
+            encoded = part.encode("utf-8", "surrogateescape")
+            digest.update(len(encoded).to_bytes(8, "big"))
+            digest.update(encoded)
+    return digest.hexdigest()
+
+
 def _change_ns(path: Path) -> int | None:
     times: list[int] = []
     for reader in (os.stat, os.lstat):
@@ -474,6 +513,11 @@ class IdentityGate:
             return check_azure(identity, self.env, command, self.runner)
         return check_github(identity, self.env, command, self.runner)
 
+    def launch_fingerprint(self) -> str:
+        """The fingerprint of the environment Claude Code was started with (BR4.8)."""
+        settings = self.settings
+        return launch_fingerprint(self.env, settings.listed, settings.launch_variables)
+
     def require(self, session_id: str, provider: Provider) -> GateResult:
         """Return whether the session may use ``provider``'s tools now (BR4.1, BR4.3, BR4.5)."""
         try:
@@ -481,9 +525,11 @@ class IdentityGate:
         except StoreError:
             return GateResult(GateOutcome.FAILED, provider, None, VERDICT_STORE)
         watched = self.watched(provider)
+        fingerprint = self.launch_fingerprint()
         replace = False
         if stored is not None and stored.status is not VerdictStatus.UNCHECKED:
-            if latest_change(watched) == stored.watched_files_changed_at:
+            same_files = latest_change(watched) == stored.watched_files_changed_at
+            if same_files and stored.launch_fingerprint == fingerprint:
                 return _from_verdict(stored)
             replace = True
         result = self.check(provider)
@@ -496,11 +542,16 @@ class IdentityGate:
             checked_at=self.clock(),
             watched_files_changed_at=latest_change(watched),
             reason_code=result.reason,
+            launch_fingerprint=fingerprint,
         )
         try:
             standing = self.store.write(verdict, replace=replace)
         except StoreError:
             return GateResult(GateOutcome.FAILED, provider, None, VERDICT_STORE)
+        if standing.launch_fingerprint != fingerprint:
+            # Another start of the same session stored its verdict first (BR4.7);
+            # it does not speak for this environment, so this check's own result counts.
+            return _from_verdict(verdict)
         return _from_verdict(standing)
 
 
