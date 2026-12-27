@@ -104,6 +104,7 @@ jobs:
             'infra/*/.terraform.lock.hcl'
             'infra/*/templates/*'
             'infra/*/policies/*'
+            infra/azure/lab-operations.json
             platform/alerts/demo-fault.yaml
             tools/lab/rancher_host/key_vault.py
             .github/workflows/terraform.yml
