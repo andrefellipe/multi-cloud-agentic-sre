@@ -18,6 +18,7 @@ from sre_guard.identity import (
     CLI_ERROR,
     CLI_MISSING,
     CONFIG_DIR,
+    LOGIN,
     NETWORK,
     NOT_A_USER,
     OBJECT_ID,
@@ -33,12 +34,13 @@ from sre_guard.identity import (
     check_azure,
     check_github,
     latest_change,
+    launch_fingerprint,
     profile_account,
     run_command,
     token_claims,
 )
 from sre_guard.identity_file import IdentityFile, read_identity_file
-from sre_guard.model import Provider, VerdictStatus
+from sre_guard.model import Provider, SessionIdentityVerdict, VerdictStatus
 from sre_guard.verdicts import VerdictStore
 
 from tests.u2.support import (
@@ -78,6 +80,7 @@ LISTED = ListedVariables(
     ],
     allowed=["AZURE_CORE_OUTPUT"],
 )
+LAUNCH = frozenset({"AZURE_CONFIG_DIR", "GH_TOKEN"})
 
 
 @pytest.fixture
@@ -111,7 +114,7 @@ def settings_for(home: Path, bin_dir: Path, **changes: object) -> GateSettings:
             Provider.AWS: str(bin_dir / "aws"),
         },
         "listed": LISTED,
-        "launch_variables": frozenset({"AZURE_CONFIG_DIR", "GH_TOKEN"}),
+        "launch_variables": LAUNCH,
         "github_config_dir": home / ".config" / "gh",
         "aws_config_files": (home / ".aws" / "config", home / ".aws" / "credentials"),
         "aws_profile": "lab-read-only",
@@ -421,6 +424,69 @@ def test_req_012_1_latest_change_follows_writes_and_modes(tmp_path: Path) -> Non
     assert moved > before
 
 
+# The launch fingerprint -------------------------------------------------------------------
+
+
+def test_req_012_1_launch_fingerprint_is_a_digest_of_the_sign_in_variables(
+    env: dict[str, str],
+) -> None:
+    """Only the digest leaves; the order of the environment does not matter (BR4.8)."""
+    fingerprint = launch_fingerprint(env, LISTED, LAUNCH)
+    assert len(fingerprint) == 64
+    assert fingerprint == fingerprint.lower()
+    assert int(fingerprint, 16) >= 0
+    assert env["GH_TOKEN"] not in fingerprint
+    assert launch_fingerprint(dict(reversed(env.items())), LISTED, LAUNCH) == fingerprint
+
+
+@pytest.mark.parametrize(
+    ("change", "drop"),
+    [
+        ({"GH_TOKEN": "another-made-up-token"}, ()),
+        ({"AZURE_CONFIG_DIR": "/made-up/other/azure"}, ()),
+        ({}, ("GH_TOKEN", "AZURE_CONFIG_DIR")),
+        ({}, ("GH_TOKEN",)),
+        ({"AWS_PROFILE": "lab-read-only"}, ()),
+        ({"GH_CONFIG_DIR": "/made-up/gh"}, ()),
+        ({"AZURE_SUBSCRIPTION_ID": "made-up"}, ()),
+    ],
+    ids=[
+        "another-token",
+        "another-azure-folder",
+        "without-the-launch-script",
+        "without-the-token",
+        "a-listed-variable-added",
+        "another-gh-folder",
+        "a-prefixed-variable-added",
+    ],
+)
+def test_req_012_1_launch_fingerprint_follows_the_sign_in_variables(
+    env: dict[str, str], change: dict[str, str], drop: tuple[str, ...]
+) -> None:
+    """Another token, folder or sign-in selector gives another fingerprint (BR4.8)."""
+    started = {name: value for name, value in env.items() if name not in drop}
+    started.update(change)
+    assert launch_fingerprint(started, LISTED, LAUNCH) != launch_fingerprint(env, LISTED, LAUNCH)
+
+
+def test_req_012_1_launch_fingerprint_ignores_other_variables(env: dict[str, str]) -> None:
+    """PATH, the terminal and the reviewed cloud variables do not count (BR4.8)."""
+    moved = {
+        **env,
+        "PATH": "/opt/made-up/bin:/usr/bin:/bin",
+        "TERM": "xterm-256color",
+        "AZURE_CORE_OUTPUT": "table",
+    }
+    assert launch_fingerprint(moved, LISTED, LAUNCH) == launch_fingerprint(env, LISTED, LAUNCH)
+
+
+def test_req_012_1_launch_fingerprint_keeps_names_and_values_apart() -> None:
+    """A name and value that run together the same way still give two fingerprints."""
+    first = launch_fingerprint({"AZURE_A": "BC"}, LISTED, LAUNCH)
+    second = launch_fingerprint({"AZURE_AB": "C"}, LISTED, LAUNCH)
+    assert first != second
+
+
 # The gate --------------------------------------------------------------------------------
 
 
@@ -531,6 +597,138 @@ def test_req_012_1_github_recheck_after_its_config_changes(
     assert make_gate().require(SESSION, Provider.GITHUB).outcome is GateOutcome.REFUSED
 
 
+def _without_launch_script(env: dict[str, str]) -> dict[str, str]:
+    return {name: value for name, value in env.items() if name not in LAUNCH}
+
+
+def test_req_012_1_resume_without_the_launch_script_checks_again(
+    make_gate: GateFactory, identity: IdentityFile, bin_dir: Path, env: dict[str, str]
+) -> None:
+    """A session resumed without the launch script is checked again (BR4.8, REQ-012.1).
+
+    The case of 2026-12-27: the same session ID, no watched file changed, but
+    Claude Code started without GH_TOKEN and AZURE_CONFIG_DIR, so gh used the
+    owner's own login. The verdict the launch script's start left must not stand.
+    """
+    fake_cli(bin_dir / "gh", stdout=AGENT_LOGIN)
+    az_ok(bin_dir)
+    assert make_gate().require(SESSION, Provider.GITHUB).outcome is GateOutcome.ALLOWED
+    assert make_gate().require(SESSION, Provider.AZURE).outcome is GateOutcome.ALLOWED
+    fake_cli(bin_dir / "gh", stdout=OWNER_LOGIN)
+    plain = _without_launch_script(env)
+    github = make_gate(env=plain).require(SESSION, Provider.GITHUB)
+    assert (github.outcome, github.reason_code) == (GateOutcome.REFUSED, LOGIN)
+    azure = make_gate(env=plain).require(SESSION, Provider.AZURE)
+    assert (azure.outcome, azure.reason_code) == (GateOutcome.REFUSED, CONFIG_DIR)
+    assert make_gate(env=plain).require(SESSION, Provider.GITHUB).outcome is GateOutcome.REFUSED
+
+
+def test_req_012_1_start_with_another_token_checks_again(
+    make_gate: GateFactory, identity: IdentityFile, bin_dir: Path, env: dict[str, str]
+) -> None:
+    """A start with another token in GH_TOKEN does not reuse the verdict (BR4.8, BR4.5)."""
+    fake_cli(bin_dir / "gh", stdout=AGENT_LOGIN)
+    assert make_gate().require(SESSION, Provider.GITHUB).outcome is GateOutcome.ALLOWED
+    fake_cli(bin_dir / "gh", stdout=OWNER_LOGIN)
+    other = make_gate(env={**env, "GH_TOKEN": "another-made-up-token"})
+    result = other.require(SESSION, Provider.GITHUB)
+    assert (result.outcome, result.reason_code) == (GateOutcome.REFUSED, LOGIN)
+
+
+def test_req_012_1_other_variables_do_not_send_a_recheck(
+    make_gate: GateFactory,
+    identity: IdentityFile,
+    bin_dir: Path,
+    env: dict[str, str],
+    tmp_path: Path,
+) -> None:
+    """A start that changes only variables that pick no sign-in reuses the verdict (BR4.1)."""
+    fake_cli(bin_dir / "gh", stdout=AGENT_LOGIN)
+    assert make_gate().require(SESSION, Provider.GITHUB).outcome is GateOutcome.ALLOWED
+    record = tmp_path / "ran.txt"
+    fake_cli(bin_dir / "gh", stdout=OWNER_LOGIN, record=record)
+    moved = {**env, "TERM": "xterm-256color", "AZURE_CORE_OUTPUT": "table"}
+    assert make_gate(env=moved).require(SESSION, Provider.GITHUB).outcome is GateOutcome.ALLOWED
+    assert not record.exists()
+
+
+def test_req_012_1_start_through_the_launch_script_again_recovers(
+    make_gate: GateFactory, identity: IdentityFile, bin_dir: Path, env: dict[str, str]
+) -> None:
+    """After a refused start, starting through the launch script checks again (BR4.8).
+
+    Within one start a refusal still holds for the rest of it (BR4.3).
+    """
+    fake_cli(bin_dir / "gh", stdout=OWNER_LOGIN)
+    plain = _without_launch_script(env)
+    assert make_gate(env=plain).require(SESSION, Provider.GITHUB).outcome is GateOutcome.REFUSED
+    fake_cli(bin_dir / "gh", stdout=AGENT_LOGIN)
+    assert make_gate(env=plain).require(SESSION, Provider.GITHUB).outcome is GateOutcome.REFUSED
+    assert make_gate().require(SESSION, Provider.GITHUB).outcome is GateOutcome.ALLOWED
+
+
+def test_req_012_1_verdict_from_before_the_fingerprint_is_checked_again(
+    make_gate: GateFactory, identity: IdentityFile, bin_dir: Path
+) -> None:
+    """A confirmed verdict written without a fingerprint is not reused (BR4.8, REQ-012.1).
+
+    So the verdicts left by the guard before this change are all checked once more.
+    """
+    gate = make_gate()
+    watched = latest_change(gate.watched(Provider.GITHUB))
+    assert watched is not None
+    gate.store.prepare()
+    path = gate.store.path(SESSION, Provider.GITHUB)
+    path.write_text(
+        '{"checkedAt":"2026-01-01T00:00:00+00:00","provider":"github","reasonCode":null,'
+        f'"sessionId":"{SESSION}","status":"confirmed",'
+        f'"watchedFilesChangedAt":"{watched.isoformat()}"}}',
+        "ascii",
+    )
+    path.chmod(0o600)
+    fake_cli(bin_dir / "gh", stdout=OWNER_LOGIN)
+    result = gate.require(SESSION, Provider.GITHUB)
+    assert (result.outcome, result.reason_code) == (GateOutcome.REFUSED, LOGIN)
+
+
+@pytest.mark.parametrize(
+    ("first_token", "expected"),
+    [("made-up-token-value", GateOutcome.ALLOWED), ("another-made-up-token", GateOutcome.REFUSED)],
+    ids=["same-start-first-written-stands", "another-start-does-not-speak-for-this-one"],
+)
+def test_req_012_1_racing_checks_and_the_launch_fingerprint(
+    make_gate: GateFactory,
+    identity: IdentityFile,
+    bin_dir: Path,
+    env: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    first_token: str,
+    expected: GateOutcome,
+) -> None:
+    """A verdict written first stands only for the start it was taken in (BR4.7, BR4.8).
+
+    The first check's verdict is in place by the time the second check writes:
+    the second check read no verdict, then lost the race to put its own in place.
+    """
+    fake_cli(bin_dir / "gh", stdout=AGENT_LOGIN)
+    first = make_gate(env={**env, "GH_TOKEN": first_token})
+    assert first.require(SESSION, Provider.GITHUB).outcome is GateOutcome.ALLOWED
+    real_read = VerdictStore.read
+    reads: list[Provider] = []
+
+    def first_read_misses(
+        store: VerdictStore, session_id: str, provider: Provider
+    ) -> SessionIdentityVerdict | None:
+        reads.append(provider)
+        return None if len(reads) == 1 else real_read(store, session_id, provider)
+
+    monkeypatch.setattr(VerdictStore, "read", first_read_misses)
+    fake_cli(bin_dir / "gh", stdout=OWNER_LOGIN)
+    result = make_gate().require(SESSION, Provider.GITHUB)
+    assert result.outcome is expected
+    assert len(reads) == 2
+
+
 def test_req_012_1_changed_identity_file_mode_sends_a_recheck(
     make_gate: GateFactory, identity: IdentityFile, bin_dir: Path, home: Path
 ) -> None:
@@ -570,7 +768,8 @@ def test_req_012_1_planted_verdict_is_not_trusted(
     store.prepare()
     planted = store.path(SESSION, Provider.AZURE)
     planted.write_text(
-        '{"checkedAt":"2026-01-01T00:00:00+00:00","provider":"azure","reasonCode":null,'
+        '{"checkedAt":"2026-01-01T00:00:00+00:00",'
+        f'"launchFingerprint":"{gate.launch_fingerprint()}","provider":"azure","reasonCode":null,'
         f'"sessionId":"{SESSION}","status":"confirmed","watchedFilesChangedAt":null}}',
         "ascii",
     )
@@ -580,9 +779,13 @@ def test_req_012_1_planted_verdict_is_not_trusted(
 
 
 def test_req_012_1_token_and_error_text_never_reach_the_verdict(
-    make_gate: GateFactory, identity: IdentityFile, bin_dir: Path, home: Path
+    make_gate: GateFactory,
+    identity: IdentityFile,
+    bin_dir: Path,
+    home: Path,
+    env: dict[str, str],
 ) -> None:
-    """Neither the token nor the CLI's error text is stored (SD-7, REQ-012.1)."""
+    """Neither a token, the launch variables' values nor the CLI's error text is stored."""
     az_ok(bin_dir)
     make_gate().require(SESSION, Provider.AZURE)
     fake_cli(bin_dir / "gh", stderr=f"HTTP 401: Bad credentials {LEAK_MARKER}", status=1)
@@ -593,6 +796,9 @@ def test_req_012_1_token_and_error_text_never_reach_the_verdict(
         assert LEAK_MARKER not in text
         assert "made-up-signature" not in text
         assert AGENT_LOGIN not in text
+        assert env["GH_TOKEN"] not in text
+        assert env["AZURE_CONFIG_DIR"] not in text
+        assert str(home) not in text
 
 
 def test_req_015_1_dormant_aws_gate(make_gate: GateFactory, home: Path, bin_dir: Path) -> None:

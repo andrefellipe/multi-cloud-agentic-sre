@@ -5,6 +5,7 @@ process or user could leave there: each is read as no verdict, so the check
 runs again.
 """
 
+import hashlib
 import json
 import os
 import stat
@@ -21,6 +22,7 @@ from tests.u2.support import SESSION
 CHECKED = datetime(2026, 1, 2, 3, 4, 5, 678901, tzinfo=UTC)
 WATCHED = datetime(2026, 1, 2, 3, 0, 0, 123456, tzinfo=UTC)
 OTHER_SESSION = "00000000-0000-4000-8000-000000000001"
+FINGERPRINT = hashlib.sha256(b"made-up launch environment").hexdigest()
 
 
 def verdict(
@@ -29,7 +31,9 @@ def verdict(
     session: str = SESSION,
     reason: str | None = None,
 ) -> SessionIdentityVerdict:
-    return SessionIdentityVerdict(session, provider, status, CHECKED, WATCHED, reason)
+    return SessionIdentityVerdict(
+        session, provider, status, CHECKED, WATCHED, reason, launch_fingerprint=FINGERPRINT
+    )
 
 
 @pytest.fixture
@@ -56,7 +60,7 @@ def test_req_012_1_store_is_owner_only(store: VerdictStore) -> None:
 
 
 def test_req_012_1_verdict_file_holds_no_identity(store: VerdictStore) -> None:
-    """The file holds the six fields and a reason code, never an identity (BR4.7)."""
+    """The file holds its seven fields, a reason code among them, never an identity (BR4.7)."""
     store.write(verdict(VerdictStatus.OTHER, reason="object-id"), replace=False)
     data = json.loads(store.path(SESSION, Provider.AZURE).read_text("ascii"))
     assert set(data) == {
@@ -66,9 +70,11 @@ def test_req_012_1_verdict_file_holds_no_identity(store: VerdictStore) -> None:
         "checkedAt",
         "watchedFilesChangedAt",
         "reasonCode",
+        "launchFingerprint",
     }
     assert data["status"] == "other"
     assert data["reasonCode"] == "object-id"
+    assert data["launchFingerprint"] == FINGERPRINT
 
 
 def test_req_012_1_wider_folder_is_narrowed(store: VerdictStore) -> None:
@@ -188,9 +194,22 @@ def _plant(store: VerdictStore, content: bytes, mode: int = 0o600) -> Path:
                 "checkedAt": None,
                 "watchedFilesChangedAt": None,
                 "reasonCode": None,
+                "launchFingerprint": FINGERPRINT,
             }
         ).encode(),
         json.dumps({**json.loads(encode(verdict())), "checkedAt": 7}).encode(),
+        json.dumps(
+            {
+                key: value
+                for key, value in json.loads(encode(verdict())).items()
+                if key != "launchFingerprint"
+            }
+        ).encode(),
+        json.dumps({**json.loads(encode(verdict())), "launchFingerprint": "made-up"}).encode(),
+        json.dumps({**json.loads(encode(verdict())), "launchFingerprint": 7}).encode(),
+        json.dumps(
+            {**json.loads(encode(verdict())), "launchFingerprint": FINGERPRINT.upper()}
+        ).encode(),
     ],
     ids=[
         "other-session",
@@ -202,6 +221,10 @@ def _plant(store: VerdictStore, content: bytes, mode: int = 0o600) -> Path:
         "too-large",
         "settled-without-time",
         "time-not-text",
+        "written-before-the-fingerprint",
+        "fingerprint-not-a-digest",
+        "fingerprint-not-text",
+        "fingerprint-in-capitals",
     ],
 )
 def test_req_012_1_planted_verdict_in_the_wrong_shape_is_ignored(
@@ -269,5 +292,5 @@ def test_req_012_1_encode_and_decode_agree() -> None:
     unchecked = SessionIdentityVerdict(SESSION, Provider.GITHUB)
     assert decode(encode(unchecked)) == unchecked
     assert decode(encode(verdict(reason="env-selector"))) == verdict(reason="env-selector")
-    with pytest.raises(ValueError, match="six keys"):
+    with pytest.raises(ValueError, match="seven keys"):
         decode(b"{}")

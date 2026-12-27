@@ -521,3 +521,24 @@ def test_req_012_session_identity_verdict_settles_with_a_check_time() -> None:
         SessionIdentityVerdict("abc123", Provider.AZURE)
     with pytest.raises(ModelError):
         SessionIdentityVerdict(SESSION, "gitlab")  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    "fingerprint",
+    ["", "ab" * 31, "ab" * 33, "AB" * 32, "made-up-token-value", "g" * 64, 7],
+    ids=["empty", "short", "long", "capitals", "a-value", "not-hex", "not-text"],
+)
+def test_req_012_1_verdict_launch_fingerprint_is_a_digest(fingerprint: object) -> None:
+    """A verdict keeps only a SHA-256 digest of the launch environment (BR4.8, REQ-012.1)."""
+    kept = SessionIdentityVerdict(
+        SESSION, Provider.GITHUB, VerdictStatus.CONFIRMED, NOW, launch_fingerprint="ab" * 32
+    )
+    assert kept.launch_fingerprint == "ab" * 32
+    with pytest.raises(ModelError, match="launch fingerprint"):
+        SessionIdentityVerdict(
+            SESSION,
+            Provider.GITHUB,
+            VerdictStatus.CONFIRMED,
+            NOW,
+            launch_fingerprint=fingerprint,  # type: ignore[arg-type]
+        )
