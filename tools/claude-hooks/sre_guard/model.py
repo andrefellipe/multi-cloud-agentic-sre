@@ -27,6 +27,9 @@ SESSION_ID = re.compile(r"[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}")
 
 VARIABLE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
+LAUNCH_FINGERPRINT = re.compile(r"[0-9a-f]{64}")
+"""A verdict's launch fingerprint: a SHA-256 digest in lower-case hex (BR4.8)."""
+
 GLOB_CHARACTERS = frozenset("*?[]{}")
 MAX_PATH_LENGTH = 4096
 
@@ -738,7 +741,8 @@ class GuardAuditRecord:
 class SessionIdentityVerdict:
     """The identity check's result for one session and provider (BR4.1, BR4.5).
 
-    It holds a status, times and a reason code, never an identity or a token.
+    It holds a status, times, a reason code and the launch fingerprint, a one-way
+    digest of the launch environment it was taken under; never an identity or a token.
     """
 
     session_id: str
@@ -747,6 +751,7 @@ class SessionIdentityVerdict:
     checked_at: datetime | None = None
     watched_files_changed_at: datetime | None = None
     reason_code: str | None = None
+    launch_fingerprint: str | None = None
 
     def __post_init__(self) -> None:
         _require_pattern(SESSION_ID, self.session_id, "session ID")
@@ -758,6 +763,8 @@ class SessionIdentityVerdict:
         _require_utc(self.watched_files_changed_at, "the watched files' time")
         if self.reason_code is not None:
             _require_pattern(RULE_ID, self.reason_code, "reason code")
+        if self.launch_fingerprint is not None:
+            _require_pattern(LAUNCH_FINGERPRINT, self.launch_fingerprint, "launch fingerprint")
 
 
 def _check_mcp_names(tool_type: ToolType, server: str | None, tool: str | None) -> None:
