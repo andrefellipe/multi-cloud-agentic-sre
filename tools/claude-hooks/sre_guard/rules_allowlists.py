@@ -8,7 +8,9 @@ until the policy names it.
 
 **When a segment runs the tool.** The rule reads what each segment finally runs,
 through ``uv run``, ``uvx`` and a Python interpreter (``launchers``), after the
-analyser has unwrapped the shell's own wrappers and nested commands. It is the
+analyser has unwrapped the shell's own wrappers and nested commands. What a
+launcher starts is also a segment of its own (``shell``), in the folder
+``uv run --directory`` gives, which the rule reads in turn. It is the
 tool when the program, or the script Python runs, names it at any path: the
 path's last part is a listed script or program (``labctl.py``, ``labctl``), or
 such a name or the package without ``.py``, or a folder on the path is the
@@ -35,7 +37,8 @@ it searches those words for the tool's names and blocks when it finds one:
 - the standard library's runners of a script or module (``pdb``, ``cProfile``,
   ``profile``, ``trace``, ``timeit``) and ``coverage``;
 - a shell or a wrapper that a launcher starts (``uv run bash -c '...'``,
-  ``uv run env X=1 ...``), which the analyser unwraps only when the shell starts it.
+  ``uv run env X=1 ...``): the analyser unwraps it in the launched segment too,
+  but the launcher's own segment is still searched, the stricter reading.
 
 A word the guard cannot know where it could name the tool, or be its first
 word, raises :class:`~sre_guard.commands.UnreadableError`, and the caller
@@ -94,7 +97,7 @@ WRAPPERS = (
         }
     )
 )
-"""The shells and wrappers the analyser unwraps when the shell, not a launcher, starts them."""
+"""The shells and wrappers the analyser unwraps; a launcher's segment searches their words."""
 
 FIND_PATH = "{}"
 """What ``find -exec`` replaces with each path it finds."""

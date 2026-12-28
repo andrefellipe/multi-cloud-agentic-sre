@@ -25,7 +25,9 @@ without naming a path:
   ``config`` writes; ``corepack enable``/``disable`` and global ``install``;
   ``pip`` or ``python -m pip`` ``install``/``uninstall`` with ``--user``, or run
   by any pip but a virtual environment's own (``<venv>/bin/pip``, where
-  ``<venv>/pyvenv.cfg`` exists), and ``pip config`` writes; ``uv pip`` with
+  ``<venv>/pyvenv.cfg`` exists), and ``pip config`` writes; Python's options are
+  read as CPython 3.12 reads them (``python3 -Bm pip``, ``python3 -x -m pip``),
+  by the guard's one reading of them in ``launchers``; ``uv pip`` with
   ``--system`` or ``--break-system-packages``; ``uv tool update-shell`` and
   ``uv python update-shell``; ``pipx`` but ``list`` and ``--version``; ``cargo
   install``/``uninstall``/``binstall``, ``go install`` and ``gem``
@@ -36,8 +38,11 @@ without naming a path:
   login item.
 
 Project installs stay allowed: ``uv sync``, ``uv add``, ``uv run``, and a local
-``npm install``. A word the guard cannot know, where it could change the
-decision, raises :class:`~sre_guard.commands.UnreadableError`.
+``npm install``. What ``uv run``, ``uvx`` or ``python -m uv`` starts is the
+analyser's own segment, judged here as the program it is: ``uv run -m pip
+install --user x`` is ``python -m pip install --user x``, whose Python is not a
+virtual environment's by its path. A word the guard cannot know, where it could
+change the decision, raises :class:`~sre_guard.commands.UnreadableError`.
 """
 
 import os
@@ -54,6 +59,7 @@ from sre_guard.commands import (
     value,
     values,
 )
+from sre_guard.launchers import PYTHON, LaunchKind, python_launch
 from sre_guard.model import CommandSegment, ExpandedWord
 from sre_guard.paths import absolute
 from sre_guard.rules_credentials import DECLARERS, GIT_VALUE_FLAGS, config_writes
@@ -131,7 +137,8 @@ NODE_CONFIG_WRITES = frozenset({"set", "delete", "unset", "edit", "fix", "rm"})
 YARN_GLOBAL_READS = frozenset({"list", "bin", "dir"})
 
 PIP = re.compile(r"pip(?:3(?:\.\d+)?)?")
-PYTHON = re.compile(r"python(?:3(?:\.\d+)?)?")
+PIP_MODULES = frozenset({"pip", "pip.__main__"})
+"""The modules a Python runs pip by (``python -m pip``)."""
 PIP_WRITES = frozenset({"install", "uninstall"})
 PIP_CONFIG_WRITES = frozenset({"set", "unset", "edit"})
 PIP_VALUE_FLAGS = frozenset(
@@ -151,9 +158,6 @@ PIP_VALUE_FLAGS = frozenset(
         "--use-deprecated",
     }
 )
-PYTHON_VALUE_FLAGS = frozenset({"-x", "-w"})
-"""Python's options that take the next word (``-X``, ``-W``; folded)."""
-
 UV_BLOCKED = (("tool", "update-shell"), ("python", "update-shell"))
 UV_PIP = (("pip", "install"), ("pip", "uninstall"), ("pip", "sync"))
 UV_SYSTEM_FLAGS = frozenset({"--system", "--break-system-packages"})
@@ -198,7 +202,7 @@ class PersistenceRules:
         if name == "uv":
             return _uv(args, more)
         if PIP.fullmatch(name) or PYTHON.fullmatch(name):
-            return self._pip(command)
+            return self._pip(command, more)
         entries = INSTALLERS.get(name)
         if entries is None:
             return False
@@ -206,11 +210,10 @@ class PersistenceRules:
             args = args[1:]
         return _starts_with(args, more, entries)
 
-    def _pip(self, command: Command) -> bool:
-        pip_args = command.args if PIP.fullmatch(command.name) else _module_pip(command.args)
+    def _pip(self, command: Command, more: bool) -> bool:
+        pip_args = command.args if PIP.fullmatch(command.name) else _module_pip(command.args, more)
         if pip_args is None:
             return False
-        more = command.segment.args_from_input
         words = leading_words(pip_args, 1, PIP_VALUE_FLAGS)
         if not words:
             if more:
@@ -380,24 +383,21 @@ def _pipx(args: tuple[ExpandedWord, ...]) -> bool:
     return [value(word) for word in args] != ["--version"]
 
 
-def _module_pip(args: tuple[ExpandedWord, ...]) -> tuple[ExpandedWord, ...] | None:
-    """Return pip's words when Python runs ``-m pip``, or None when it runs anything else."""
-    index = 0
-    while index < len(args):
-        text = value(args[index])
-        if text is None:
-            raise UnreadableError("a Python option is not known before the command runs")
-        if text == "-m":
-            module = value(args[index + 1]) if index + 1 < len(args) else ""
-            if module is None:
-                raise UnreadableError("the Python module is not known before the command runs")
-            return args[index + 2 :] if module == "pip" else None
-        if text.startswith("-m"):
-            return args[index + 1 :] if text[2:] == "pip" else None
-        if not text.startswith("-") or text == "-" or text.startswith("-c"):
-            return None
-        index += 2 if text.casefold() in PYTHON_VALUE_FLAGS else 1
-    return None
+def _module_pip(args: tuple[ExpandedWord, ...], more: bool) -> tuple[ExpandedWord, ...] | None:
+    """Return pip's words when Python runs ``-m pip``, or None when it runs anything else.
+
+    Python's options are read as CPython 3.12 reads them, by the guard's one reading
+    of them (:func:`~sre_guard.launchers.python_launch`): case-sensitive, with
+    clusters (``-Bm pip``), and ``-W``, ``-X`` and ``--check-hash-based-pycs``
+    taking a value.
+    """
+    launch = python_launch(args, more=more)
+    if launch is None or launch.kind is not LaunchKind.MODULE or launch.target is None:
+        return None
+    module = value(launch.target)
+    if module is None:
+        raise UnreadableError("the Python module is not known before the command runs")
+    return launch.args if module in PIP_MODULES else None
 
 
 def _uv(args: tuple[ExpandedWord, ...], more: bool) -> bool:
