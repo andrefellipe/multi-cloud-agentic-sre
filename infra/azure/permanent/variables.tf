@@ -7,7 +7,7 @@
 # lab layer uses. A variable is declared here when this layer first uses it.
 
 variable "operator_email" {
-  description = "Your email address: the budget alerts go to it (REQ-130). App Configuration key operator-email."
+  description = "Your email address: the operations alerts of the action group ag-ops go to it, and the tool gateway gives it as its publisher's address. The budget's alerts come from infra/azure/budget, which reads the same key. App Configuration key operator-email."
   type        = string
   sensitive   = true
 
@@ -86,18 +86,4 @@ variable "coding_agent_object_id" {
     condition     = can(regex("^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$", var.coding_agent_object_id))
     error_message = "Give the coding agent's Entra object ID as a GUID."
   }
-}
-
-# Not private.
-
-variable "budget_amount_usd" {
-  description = "The monthly Azure budget for the lab subscription, in US dollars (REQ-130)."
-  type        = number
-  default     = 200
-}
-
-variable "budget_start_date" {
-  description = "First day of the budget's first month, in UTC. Azure accepts only the first day of a month, and refuses a change after the budget exists."
-  type        = string
-  default     = "2026-12-01T00:00:00Z"
 }

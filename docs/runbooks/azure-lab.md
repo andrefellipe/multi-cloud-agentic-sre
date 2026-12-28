@@ -11,7 +11,8 @@ Run each block on its own and read its result before you run the next one. No bl
 | Layer | Resource group | What it holds | Created by | Removed by teardown |
 | --- | --- | --- | --- | --- |
 | Bootstrap | `rg-sre-lab-state` | Terraform state storage, the App Configuration store with your private values, the CI plan identity `sre-lab-ci-plan` | `infra/azure/bootstrap.sh`, once | No |
-| Permanent | `rg-sre-lab` | DNS zone, two Key Vaults, the Rancher host's identity, Entra app registrations, the budget, the log and metrics stores, the alert rule groups, the two action groups, and the alert pipeline: Service Bus, the Cosmos DB ledger and four function apps | `infra/azure/permanent` | No |
+| Permanent | `rg-sre-lab` | DNS zone, two Key Vaults, the Rancher host's identity, Entra app registrations, the log and metrics stores, the alert rule groups, the two action groups, and the alert pipeline: Service Bus, the Cosmos DB ledger and four function apps | `infra/azure/permanent` | No |
+| Budget | None: the budget belongs to the subscription | The US$200 budget and its alerts | `infra/azure/permanent` until u3; since then `infra/azure/budget` holds it ([u3-lab-operations.md](u3-lab-operations.md), rollout step 4) | No |
 | DNS delegation | Route 53, in AWS | One NS record that delegates `lab.<your domain>` to the Azure zone | `infra/aws/dns`, once | No |
 | Lab | `rg-sre-lab-env` (and `rg-sre-lab-aks-nodes`, which AKS manages) | Virtual network, AKS cluster `aks-sre-lab`, Rancher host `vm-sre-rancher`, Managed Grafana `amg-sre-lab`, the nightly shutdown | `infra/azure/lab` | Yes |
 
@@ -84,7 +85,7 @@ They are identifiers, not credentials. Do not paste them into a file in the repo
 
 ### 4. Initialise each root once (you)
 
-The CI plan identity is read-only, so it cannot create a root's first, empty state file. You create both once:
+The CI plan identity is read-only, so it cannot create a root's first, empty state file. You create all three once:
 
 ```
 tools/tf.sh permanent init -lockfile=readonly
@@ -94,7 +95,11 @@ tools/tf.sh permanent init -lockfile=readonly
 tools/tf.sh lab init -lockfile=readonly
 ```
 
-Each must print `Terraform has been successfully initialized!`. After this, CI can plan both roots, and a rebuild of the lab needs no new `init` on the same machine.
+```
+tools/tf.sh budget init -lockfile=readonly
+```
+
+Each must print `Terraform has been successfully initialized!`. After this, CI can plan all three roots, and a rebuild of the lab needs no new `init` on the same machine. The budget root takes over a budget that already exists in Azure, through its `import` block; how it builds one in an empty subscription is not written yet, and this runbook's u3 rewrite covers it.
 
 ### 5. Apply the permanent layer (you)
 
@@ -301,7 +306,8 @@ It must print `rg-sre-lab` and `rg-sre-lab-state`, and neither `rg-sre-lab-env` 
 ### What survives a teardown
 
 - the bootstrap's resources: the state storage and its state files, the App Configuration store with your private values, the CI plan identity;
-- the permanent layer: the DNS zone, both Key Vaults with the Rancher host's certificate and keys and the Rancher sign-in secret, the identities and app registrations, the budget, the log and metrics stores with the telemetry already collected, the alert rules and the action groups, and the alert pipeline with the incidents already recorded;
+- the permanent layer: the DNS zone, both Key Vaults with the Rancher host's certificate and keys and the Rancher sign-in secret, the identities and app registrations, the log and metrics stores with the telemetry already collected, the alert rules and the action groups, and the alert pipeline with the incidents already recorded;
+- the budget and its alerts, in their own root, `infra/azure/budget`;
 - the NS record in Route 53.
 
 So a rebuild starts at [step 8](#8-choose-the-rancher-hosts-image-version-you). It needs no bootstrap, no `init` and no new sign-in secret. The Rancher script issues the agent a fresh token on each run.

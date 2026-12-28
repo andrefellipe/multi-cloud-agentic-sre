@@ -35,7 +35,7 @@ The coding agent opens each pull request as the machine user. You approve it as 
 | 1 | `feat/REQ-131-lab-settings` | The settings file and its model; the file among the Terraform workflow's inputs (staged) | Land the staged file, approve the plan run, merge: [rollout step 1](#rollout-step-1-the-settings-file-pr-1) |
 | 2 | `feat/REQ-152-lab-stop-plan-rules` | The plan check's rules for the job's roles (staged) | Land the staged file, read the diff, approve the plan run, merge: [rollout step 2](#rollout-step-2-the-plan-rules-pr-2) |
 | 3 | `feat/REQ-011-lab-tool-guard-rule` | The guard's rule for the lab tool (staged) | Land the staged files, read the diff, merge; the coding agent runs the live check: [rollout step 3](#rollout-step-3-the-guard-rule-pr-3) |
-| 4 | `feat/REQ-130-budget-root` | The budget's own root, `tools/tf.sh budget`, the root in the workflow's plan loop (staged) | Land, approve the plan run, merge; apply the permanent root, then the budget root; read both back |
+| 4 | `feat/REQ-130-budget-root` | The budget's own root, `tools/tf.sh budget`, the root in the workflow's plan loop (staged) | Land, approve the plan run, merge; apply the permanent root, then the budget root; read both back: [rollout step 4](#rollout-step-4-the-budgets-own-root-pr-4) |
 | 5 | `feat/REQ-130-test-budget` | The US$1 test budget | Approve the plan run, merge; apply the budget root; send back which alert emails arrived, and on which dates; run a read-only cost query |
 | 6 | `feat/REQ-131-lab-stop-job` | The stop job's code and its package | Merge |
 | 7 | `feat/REQ-131-lab-stop-permanent` | The job's app, containers, roles, outputs and alert rules | Approve the plan run, merge; apply between 5 and 50 minutes past the hour; deploy the package at once; watch its first 3 hours of runs; run the live tests |
@@ -74,7 +74,7 @@ Before you land them, some checks fail on the pull request by design:
 
 For PR 1 and PR 2, only `guardrail-paths` fails before landing. PR 1's tests read no staged file. PR 2's new tests load the staged copy of `tools/ci/check_plan.py` while it exists, and the landed file once it is gone, and u1's and u2's plan tests pass with the old script and the new one. For PR 3, `guard-tests` and `python-quality` fail too: its new tests import two modules of the guard that exist only as staged copies until you land them, as [rollout step 3](#rollout-step-3-the-guard-rule-pr-3) says. PR 8's part of this runbook will say which test jobs fail before its landing.
 
-When the pull request changes a Terraform input, landed or not, every push to it makes CI plan both Azure roots, and the plan waits for your approval (step 9). `.github/workflows/terraform.yml` and `tools/ci/check_plan.py` are Terraform inputs too.
+When the pull request changes a Terraform input, landed or not, every push to it makes CI plan the Azure roots, and the plan waits for your approval (step 9). `.github/workflows/terraform.yml` and `tools/ci/check_plan.py` are Terraform inputs too.
 
 ### 1. Name the pull request (you)
 
@@ -173,7 +173,7 @@ gh run watch "$RUN_ID" --exit-status > /dev/null && echo "plan run passed" || ec
 It must print `plan run passed`.
 
 ```
-gh run view "$RUN_ID" --log | grep -oE '(lab|permanent): (plan|no-nat-gateway|role-scope|lab-stop-roles): .*'
+gh run view "$RUN_ID" --log | grep -oE '(budget|lab|permanent): (plan|no-nat-gateway|role-scope|lab-stop-roles): .*'
 ```
 
 It prints each root's result for each rule of `tools/ci/check_plan.py`. The pull request's part of this runbook names the lines it must print; send them back. No line may hold `FAIL`. CI plans with placeholders for your private values, so its change counts include changes to those fields.
@@ -369,3 +369,174 @@ grep -c '"lab-tool-write"' docs/evidence/hook-audit.jsonl
 It prints how many calls the rule has blocked, which must be `1` after this check; send it back. The line holds the time, the tool type and the rule, and nothing of the command.
 
 **Rollback.** Fix forward where you can: a case the rule decides wrongly gets a new pull request with its fix and its test. If the guard blocks every call after the merge, with `guard-policy` or `guard-failure`, follow "When every call is blocked" in `tools/claude-hooks/README.md`. To take the rule out, revert the pull request. The revert stages the guard's old files, and you land them the same way. Without the rule, the coding agent's identity is what stops a writing command of the lab tool: it holds no data role, so the command stops at its first write, the lease or the mark, before it changes anything (LSD-5).
+
+## Rollout step 4: the budget's own root (PR 4)
+
+`feat/REQ-130-budget-root` moves REQ-130's US$200 budget out of the permanent root into a root of its own, `infra/azure/budget`. No command of the lab tool plans that root, so no teardown can delete the budget, the full teardown included (BR6.1, REQ-026.2). The pull request changes four things:
+- **A third root, `infra/azure/budget`.** It holds the budget, moved unchanged: the same address, name, amount, start date and four alerts. Its state is a third file, `budget.tfstate`, beside the other two. It pins the same Terraform and `azurerm` versions as the permanent root, and its lock file holds the same hashes. Its `import` block takes the budget over by an ID built from the subscription's data source, so no ID is written in Git.
+- **The permanent root lets go of it.** Its `budget.tf` keeps only a `removed` block with `destroy = false`: Terraform forgets the budget and leaves it in Azure. The two budget variables leave the permanent root. `operator_email` stays there, for `ag-ops` and the gateway.
+- **`tools/tf.sh budget`.** The script takes the third root, and each root now gets only the private values it declares: the budget root gets your email address alone, and only the lab root gets the state account's name. `init` still passes the state account to every root.
+- **The workflow plans three roots** (staged). The plan loop of `.github/workflows/terraform.yml` gains `infra/azure/budget`, and its comments name the three roots, the settings file among the inputs, and today's rules of the plan check. No job and no required check is renamed.
+
+The pull request also adds three test files: `tests/u3/test_budget_root_wiring.py`, `tests/u3/test_tf_sh.py`, and `tests/u3/test_check_plan_budget_move.py`, which shows how the plan check reads the move. `tools/ci/check_plan.py` does not change.
+
+**Why the order matters.** You apply the permanent root first, then the budget root. In between, the budget is in Azure and in no state, so no Terraform command can delete it. The other order would leave it in both states for a while, and a destroy of the permanent root in that gap would delete it. Neither root's plan destroys it: the forget and the import are their only changes.
+
+**Neither move shows in a count.** Terraform's summary counts what it adds, changes and destroys, and so does the plan check's count line. A forget is in none of these counts: the permanent root's plan lists the budget, then prints `Plan: 0 to add, 0 to change, 0 to destroy.` Terraform's summary counts an import on its own, as `1 to import`; the plan check's count line does not show it.
+
+Before landing, only `guardrail-paths` fails: the new tests read no staged file. Steps 19 to 22 also need the Azure CLI, signed in as yourself with `az login`, and Terraform 1.17.1, as in [azure-lab.md](azure-lab.md).
+
+### 18. Land, plan and merge PR 4 (you)
+
+Run steps 1 to 13 with PR 4's number, and run step 19 between steps 8 and 9. At these steps, expect:
+- **Step 5:** `land-staged: landed 1 file(s)`.
+- **Step 6:** the first block lists two lines, `M` with `.github/workflows/terraform.yml` and `D` with `guardrail-staging/.github/workflows/terraform.yml`. The second block shows the change to the workflow alone: 19 lines added and 13 removed. Read every line, and check in particular that:
+  - the plan loop reads `for dir in infra/azure/permanent infra/azure/lab infra/azure/budget; do`, and the notice after it names the three roots;
+  - the step that runs the plan check is now named `Change counts and guard rules (BR8.1, REQ-102.1, REQ-152.3, REQ-131.8)`, and its script does not change;
+  - no job's `name:` changes: `terraform-fmt-validate`, `terraform-plan-azure` and `terraform-plan` stay as they are;
+  - the `inputs=(...)` list and the `TF_VAR_` placeholders do not change: the budget root needs only `operator_email`, which has its placeholder already;
+  - every other changed line is a comment.
+- **Step 9:** run step 19 first. The pull request changes Terraform inputs, so run this step. Its last block must print these ten lines; send them back:
+
+  ```
+  budget: no-nat-gateway: pass
+  budget: role-scope: pass
+  budget: lab-stop-roles: pass
+  lab: no-nat-gateway: pass
+  lab: role-scope: pass
+  lab: lab-stop-roles: pass
+  permanent: no-nat-gateway: pass
+  permanent: role-scope: pass
+  permanent: role-scope: the coding agent's read-only assignment at the subscription passed through its exception (REQ-013.2)
+  permanent: lab-stop-roles: pass
+  ```
+
+  Then read the count lines:
+
+  ```
+  gh run view "$RUN_ID" --log | grep -oE '(budget|lab|permanent): [0-9]+ to add, [0-9]+ to change, [0-9]+ to destroy\.'
+  ```
+
+  It prints one line for each root, in this form, where `<n>` stands for a count:
+
+  ```
+  budget: 0 to add, 1 to change, 0 to destroy.
+  lab: <n> to add, <n> to change, <n> to destroy.
+  permanent: <n> to add, <n> to change, <n> to destroy.
+  ```
+
+  Send back the `budget:` line. Its one change is CI's placeholder for your email address on the imported budget; the import itself is in no count. The `permanent:` line does not show the forget, and the budget is no longer among its changes. If the `budget:` line shows anything to add or to destroy, stop there and send it back.
+- **Step 10:** send back the line of checks.
+
+Step 13 removes the landing folder, and with it the `.terraform/` folder that step 19 makes in the landing folder's budget root.
+
+### 19. Give the budget root its state file, before step 9 (you)
+
+The CI plan identity is read-only, so it cannot create the budget root's first, empty state file, and its plan of the budget root fails without one, as step 4 of [azure-lab.md](azure-lab.md) says for the other two roots. You create it from the landing folder, with the pull request's `tools/tf.sh`, since `main`'s does not know the budget root yet. Read that script's change first:
+
+```
+git -C "$LAND_DIR" diff origin/main HEAD -- tools/tf.sh
+```
+
+Read every line. It must be the `tools/tf.sh budget` change above and nothing else: the usage line and the error name `budget`; a list of variables for each root; `takes` decides which of the store's keys a root gets; the state account's name is exported only where the root takes it. The five `az` calls and the two ways of running `terraform` do not change.
+
+```
+"$LAND_DIR/tools/tf.sh" budget init -lockfile=readonly
+```
+
+It must print `Terraform has been successfully initialized!`. It creates `budget.tfstate`, empty, in the state container, and changes nothing else: the budget is imported only when you apply, in step 21.
+
+### 20. Let the permanent root forget the budget (you)
+
+After step 13, this checkout is at `main`, with PR 4 merged. Plan the permanent root into a saved plan:
+
+```
+tools/tf.sh permanent plan -out=permanent.tfplan
+```
+
+Its summary, the line that begins with `Plan:`, must be this one; send it back:
+
+```
+Plan: 0 to add, 0 to change, 0 to destroy.
+```
+
+Above it, the plan lists one resource, `azurerm_consumption_budget_subscription.lab`, which `will no longer be managed by Terraform, but will not be destroyed`, with the note `(destroy = false is set in the configuration)`. Below it come where the plan was saved, and a warning: `Some objects will no longer be managed by Terraform`. If the plan lists any other resource, or its summary differs, stop there: do not apply, remove the saved plan with the block after next, and send back the summary.
+
+```
+tools/tf.sh permanent apply permanent.tfplan
+```
+
+It must print `Apply complete! Resources: 0 added, 0 changed, 0 destroyed.`, before the root's outputs; send that line back. The budget is now in Azure and in no state.
+
+```
+rm infra/azure/permanent/permanent.tfplan
+```
+
+### 21. Import the budget into its own root (you)
+
+```
+tools/tf.sh budget init -lockfile=readonly
+```
+
+It must print `Terraform has been successfully initialized!`. Its state is the file step 19 made, still empty.
+
+```
+tools/tf.sh budget plan -out=budget.tfplan
+```
+
+Its summary, the line that begins with `Plan:`, must be this one; send it back:
+
+```
+Plan: 1 to import, 0 to add, 0 to change, 0 to destroy.
+```
+
+Above it, the plan lists `azurerm_consumption_budget_subscription.lab`, which `will be imported`, with no change to any of its values. The line under that one names the budget's ID, which holds the subscription's ID: do not copy it. If the summary shows anything to add, to change or to destroy, stop there: do not apply, remove the saved plan with its block below, and send back the summary.
+
+Check that neither the saved plan nor the providers that `init` downloaded can reach Git:
+
+```
+git status --short -- infra/azure
+```
+
+It must print nothing: `.gitignore` ignores `*.tfplan` and `.terraform/`.
+
+```
+tools/tf.sh budget apply budget.tfplan
+```
+
+It must print `Apply complete! Resources: 1 imported, 0 added, 0 changed, 0 destroyed.`; send that line back.
+
+```
+rm infra/azure/budget/budget.tfplan
+```
+
+### 22. Read both roots back (you)
+
+```
+tools/tf.sh budget plan
+```
+
+It must print `No changes. Your infrastructure matches the configuration.`; send that line back. The `import` block stays in the root, and Terraform skips it now that the budget is in the root's state.
+
+```
+tools/tf.sh permanent plan
+```
+
+It must print the same line: the `removed` block finds nothing left to forget.
+
+This is a read:
+
+```
+az consumption budget list --query "[].name" --output tsv --only-show-errors
+```
+
+It must print `budget-sre-lab`, and no other line until PR 5 adds the test budget; send it back.
+
+**If something fails.**
+- **The permanent root's plan or apply**, in step 20: nothing has moved yet, and the budget is still in the permanent root's state. Stop, and send back the summary, or the line that begins with `Error:` with any ID in it replaced by `<id>`.
+- **The budget root's plan or apply**, in step 21, after the permanent root's apply: the budget stays in Azure, unmanaged, and nothing deletes it: no root holds it, and no teardown touches it. Its alerts still reach you, since they live in Azure, not in Terraform. Fix forward in the budget root: send back the line that begins with `Error:`, with any ID in it replaced by `<id>`; the coding agent opens a pull request that fixes the budget root, and you run step 21 again once it is merged.
+- A saved plan you did not apply goes with its own `rm` block above. Terraform refuses to apply a saved plan once the state it was made from has changed.
+
+**Rollback.**
+- **Before step 20's apply:** revert the pull request. The revert stages the workflow's old file, and you land it the same way. The empty `budget.tfstate` from step 19 can stay: nothing reads it once the budget root is gone.
+- **After the moves:** a plain revert would give the permanent root back a budget it holds no state for: its plan would show the budget as a resource to create, and the apply would stop because the budget exists. Move the budget back instead, in a pull request of its own: a `removed` block with `destroy = false` in the budget root, and an `import` block in the permanent root, applied in that order (ADR-0028).
