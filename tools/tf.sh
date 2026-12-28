@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Run Terraform in one of the two Azure layers with your private values
+# Run Terraform in one of the three Azure roots with your private values
 # (cicd-pipeline.md, "What you run for each apply"; infrastructure-specification.md,
-# "Values kept outside Git").
+# "Values kept outside Git"; u3's "The budget's place").
 #
 # You run it from your own terminal, signed in with `az login`. It reads the
 # private values from the App Configuration store that infra/azure/bootstrap.sh
@@ -11,17 +11,30 @@
 # with fixed placeholders.
 #
 # Usage:
-#   tools/tf.sh permanent|lab TERRAFORM_ARGUMENT...
+#   tools/tf.sh permanent|lab|budget TERRAFORM_ARGUMENT...
 #
 # Examples:
 #   tools/tf.sh permanent init -lockfile=readonly
 #   tools/tf.sh permanent plan -out=permanent.tfplan
 #   tools/tf.sh lab output -raw rancher_public_ip
+#   tools/tf.sh budget plan -out=budget.tfplan
 #
-# For `init` it adds the state storage account to the backend configuration.
-# For the lab layer you first set TF_VAR_rancher_image_version to an exact
-# Ubuntu image version; the script refuses to plan or apply without it.
-# The coding agent's read-only sign-in has no role on the App Configuration
+# The roots:
+#   permanent  everything that has no hourly charge and outlives a teardown;
+#   lab        what bills by the hour, removed at teardown;
+#   budget     the US$200 budget alone (u3, BR6.1), which no command of the lab
+#              tool plans, so that no teardown can remove it.
+#
+# Each root gets only the private values it declares as variables, listed per
+# root below (private_variables), and the state account's name only where the
+# root reads it (the lab, for the permanent layer's outputs). A store key that
+# no listed variable names is never passed. tests/u3/test_tf_sh.py holds each
+# list to the root's own variable declarations.
+#
+# For `init` it adds the state storage account to the backend configuration,
+# for every root. For the lab layer you first set TF_VAR_rancher_image_version
+# to an exact Ubuntu image version; the script refuses to plan or apply without
+# it. The coding agent's read-only sign-in has no role on the App Configuration
 # store, so this script works only as you.
 #
 # Exit status: Terraform's own, or 2 for a usage error, or 1 when a value
@@ -36,13 +49,33 @@ fail() {
 }
 
 if [ "$#" -lt 2 ]; then
-  fail 2 "usage: tools/tf.sh permanent|lab TERRAFORM_ARGUMENT..."
+  fail 2 "usage: tools/tf.sh permanent|lab|budget TERRAFORM_ARGUMENT..."
 fi
+# The Terraform variables each root is given, by name: those of its own that the
+# App Configuration store holds (each key is the variable's name with - for _),
+# and state_storage_account_name, which this script finds itself.
 case "$1" in
-  permanent | lab) readonly root="$1" ;;
-  *) fail 2 "the first argument must be permanent or lab" ;;
+  permanent)
+    readonly private_variables="operator_email operator_object_id domain_name claude_org_name claude_country_code hosted_agent_principal_id coding_agent_object_id"
+    ;;
+  lab)
+    readonly private_variables="allowlist_cidrs operator_object_id read_server_image_digest state_storage_account_name"
+    ;;
+  budget)
+    readonly private_variables="operator_email"
+    ;;
+  *) fail 2 "the first argument must be permanent, lab or budget" ;;
 esac
+readonly root="$1"
 shift
+
+# takes VARIABLE: whether this root is given VARIABLE.
+takes() {
+  case " $private_variables " in
+    *" $1 "*) return 0 ;;
+  esac
+  return 1
+}
 
 # The lab layer's VM image is pinned by you, for each plan: its version is
 # never read from App Configuration and has no usable default (`latest` is
@@ -80,7 +113,6 @@ state_account="$(az storage account list --resource-group "$STATE_GROUP" \
 case "$state_account" in
   *[[:space:]]*) fail 1 "more than one state storage account in $STATE_GROUP; expected one" ;;
 esac
-export TF_VAR_state_storage_account_name="$state_account"
 
 config_store="$(az appconfig list --resource-group "$STATE_GROUP" --query "[].name" --output tsv)"
 [ -n "$config_store" ] || fail 1 "no App Configuration store in $STATE_GROUP; run infra/azure/bootstrap.sh first"
@@ -106,26 +138,22 @@ cidr_list() {
 
 tab="$(printf '\t')"
 while IFS="$tab" read -r key value; do
-  case "$key" in
-    allowlist-cidrs)
-      TF_VAR_allowlist_cidrs="$(cidr_list "$value")" \
-        || fail 1 "the key allowlist-cidrs must hold IPv4 ranges separated by commas"
-      export TF_VAR_allowlist_cidrs
-      ;;
-    operator-email) export TF_VAR_operator_email="$value" ;;
-    operator-object-id) export TF_VAR_operator_object_id="$value" ;;
-    domain-name) export TF_VAR_domain_name="$value" ;;
-    claude-org-name) export TF_VAR_claude_org_name="$value" ;;
-    claude-country-code) export TF_VAR_claude_country_code="$value" ;;
-    hosted-agent-principal-id) export TF_VAR_hosted_agent_principal_id="$value" ;;
-    coding-agent-object-id) export TF_VAR_coding_agent_object_id="$value" ;;
-    read-server-image-digest) export TF_VAR_read_server_image_digest="$value" ;;
-    *) ;;
-  esac
+  variable="${key//-/_}"
+  takes "$variable" || continue
+  if [ "$variable" = allowlist_cidrs ]; then
+    value="$(cidr_list "$value")" \
+      || fail 1 "the key allowlist-cidrs must hold IPv4 ranges separated by commas"
+  fi
+  export "TF_VAR_$variable=$value"
 done <<EOF
 $values
 EOF
-unset values
+unset values value
+
+# After the store's keys, so that none of them can replace it.
+if takes state_storage_account_name; then
+  export TF_VAR_state_storage_account_name="$state_account"
+fi
 
 if [ "$1" = init ]; then
   shift

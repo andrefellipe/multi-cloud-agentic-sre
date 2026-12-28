@@ -1,43 +1,19 @@
-# REQ-130: an Azure budget of US$200 a month on the lab subscription, covering
-# the lab and the Claude calls, with alerts to you at 50%, 80% and 100% of
-# actual spend, and one more when Azure forecasts that the month will end over
-# the budget, which arrives while there is still time to act. A budget alerts;
-# it stops nothing. A budget has no tags.
+# REQ-130's US$200 budget lives in its own root, infra/azure/budget, since u3
+# (BR6.1, REQ-026.2): destroying this root to pause the project would have
+# deleted it, and the budget must outlive every teardown, the full teardown
+# included.
+#
+# This block makes Terraform forget the budget and leave it in Azure. Apply this
+# root first, then the budget root, whose `import` block takes the budget over.
+# In between, the budget is in Azure and in no state, so nothing can delete it.
+# The other order would leave it in two states for a while, and a full teardown
+# in that gap would delete it. Once this root has been applied, the block only
+# says why the budget is not here.
 
-resource "azurerm_consumption_budget_subscription" "lab" {
-  name            = "budget-sre-lab"
-  subscription_id = data.azurerm_subscription.current.id
-  amount          = var.budget_amount_usd
-  time_grain      = "Monthly"
-
-  time_period {
-    start_date = var.budget_start_date
-  }
-
-  dynamic "notification" {
-    for_each = toset([50, 80, 100])
-
-    content {
-      enabled        = true
-      threshold      = notification.value
-      threshold_type = "Actual"
-      operator       = "GreaterThanOrEqualTo"
-      contact_emails = [var.operator_email]
-    }
-  }
-
-  # The early warning: the month's forecast reaches the budget. A lab left
-  # running shows up here days before the 80% alert on actual spend.
-  notification {
-    enabled        = true
-    threshold      = 100
-    threshold_type = "Forecasted"
-    operator       = "GreaterThanOrEqualTo"
-    contact_emails = [var.operator_email]
-  }
+removed {
+  from = azurerm_consumption_budget_subscription.lab
 
   lifecycle {
-    # Azure fills in an end date ten years out.
-    ignore_changes = [time_period[0].end_date]
+    destroy = false
   }
 }

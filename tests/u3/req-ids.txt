@@ -27,3 +27,11 @@ REQ-102.1
 REQ-103.5
 REQ-131.8
 REQ-152.3
+
+# PR 4 (feat/REQ-130-budget-root): the budget's own root, the permanent root's
+# `removed` block, tools/tf.sh's third root and its values per root, and how the
+# plan check reads the move. REQ-112.1 is u1's pin of the lab's image version,
+# which tf.sh still checks.
+REQ-026.2
+REQ-112.1
+REQ-112.2

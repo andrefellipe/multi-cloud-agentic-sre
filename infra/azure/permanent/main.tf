@@ -4,14 +4,15 @@
 # refers to the lab layer (SC-5).
 #
 # It holds the base (the resource group, the DNS child zone, the two Key
-# Vaults, the Rancher host's identity, the Entra app registrations and the
-# budget), the telemetry stores, the alert rules and their action groups
+# Vaults, the Rancher host's identity and the Entra app registrations), the
+# telemetry stores, the alert rules and their action groups
 # (monitoring.tf), and the pipeline: Service Bus (service_bus.tf), the incident
 # ledger (cosmos.tf) and the four function apps (functions.tf). PR 5 adds the
 # Foundry resource, the registry and the tool gateway.
 #
 # infra/azure/bootstrap.sh, not this root, creates the state storage, the App
-# Configuration store and the CI plan identity.
+# Configuration store and the CI plan identity. The budget has a root of its
+# own, infra/azure/budget, since u3 (budget.tf here says why).
 
 data "azurerm_client_config" "current" {}
 
