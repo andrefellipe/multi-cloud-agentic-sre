@@ -16,7 +16,8 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 BUILD_TOOLS = REPO_ROOT / "tools" / "build"
-FUNCTION_APPS = ("intake", "pipeline", "starter", "notifier")
+FUNCTION_APPS = ("intake", "pipeline", "starter", "notifier", "labstop")
+"""u1's four apps, and u3's lab stop job, the fifth."""
 
 EXPORTED = (
     "pkg-a==1.0 \\\n"

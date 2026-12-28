@@ -40,3 +40,13 @@ REQ-112.2
 # and no `import` block left in the budget root. REQ-130.4 is "the test budget
 # itself costs nothing": the root holds budgets and nothing that bills.
 REQ-130.4
+
+# PR 6 (feat/REQ-131-lab-stop-job): the stop job's code, its package and the
+# event's method. Its other requirements (REQ-131.3, .4, .11, .12, REQ-103.5,
+# REQ-112.2) are listed above. REQ-131.15 is cited for its first half only: a
+# failed run ends the invocation as failed; its alert comes with PR 7.
+REQ-131.7
+REQ-131.10
+REQ-131.14
+REQ-131.15
+REQ-152.2

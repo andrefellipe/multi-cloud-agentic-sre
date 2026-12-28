@@ -16,8 +16,11 @@ of OD-2's allow-list that are set: ``incident_id``, ``key_prefix``,
 ``session_id``, ``outcome``, ``reason``, ``error_class``, ``duration_ms`` and
 ``attempt``. :meth:`Telemetry.log` accepts nothing else, so a message body, a
 label, a URL or a secret cannot reach a record by accident (REQ-103.2). The
-``sre`` logger does not hand its records to the root logger: they are exported
-once, and other libraries' log lines keep the path they have.
+lab stop job's one event per run, ``lab-stop-run``, goes the same way through
+:meth:`Telemetry.lab_stop_run`, which takes LOD-3's ten attributes and nothing
+else (u3, REQ-131.14). The ``sre`` logger does not hand its records to the root
+logger: they are exported once, and other libraries' log lines keep the path
+they have.
 
 **Metrics.** Counters and histograms from the meter ``SreLab/Skeleton``, with
 the attribute ``component`` and, where OD-3 lists it, ``reason``; never an
@@ -41,6 +44,17 @@ from opentelemetry._logs import get_logger_provider
 from opentelemetry.instrumentation.logging.handler import LoggingHandler
 from opentelemetry.metrics import Counter, Histogram, Meter, MeterProvider
 from opentelemetry.sdk.metrics.view import View
+
+from agents.labstop.model import (
+    DECISIONS,
+    EVENT_ERRORS,
+    LAB_STATES,
+    TRIGGERS,
+    Decision,
+    EventError,
+    LabState,
+    Trigger,
+)
 
 METRICS_NAMESPACE: Final = "SreLab/Skeleton"
 METRIC_NAMES: Final = frozenset(
@@ -75,6 +89,8 @@ SESSION_SERVICE_NAME: Final = "session"
 """The session's role when its host's logger provider carries no resource."""
 LOGGER_NAME: Final = "sre"
 """The logger every component's records go through, and the only one exported."""
+LAB_STOP_RUN_MESSAGE: Final = "lab-stop-run"
+"""The stop job's event: a trace whose message the alert rule AR-4 matches (LOD-3)."""
 
 CONNECTION_STRING_SETTING: Final = "APPLICATIONINSIGHTS_CONNECTION_STRING"
 CLIENT_ID_SETTING: Final = "AZURE_CLIENT_ID"
@@ -131,6 +147,11 @@ class MetricSink(Protocol):
     def count(self, metric: str, value: int = 1, *, reason: str | None = None) -> None: ...
 
 
+def _one_of(name: str, value: str, allowed: frozenset[str]) -> None:
+    if value not in allowed:
+        raise ValueError(f"{name} {value!r} is not one of {sorted(allowed)}")
+
+
 def _counter(name: str) -> Counter:
     with _instruments_lock:
         if name not in _counters:
@@ -180,6 +201,70 @@ class Telemetry:
         extra: dict[str, str | int] = {"component": self.component}
         extra.update({name: value for name, value in fields.items() if value is not None})
         self._logger.log(_LEVELS[level], message, extra=extra)
+
+    def lab_stop_run(
+        self,
+        *,
+        decision: Decision,
+        lab_state: LabState,
+        duration_seconds: float,
+        stopped_count: int,
+        still_billing_count: int,
+        stale_in_progress_mark: bool,
+        trigger: Trigger | None = None,
+        error_code: EventError | None = None,
+        nightly_due: bool | None = None,
+        hours_stopped: float | None = None,
+    ) -> None:
+        """Write the stop job's one event per run, ``lab-stop-run`` (LOD-3, REQ-131.14).
+
+        It carries ``component`` and LOD-3's ten attributes under LOD-3's names,
+        only those that are set, and nothing else: no resource ID, no address,
+        no SDK message (LSD-7). Each code must be one of its set, so a typo
+        cannot reach the alert rules' queries. A failed run is written at ERROR.
+        """
+        _one_of("decision", decision, DECISIONS)
+        _one_of("lab_state", lab_state, LAB_STATES)
+        if trigger is not None:
+            _one_of("trigger", trigger, TRIGGERS)
+        if error_code is not None:
+            _one_of("error_code", error_code, EVENT_ERRORS)
+        for name, count in (
+            ("stopped_count", stopped_count),
+            ("still_billing_count", still_billing_count),
+        ):
+            if type(count) is not int or count < 0:
+                raise ValueError(f"{name} must be a count, not {count!r}")
+        for name, number in (
+            ("duration_seconds", duration_seconds),
+            ("hours_stopped", hours_stopped),
+        ):
+            if number is not None and (
+                isinstance(number, bool) or not isinstance(number, int | float) or number < 0
+            ):
+                raise ValueError(f"{name} must be a number of at least 0, not {number!r}")
+        for name, flag in (
+            ("stale_in_progress_mark", stale_in_progress_mark),
+            ("nightly_due", nightly_due),
+        ):
+            if flag is not None and not isinstance(flag, bool):
+                raise ValueError(f"{name} must be true or false, not {flag!r}")
+        attributes: dict[str, str | int | float | bool | None] = {
+            "decision": decision,
+            "trigger": trigger,
+            "durationSeconds": float(duration_seconds),
+            "errorCode": error_code,
+            "stoppedCount": stopped_count,
+            "stillBillingCount": still_billing_count,
+            "nightlyDue": nightly_due,
+            "staleInProgressMark": stale_in_progress_mark,
+            "labState": lab_state,
+            "hoursStopped": None if hours_stopped is None else float(hours_stopped),
+        }
+        extra: dict[str, str | int | float | bool] = {"component": self.component}
+        extra.update({name: value for name, value in attributes.items() if value is not None})
+        level = logging.ERROR if decision == "failed" else logging.INFO
+        self._logger.log(level, LAB_STOP_RUN_MESSAGE, extra=extra)
 
     def count(self, metric: str, value: int = 1, *, reason: str | None = None) -> None:
         """Count ``value`` occurrences of ``metric``, by ``reason`` when one is given."""

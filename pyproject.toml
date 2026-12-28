@@ -44,6 +44,15 @@ dev = [
     "pyyaml>=6.0.3",
     "ruff>=0.17.4",
 ]
+labstop = [
+    # The lab stop job's Resource Manager clients (u3, LSD-10): only its package
+    # carries them, so u1's four apps' requirements do not change. Pinned exactly:
+    # client.py's calls were checked against each one's source at this release,
+    # and an upgrade comes in its own PR with that check done again (REQ-112.2).
+    "azure-mgmt-compute==39.1.0",
+    "azure-mgmt-containerservice==41.10.0",
+    "azure-mgmt-resource==26.0.0",
+]
 runtime = [
     # Microsoft Agent Framework's Anthropic package is a prerelease, so it is
     # pinned exactly (REQ-112.1, SD-9) and upgraded only in its own PR. Naming the
@@ -66,10 +75,11 @@ runtime = [
 # Not built as a wheel: the function apps' and the runtime's packages are
 # assembled by tools/build/.
 package = false
-# `uv sync` installs the agent runtime's group too, so its code is linted, typed and
-# tested with the rest. tools/build/package.py leaves both groups out of the
-# function apps' requirements, and puts only `runtime` in the agent runtime's.
-default-groups = ["dev", "runtime"]
+# `uv sync` installs the agent runtime's and the stop job's groups too, so their
+# code is linted, typed and tested with the rest. tools/build/package.py leaves
+# every group out of u1's four function apps' requirements, puts only `labstop` in
+# the stop job's, and only `runtime` in the agent runtime's.
+default-groups = ["dev", "labstop", "runtime"]
 
 [tool.ruff]
 target-version = "py312"
