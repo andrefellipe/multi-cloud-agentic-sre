@@ -231,8 +231,21 @@ def test_req_152_output_holds_counts_and_results_but_no_passing_resource(
     """REQ-152.1: the job log gets the counts and each rule's result, and nothing else from a
     plan that passes: no address, scope or ID."""
     good = tmp_path / "permanent.json"
+    reader = "azurerm_user_assigned_identity.reader"
     good.write_text(
-        json.dumps(plan([change("azurerm_role_assignment", "vault_reader", {"scope": VAULT})])),
+        json.dumps(
+            plan(
+                [change("azurerm_role_assignment", "vault_reader", {"scope": VAULT})],
+                [
+                    configured(
+                        "azurerm_role_assignment",
+                        "vault_reader",
+                        "principal_id",
+                        [f"{reader}.principal_id", reader],
+                    )
+                ],
+            )
+        ),
         encoding="utf-8",
     )
 
@@ -240,7 +253,9 @@ def test_req_152_output_holds_counts_and_results_but_no_passing_resource(
 
     output = capsys.readouterr().out
     assert status == 0
-    assert output.splitlines() == [
+    # u3's lab-stop-roles adds a line of its own (tests/u3/test_check_plan_lab_stop.py).
+    lines = [line for line in output.splitlines() if ": lab-stop-roles: " not in line]
+    assert lines == [
         "permanent: 1 to add, 0 to change, 0 to destroy.",
         "permanent: no-nat-gateway: pass",
         "permanent: role-scope: pass",

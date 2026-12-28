@@ -483,7 +483,9 @@ def test_req_152_1_the_log_says_the_exception_passed_without_an_id(
 
     assert plan_check.main([str(permanent)]) == 0
     output = capsys.readouterr().out
-    assert output.splitlines() == [
+    # u3's lab-stop-roles adds a line of its own (tests/u3/test_check_plan_lab_stop.py).
+    lines = [line for line in output.splitlines() if ": lab-stop-roles: " not in line]
+    assert lines == [
         "permanent: 1 to add, 0 to change, 1 to destroy.",
         "permanent: no-nat-gateway: pass",
         "permanent: role-scope: pass",
