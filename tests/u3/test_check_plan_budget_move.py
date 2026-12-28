@@ -1,11 +1,14 @@
-"""How CI's plan check reads the budget's move: three plans, a forget and an import (PR 4).
+"""How CI's plan check reads the budget's move: three plans, a forget and an import (PR 4),
+then the test budget (PR 5).
 
 From PR 4 the terraform workflow plans a third root, infra/azure/budget, and hands
 its plan to tools/ci/check_plan.py as ``budget.json`` beside ``lab.json`` and
 ``permanent.json``. During the move the permanent plan forgets the budget (the
 ``removed`` block, ``actions: ["forget"]``) and the budget plan imports it (the
 ``import`` block, ``no-op`` with ``importing``). In CI, whose operator_email is a
-placeholder, the import comes with an update of the alert address instead.
+placeholder, the import comes with an update of the alert address instead. From
+PR 5, with the import applied and its block gone, CI's budget plan creates the
+test budget and updates the US$200 one's alert address.
 
 These tests build those plans in the shape ``terraform show -json`` gives (format
 1.2) and record what the check prints for each. Its count line counts only
@@ -52,8 +55,9 @@ def plan_check() -> ModuleType:
     return module
 
 
-def budget_values(email: str) -> dict[str, Any]:
-    """The budget as the provider reads it: the alert address is all that varies here."""
+def budget_values(email: str, name: str = "budget-sre-lab", amount: int = 200) -> dict[str, Any]:
+    """The budget as the provider reads it: the alert address is all that varies here, besides
+    the test budget's name and amount."""
     notification = {
         "enabled": True,
         "operator": "GreaterThanOrEqualTo",
@@ -62,10 +66,10 @@ def budget_values(email: str) -> dict[str, Any]:
         "contact_roles": [],
     }
     return {
-        "id": BUDGET_ID,
-        "name": "budget-sre-lab",
+        "id": f"{SUBSCRIPTION}/providers/Microsoft.Consumption/budgets/{name}",
+        "name": name,
         "subscription_id": SUBSCRIPTION,
-        "amount": 200,
+        "amount": amount,
         "time_grain": "Monthly",
         "time_period": [{"start_date": "2026-12-01T00:00:00Z", "end_date": "2036-11-30T00:00:00Z"}],
         "notification": [
@@ -158,6 +162,44 @@ def ci_import_plan() -> dict[str, Any]:
     return plan([change], configured_budget())
 
 
+def ci_test_budget_plan() -> dict[str, Any]:
+    """The budget root's plan in CI from PR 5: the test budget created, and the US$200 budget's
+    placeholder address as an update; no import is left."""
+    update = budget_change(
+        ["update"], after_email="ci-placeholder@example.invalid", importing=False
+    )
+    created = budget_values("ci-placeholder@example.invalid", name="budget-sre-lab-test", amount=1)
+    del created["id"]
+    create = {
+        "address": f"{BUDGET_TYPE}.test",
+        "mode": "managed",
+        "type": BUDGET_TYPE,
+        "name": "test",
+        "provider_name": "registry.terraform.io/hashicorp/azurerm",
+        "change": {
+            "actions": ["create"],
+            "before": None,
+            "after": created,
+            "after_unknown": {"id": True},
+            "before_sensitive": False,
+            "after_sensitive": {},
+        },
+    }
+    configured = configured_budget()
+    expressions = {
+        **configured[0]["expressions"],
+        "name": {"constant_value": "budget-sre-lab-test"},
+    }
+    test_budget = {
+        **configured[0],
+        "address": f"{BUDGET_TYPE}.test",
+        "name": "test",
+        "expressions": expressions,
+    }
+    configured.insert(1, test_budget)
+    return plan([update, create], configured)
+
+
 def unchanged_plan() -> dict[str, Any]:
     return plan([], [])
 
@@ -229,6 +271,27 @@ def test_req_130_ci_sees_the_import_as_one_change(
     assert status == 0
     assert lines[0] == "budget: 0 to add, 1 to change, 0 to destroy."
     assert lines[1:4] == [f"budget: {line}" for line in RULE_LINES]
+
+
+def test_req_130_ci_sees_the_test_budget_as_one_add_and_one_change(
+    plan_check: ModuleType, tmp_path: Path, capsys: Any
+) -> None:
+    """REQ-130, REQ-102.1: from PR 5, CI's budget plan adds the test budget and, through the
+    placeholder address, changes the US$200 budget; the count line shows both, and every rule
+    passes for every root."""
+    assert plan_check.count_changes(ci_test_budget_plan()) == (1, 1, 0)
+    plans = {
+        "budget": ci_test_budget_plan(),
+        "lab": unchanged_plan(),
+        "permanent": unchanged_plan(),
+    }
+    status, lines, error = run_main(plan_check, tmp_path, plans, capsys)
+    assert (status, error) == (0, "")
+    assert lines == [
+        *lines_for("budget", "1 to add, 1 to change, 0 to destroy."),
+        *lines_for("lab", UNCOUNTED),
+        *lines_for("permanent", UNCOUNTED),
+    ]
 
 
 def test_req_026_a_budget_plan_that_deletes_is_counted(plan_check: ModuleType) -> None:

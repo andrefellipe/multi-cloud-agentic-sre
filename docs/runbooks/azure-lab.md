@@ -99,7 +99,7 @@ tools/tf.sh lab init -lockfile=readonly
 tools/tf.sh budget init -lockfile=readonly
 ```
 
-Each must print `Terraform has been successfully initialized!`. After this, CI can plan all three roots, and a rebuild of the lab needs no new `init` on the same machine. The budget root takes over a budget that already exists in Azure, through its `import` block; how it builds one in an empty subscription is not written yet, and this runbook's u3 rewrite covers it.
+Each must print `Terraform has been successfully initialized!`. After this, CI can plan all three roots, and a rebuild of the lab needs no new `init` on the same machine. Since u3's PR 5 the budget root holds no `import` block, so in an empty subscription it creates the budget when you apply it. Azure accepts a budget's start date in the past only within the current month, so a later month needs the `budget_start_date` default moved first, in a pull request. Where the budget already exists in Azure but in no state, the apply stops and says that it must be imported. This runbook's u3 rewrite adds the step that applies the budget root.
 
 ### 5. Apply the permanent layer (you)
 

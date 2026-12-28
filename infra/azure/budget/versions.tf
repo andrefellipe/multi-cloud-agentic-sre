@@ -1,8 +1,9 @@
 # Terraform and provider pins for the budget's own root (REQ-112.2, BR6.1;
 # u3's infrastructure-specification.md, "The budget's place").
 #
-# This root holds only the US$200 budget, so that no teardown can remove it: no
-# command of the lab tool plans it, and only you plan or apply it, with
+# This root holds only budgets, so that no teardown can remove them: the US$200
+# budget and, from u3's PR 5 until its PR 16, the US$1 test budget. No command
+# of the lab tool plans it, and only you plan or apply it, with
 # tools/tf.sh budget. It declares only the provider it uses, azurerm, at the
 # exact version every root under infra/azure pins. .terraform.lock.hcl is
 # committed with the linux_amd64 (CI) and darwin_arm64 (your Mac) hashes, the
