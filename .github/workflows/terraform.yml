@@ -6,11 +6,13 @@
 # changes a Terraform input (REQ-152), this workflow or the plan check, and
 # only on the roots that exist; otherwise they do nothing and pass. Terraform
 # inputs are the .tf, .tfvars, .tftest.hcl and .terraform.lock.hcl files under
-# infra/, the templates/ and policies/ folders there, and the two files outside
-# infra/ that a root reads (the Key Vault helper and the alert rules). A README
-# or a script under infra/ is not an input, so it does not wait for a plan and
-# an approval. tests/u1/tools_ci/test_terraform_inputs.py fails when a root
-# reads a file that the list below leaves out.
+# infra/, the templates/ and policies/ folders there, the lab operations
+# settings file infra/azure/lab-operations.json (read by the plan check, and by
+# the roots from u3's later changes), and the two files outside infra/ that a
+# root reads (the Key Vault helper and the alert rules). A README or a script
+# under infra/ is not an input, so it does not wait for a plan and an approval.
+# tests/u1/tools_ci/test_terraform_inputs.py fails when a root reads a file
+# that the list below leaves out.
 # There is deliberately no `paths:` filter under `on:`: a workflow that does not
 # start never reports, and its required checks would block the merge.
 #
@@ -20,7 +22,7 @@
 #
 # terraform-plan-azure is the one job where PR code meets a cloud identity. It:
 #   - runs only for pull requests from this repository, and only when
-#     infra/azure/permanent or infra/azure/lab exists;
+#     infra/azure/permanent, infra/azure/lab or infra/azure/budget exists;
 #   - sits in the GitHub environment `terraform-plan`, so it waits for the
 #     owner's approval of that run and gets no OIDC token before it;
 #   - signs in keylessly as the read-only plan identity (GitHub OIDC and an
@@ -29,8 +31,10 @@
 #     it never writes, not even a state lease, and never applies;
 #   - prints only the change counts and the result of the guard rules
 #     (tools/ci/check_plan.py: no NAT gateway, BR8.1; no role assignment wider
-#     than one resource, REQ-102.1). The plan itself never reaches the log or a
-#     pull request comment.
+#     than one resource, apart from its named exceptions for the coding agent
+#     and the stop job, REQ-102.1; the stop job's roles and the lab's lease,
+#     lab-stop-roles, REQ-152.3 and REQ-131.8). The plan itself never reaches
+#     the log or a pull request comment.
 #
 # terraform-plan is the required check. It carries the result of the two jobs
 # above: it passes when there was nothing to plan, and fails when the format
@@ -96,7 +100,9 @@ jobs:
           # In a git pathspec, * also matches /, so infra/*.tf covers every depth.
           # The templates/ and policies/ folders and the two files outside infra/
           # are what the roots read with file(), filebase64() and templatefile();
-          # tests/u1/tools_ci/test_terraform_inputs.py keeps them in step.
+          # tests/u1/tools_ci/test_terraform_inputs.py keeps them in step. The
+          # settings file infra/azure/lab-operations.json is read by
+          # tools/ci/check_plan.py, and by the roots from u3's later changes.
           inputs=(
             'infra/*.tf'
             'infra/*.tfvars'
@@ -126,15 +132,15 @@ jobs:
           if [ -z "$roots" ]; then
             echo "::notice::No Terraform root exists under infra/azure or infra/aws yet."
           fi
-          # Only the two Azure layers are planned; every other root is formatted and validated only.
+          # Only the three Azure roots (permanent, lab and budget) are planned; every other root is formatted and validated only.
           plan_roots=""
-          for dir in infra/azure/permanent infra/azure/lab; do
+          for dir in infra/azure/permanent infra/azure/lab infra/azure/budget; do
             case " $roots " in
               *" $dir "*) plan_roots="$plan_roots $dir" ;;
             esac
           done
           if [ -z "$plan_roots" ]; then
-            echo "::notice::Neither infra/azure/permanent nor infra/azure/lab exists yet, so nothing is planned."
+            echo "::notice::None of infra/azure/permanent, infra/azure/lab and infra/azure/budget exists yet, so nothing is planned."
           fi
           echo "roots=${roots# }" >> "$GITHUB_OUTPUT"
           echo "plan_roots=${plan_roots# }" >> "$GITHUB_OUTPUT"
@@ -285,7 +291,7 @@ jobs:
           done
           echo "failed=$failed" >> "$GITHUB_OUTPUT"
 
-      - name: Change counts and guard rules (BR8.1, REQ-102.1)
+      - name: Change counts and guard rules (BR8.1, REQ-102.1, REQ-152.3, REQ-131.8)
         if: ${{ steps.identity.outputs.ready == 'true' && !cancelled() }}
         run: |
           shopt -s nullglob
