@@ -6,7 +6,10 @@
   protected paths), the credential rule, the nested Claude Code rule, the
   persistence rule, the live-checkout rule, the verb families, the Azure
   read model and the AWS switch, then the allow-list rules (u3's lab tool,
-  LSD-5). ``Monitor``'s WebSocket form is denied (``monitor-not-command``).
+  LSD-5). What ``uv run``, ``uvx`` or ``python -m uv`` starts is a segment of
+  its own, nested in the launcher's, so every rule judges it, and it needs the
+  identity verdicts its program needs. ``Monitor``'s WebSocket form is denied
+  (``monitor-not-command``).
 - **File edit:** ``Write``, ``Edit``, ``MultiEdit`` and ``NotebookEdit``, judged
   by the path they write (``file_path``, or ``notebook_path``).
 - **Read tools:** ``Read``, ``Grep`` and ``Glob`` are known tools, also judged by

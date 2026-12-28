@@ -17,6 +17,14 @@ The analyser reads the command in two passes, on the standard library only.
    ``repeat`` and ``xargs`` are unwrapped to the command they run; and the
    strings given to ``sh -c``, ``bash -c``, ``zsh -c``, ``eval`` and ``trap``,
    heredocs fed to a shell, and ``find -exec`` are analysed as commands too.
+   So is what a Python project's launcher starts (``launchers.started``):
+   the program of ``uv run``, ``uv tool run``, ``uvx`` and ``python -m uv``,
+   in every reading of their options, and the Python they start for a module,
+   a script or standard input; and the program a Python runs as a module
+   (``python -m azure.cli`` is ``az``). Each is a segment nested in the
+   launcher's, with the launcher's input and environment, in the folders
+   ``uv --directory`` moves to (unknown when ``UV_WORKING_DIR`` may be set).
+   The launcher's own segment stays as it was.
 
 Anything the analyser does not model raises :class:`UnparsedCommandError`, which the
 guard blocks as ``unparsed-command`` (BR5.2): a command over the size limit,
@@ -38,6 +46,8 @@ import re
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 
+from sre_guard.commands import UnreadableError
+from sre_guard.launchers import Launch, LaunchKind, launch_words, started
 from sre_guard.model import CommandSegment, ExpandedWord, GuardLimits, Redirection
 from sre_guard.paths import UNKNOWN
 
@@ -73,6 +83,10 @@ LOOKUP_CHANGERS = frozenset(
 """Builtins after which a command name may run something else, so no read is trusted."""
 
 HARMLESS_TARGETS = frozenset({"/dev/null", "/dev/stdout", "/dev/stderr", "/dev/tty"})
+
+UV_WORKING_DIR = "UV_WORKING_DIR"
+"""uv's variable for ``--directory``: where it may be set, a launched program's folder
+is unknown."""
 
 _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _ASSIGNMENT = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)(\+?)=")
@@ -847,10 +861,60 @@ class _Interpreter:
             return [self._shell(executable, args, line, state, depth)]
         if name == "find":
             return [self._find(executable, args, line, state, depth)]
-        segment = self._segment(executable, args, line, state, depth)
+        launched = self._launched(executable, args, line, state, depth)
+        segment = self._segment(executable, args, line, state, depth, nested=launched)
         if name in LOOKUP_CHANGERS:
             state.path_changed = True
         return [segment]
+
+    def _launched(
+        self, executable: str, args: list[ExpandedWord], line: _Line, state: _State, depth: int
+    ) -> list[CommandSegment]:
+        """Return the segments of what a launcher starts; none for any other program.
+
+        Each runs with the launcher's input and environment, in the folders uv's
+        ``--directory`` moves to.
+        """
+        start = Launch(LaunchKind.PROGRAM, ExpandedWord(executable, (executable,)), tuple(args))
+        try:
+            launches = started(start, more=line.from_input, max_depth=self.limits.max_nesting)
+        except UnreadableError as error:
+            raise UnparsedCommandError(str(error)) from error
+        nested: list[CommandSegment] = []
+        for launch in launches:
+            child = _Line(
+                stdin_texts=list(line.stdin_texts),
+                stdin_script=line.stdin_script,
+                stdin_file=line.stdin_file,
+                env_names=list(line.env_names),
+                env_values=list(line.env_values),
+                piped_in=line.piped_in,
+                from_input=line.from_input,
+                path_changed=line.path_changed,
+                env_cleared=line.env_cleared,
+            )
+            moved = state.copy()
+            moved.cwds = self._launch_cwds(launch, line, state)
+            nested.extend(self._command(launch_words(launch), child, moved, depth + 1))
+        return nested
+
+    def _launch_cwds(self, launch: Launch, line: _Line, state: _State) -> tuple[str, ...] | None:
+        """Return the folders a launched program runs in, or None when they are unknown."""
+        if UV_WORKING_DIR in line.env_names or self._may_be_set(UV_WORKING_DIR, state):
+            return None
+        cwds = state.cwds
+        for folder in launch.directories:
+            if cwds is None or folder is None:
+                return None
+            # Each folder moves every known one, so there are never more than before.
+            cwds = tuple(sorted({os.path.normpath(os.path.join(cwd, folder)) for cwd in cwds}))
+        return cwds
+
+    def _may_be_set(self, name: str, state: _State) -> bool:
+        """Return True unless the variable is known to be unset or empty."""
+        if name in state.variables:
+            return state.variables[name] != ("",)
+        return not state.env_trusted or bool(self.env.get(name))
 
     def _unwrap(
         self, name: str, args: list[ExpandedWord], line: _Line

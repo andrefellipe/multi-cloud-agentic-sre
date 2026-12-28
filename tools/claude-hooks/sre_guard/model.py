@@ -666,7 +666,8 @@ class CommandSegment:
     writes by its own arguments where the analyser models it (``find -delete``
     and ``-fprint``), with ``"\\x00"`` for an unknown part. ``nested`` holds the
     segments run by a ``-c`` string, an ``eval``, a heredoc fed to a shell, a
-    command substitution in the segment's words, or ``find -exec``. The fields
+    command substitution in the segment's words, ``find -exec``, or a launcher
+    (``uv run``'s program, ``python -m azure.cli``'s ``az``). The fields
     after ``nested`` are what the analyser found and the path rules read:
 
     - ``args``: the words after the executable, expanded, without a ``-c``
