@@ -35,3 +35,8 @@ REQ-152.3
 REQ-026.2
 REQ-112.1
 REQ-112.2
+
+# PR 5 (feat/REQ-130-test-budget): the US$1 test budget beside the US$200 one,
+# and no `import` block left in the budget root. REQ-130.4 is "the test budget
+# itself costs nothing": the root holds budgets and nothing that bills.
+REQ-130.4

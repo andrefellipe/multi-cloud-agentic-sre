@@ -36,7 +36,7 @@ The coding agent opens each pull request as the machine user. You approve it as 
 | 2 | `feat/REQ-152-lab-stop-plan-rules` | The plan check's rules for the job's roles (staged) | Land the staged file, read the diff, approve the plan run, merge: [rollout step 2](#rollout-step-2-the-plan-rules-pr-2) |
 | 3 | `feat/REQ-011-lab-tool-guard-rule` | The guard's rule for the lab tool (staged) | Land the staged files, read the diff, merge; the coding agent runs the live check: [rollout step 3](#rollout-step-3-the-guard-rule-pr-3) |
 | 4 | `feat/REQ-130-budget-root` | The budget's own root, `tools/tf.sh budget`, the root in the workflow's plan loop (staged) | Land, approve the plan run, merge; apply the permanent root, then the budget root; read both back: [rollout step 4](#rollout-step-4-the-budgets-own-root-pr-4) |
-| 5 | `feat/REQ-130-test-budget` | The US$1 test budget | Approve the plan run, merge; apply the budget root; send back which alert emails arrived, and on which dates; run a read-only cost query |
+| 5 | `feat/REQ-130-test-budget` | The US$1 test budget; the budget root's `import` block removed | Approve the plan run, merge; apply the budget root; send back which alert emails arrived, and on which dates; run a read-only cost query: [rollout step 5](#rollout-step-5-the-test-budget-pr-5) |
 | 6 | `feat/REQ-131-lab-stop-job` | The stop job's code and its package | Merge |
 | 7 | `feat/REQ-131-lab-stop-permanent` | The job's app, containers, roles, outputs and alert rules | Approve the plan run, merge; apply between 5 and 50 minutes past the hour; deploy the package at once; watch its first 3 hours of runs; run the live tests |
 | 8 | `feat/REQ-152-lab-stop-drift-check` | The drift run's second part (staged), and the role-check role's two read actions | Land, merge; rerun the bootstrap step that defines the role-check role; read the next daily run |
@@ -373,14 +373,14 @@ It prints how many calls the rule has blocked, which must be `1` after this chec
 ## Rollout step 4: the budget's own root (PR 4)
 
 `feat/REQ-130-budget-root` moves REQ-130's US$200 budget out of the permanent root into a root of its own, `infra/azure/budget`. No command of the lab tool plans that root, so no teardown can delete the budget, the full teardown included (BR6.1, REQ-026.2). The pull request changes four things:
-- **A third root, `infra/azure/budget`.** It holds the budget, moved unchanged: the same address, name, amount, start date and four alerts. Its state is a third file, `budget.tfstate`, beside the other two. It pins the same Terraform and `azurerm` versions as the permanent root, and its lock file holds the same hashes. Its `import` block takes the budget over by an ID built from the subscription's data source, so no ID is written in Git.
+- **A third root, `infra/azure/budget`.** It holds the budget, moved unchanged: the same address, name, amount, start date and four alerts. Its state is a third file, `budget.tfstate`, beside the other two. It pins the same Terraform and `azurerm` versions as the permanent root, and its lock file holds the same hashes. Its `import` block takes the budget over by an ID built from the subscription's data source, so no ID is written in Git. PR 5 removes that block once you have applied it.
 - **The permanent root lets go of it.** Its `budget.tf` keeps only a `removed` block with `destroy = false`: Terraform forgets the budget and leaves it in Azure. The two budget variables leave the permanent root. `operator_email` stays there, for `ag-ops` and the gateway.
 - **`tools/tf.sh budget`.** The script takes the third root, and each root now gets only the private values it declares: the budget root gets your email address alone, and only the lab root gets the state account's name. `init` still passes the state account to every root.
 - **The workflow plans three roots** (staged). The plan loop of `.github/workflows/terraform.yml` gains `infra/azure/budget`, and its comments name the three roots, the settings file among the inputs, and today's rules of the plan check. No job and no required check is renamed.
 
 The pull request also adds three test files: `tests/u3/test_budget_root_wiring.py`, `tests/u3/test_tf_sh.py`, and `tests/u3/test_check_plan_budget_move.py`, which shows how the plan check reads the move. `tools/ci/check_plan.py` does not change.
 
-**Why the order matters.** You apply the permanent root first, then the budget root. In between, the budget is in Azure and in no state, so no Terraform command can delete it. The other order would leave it in both states for a while, and a destroy of the permanent root in that gap would delete it. Neither root's plan destroys it: the forget and the import are their only changes.
+**Why the order matters.** You apply the permanent root first, then the budget root. In between, the budget is in Azure and in no state, so no Terraform command can delete it. The other order would leave it in both states for a while, and a destroy of the permanent root in that gap would delete it. Neither root's plan destroys it: the forget and the import are their only changes, and the import comes with an update that changes nothing in Azure, as step 21 explains.
 
 **Neither move shows in a count.** Terraform's summary counts what it adds, changes and destroys, and so does the plan check's count line. A forget is in none of these counts: the permanent root's plan lists the budget, then prints `Plan: 0 to add, 0 to change, 0 to destroy.` Terraform's summary counts an import on its own, as `1 to import`; the plan check's count line does not show it.
 
@@ -425,7 +425,7 @@ Run steps 1 to 13 with PR 4's number, and run step 19 between steps 8 and 9. At 
   permanent: <n> to add, <n> to change, <n> to destroy.
   ```
 
-  Send back the `budget:` line. Its one change is CI's placeholder for your email address on the imported budget; the import itself is in no count. The `permanent:` line does not show the forget, and the budget is no longer among its changes. If the `budget:` line shows anything to add or to destroy, stop there and send it back.
+  Send back the `budget:` line. Its one change is the imported budget's update, which has two causes, and either alone makes it a change: CI's placeholder for your email address, and the sensitivity of the alerts that step 21 explains. The import itself is in no count. The `permanent:` line does not show the forget, and the budget is no longer among its changes. If the `budget:` line shows anything to add or to destroy, stop there and send it back.
 - **Step 10:** send back the line of checks.
 
 Step 13 removes the landing folder, and with it the `.terraform/` folder that step 19 makes in the landing folder's budget root.
@@ -474,6 +474,8 @@ rm infra/azure/permanent/permanent.tfplan
 
 ### 21. Import the budget into its own root (you)
 
+You ran this step on 2026-12-28. Its expected lines below are the ones it printed then; the first version of this step expected no change, and [why the import shows one change](#why-the-import-shows-one-change) says why there is one. PR 5 removes the `import` block, so the step cannot run again as it stands.
+
 ```
 tools/tf.sh budget init -lockfile=readonly
 ```
@@ -487,10 +489,10 @@ tools/tf.sh budget plan -out=budget.tfplan
 Its summary, the line that begins with `Plan:`, must be this one; send it back:
 
 ```
-Plan: 1 to import, 0 to add, 0 to change, 0 to destroy.
+Plan: 1 to import, 0 to add, 1 to change, 0 to destroy.
 ```
 
-Above it, the plan lists `azurerm_consumption_budget_subscription.lab`, which `will be imported`, with no change to any of its values. The line under that one names the budget's ID, which holds the subscription's ID: do not copy it. If the summary shows anything to add, to change or to destroy, stop there: do not apply, remove the saved plan with its block below, and send back the summary.
+Above it, the plan lists `azurerm_consumption_budget_subscription.lab`, which `will be updated in-place`. The line under that one says it is `imported from` the budget's ID, which holds the subscription's ID: do not copy it. Its name, amount, time grain and time period show unchanged. Each of its four `notification` blocks shows `~` with two notes and no contents: `Warning: this block will be marked as sensitive and will not display in UI output after applying this change.` and `At least one attribute in this block is (or was) sensitive, so its contents will not be displayed.` That is the one change, and it changes nothing in Azure. If the summary shows anything to add or to destroy, or the plan changes anything but the four `notification` blocks, stop there: do not apply, remove the saved plan with its block below, and send back the summary.
 
 Check that neither the saved plan nor the providers that `init` downloaded can reach Git:
 
@@ -504,11 +506,21 @@ It must print nothing: `.gitignore` ignores `*.tfplan` and `.terraform/`.
 tools/tf.sh budget apply budget.tfplan
 ```
 
-It must print `Apply complete! Resources: 1 imported, 0 added, 0 changed, 0 destroyed.`; send that line back.
+It must print `Apply complete! Resources: 1 imported, 0 added, 1 changed, 0 destroyed.`; send that line back.
 
 ```
 rm infra/azure/budget/budget.tfplan
 ```
+
+#### Why the import shows one change
+
+On 2026-12-28 the plan printed `1 to change` and the apply `1 changed`, beside the import. We checked why against Terraform's source at tag `v1.17.1`:
+- **An imported budget carries no sensitivity.** After the import, Terraform reads the budget from Azure and marks it only with the marks of the state before it, which has none, and with the attributes the provider's schema calls sensitive (`internal/terraform/node_resource_abstract_instance.go`, lines 820 to 828: "New marks may appear when the prior state was from an import operation"). `azurerm` 5.15.0 calls no attribute of a budget sensitive.
+- **The configuration does.** Each alert's `contact_emails` comes from `operator_email`, a sensitive variable. `notification` is a set (`internal/services/consumption/helpers/consumption_budget_base.go` in `azurerm` at `v5.15.0`, line 173), and a mark inside a set marks the whole set.
+- **A change of sensitivity alone is an update.** Where the planned value equals the one before it but its marks differ, Terraform plans an update (`node_resource_abstract_instance.go`, lines 1366 to 1377: "If we plan to change the sensitivity on some portion of the value, this is an Update action even when the values are otherwise equal"). The plan prints each such block with the two notes above (`internal/command/jsonformat/structured/sensitive.go`, lines 78 to 88, and `internal/command/jsonformat/computed/renderers/sensitive_block.go`, lines 30 and 45).
+- **The apply sends it to no one.** An update whose values are equal and whose marks alone differ is not sent to the provider: Terraform writes the marks into the state and does not call Azure (`node_resource_abstract_instance.go`, lines 2687 to 2691: "we should not communicate with the provider"). The budget in Azure did not change.
+
+The state now records the marks, so the next plan shows no change. The same cause adds to CI's count in step 18.
 
 ### 22. Read both roots back (you)
 
@@ -516,7 +528,7 @@ rm infra/azure/budget/budget.tfplan
 tools/tf.sh budget plan
 ```
 
-It must print `No changes. Your infrastructure matches the configuration.`; send that line back. The `import` block stays in the root, and Terraform skips it now that the budget is in the root's state.
+It must print `No changes. Your infrastructure matches the configuration.`; send that line back. It did on 2026-12-28. The `import` block stays in the root until PR 5, and Terraform skips it now that the budget is in the root's state.
 
 ```
 tools/tf.sh permanent plan
@@ -530,7 +542,7 @@ This is a read:
 az consumption budget list --query "[].name" --output tsv --only-show-errors
 ```
 
-It must print `budget-sre-lab`, and no other line until PR 5 adds the test budget; send it back.
+It must print `budget-sre-lab`, and no other line until PR 5 adds the test budget; send it back. It did on 2026-12-28.
 
 **If something fails.**
 - **The permanent root's plan or apply**, in step 20: nothing has moved yet, and the budget is still in the permanent root's state. Stop, and send back the summary, or the line that begins with `Error:` with any ID in it replaced by `<id>`.
@@ -540,3 +552,175 @@ It must print `budget-sre-lab`, and no other line until PR 5 adds the test budge
 **Rollback.**
 - **Before step 20's apply:** revert the pull request. The revert stages the workflow's old file, and you land it the same way. The empty `budget.tfstate` from step 19 can stay: nothing reads it once the budget root is gone.
 - **After the moves:** a plain revert would give the permanent root back a budget it holds no state for: its plan would show the budget as a resource to create, and the apply would stop because the budget exists. Move the budget back instead, in a pull request of its own: a `removed` block with `destroy = false` in the budget root, and an `import` block in the permanent root, applied in that order (ADR-0028).
+
+## Rollout step 5: the test budget (PR 5)
+
+`feat/REQ-130-test-budget` adds the US$1 test budget, `budget-sre-lab-test`, which proves that the budget's emails reach you (W8, BR6.3). It changes two things in `infra/azure/budget/budget.tf`:
+- **The test budget.** A second subscription budget, at US$1 a month, the same as the US$200 budget in everything but its name and amount: the same subscription, time grain, start date, four alerts and recipient, and the same end date left to Azure. The two take their alerts from one list in the root's `locals`, so they cannot drift apart. The US$200 budget keeps its address and every value, so the plan adds one budget and changes none. A budget has no charge (REQ-130.4). PR 16 removes the test budget.
+- **The `import` block goes.** Step 21 applied it, and in a subscription with no budget it would fail every plan, since Terraform cannot import an object that does not exist. Without it, the budget root creates the budget in such a subscription. Where the budget exists in Azure but in no state, the apply stops: the provider checks first, and says the budget exists and must be imported. Nothing is overwritten.
+
+The comments that named the `import` block now say that it was removed, and step 4 of [azure-lab.md](azure-lab.md) says that the budget root creates the budget in an empty subscription. The pull request also changes `tests/u3/test_budget_root_wiring.py`: it checks the test budget against the US$200 budget attribute by attribute, except for the name and the amount, and that no `import` block is left. It also adds one case to `tests/u3/test_check_plan_budget_move.py`: the plan check's lines for CI's plan of this pull request.
+
+Nothing is staged, so of the landing steps you run only 1, 2, 3, 9, 10, 11 and 12. Step 1 names the pull request, step 2 checks that the machine user opened it, step 3 brings this checkout to `main`, step 9 approves its plan run, step 10 waits for its checks, step 11 approves and merges it, and step 12 brings the merge into this checkout. Steps 4 to 8 and 13 make, fill, label and remove a landing folder, which a pull request with nothing staged has no use for.
+
+**Apply it in December 2026.** The test budget starts on 2026-12-01, as the US$200 budget does, and Azure accepts a start date in the past only within the budget's current period, the month here ([Budgets - Create Or Update](https://learn.microsoft.com/en-us/rest/api/consumption/budgets/create-or-update)). So step 24's apply must run by 31 December, UTC. Later, it fails, as "If something fails" below says.
+
+Steps 24 to 27 need the Azure CLI, signed in as yourself with `az login`, and Terraform 1.17.1, as in [azure-lab.md](azure-lab.md).
+
+### 23. Plan and merge PR 5 (you)
+
+Run steps 1, 2, 3, 9, 10, 11 and 12 with PR 5's number. At these steps, expect:
+- **Step 1:** `landing feat/REQ-130-test-budget`. The landing folder that the step names is never made.
+- **Steps 2 and 3:** `opened by the machine user`, then `checkout at main`.
+- **Step 9:** the pull request changes Terraform inputs, the budget root and a comment in the permanent root, so run this step. Its last block must print the ten lines of step 18; send them back:
+
+  ```
+  budget: no-nat-gateway: pass
+  budget: role-scope: pass
+  budget: lab-stop-roles: pass
+  lab: no-nat-gateway: pass
+  lab: role-scope: pass
+  lab: lab-stop-roles: pass
+  permanent: no-nat-gateway: pass
+  permanent: role-scope: pass
+  permanent: role-scope: the coding agent's read-only assignment at the subscription passed through its exception (REQ-013.2)
+  permanent: lab-stop-roles: pass
+  ```
+
+  Then read the count lines:
+
+  ```
+  gh run view "$RUN_ID" --log | grep -oE '(budget|lab|permanent): [0-9]+ to add, [0-9]+ to change, [0-9]+ to destroy\.'
+  ```
+
+  It prints one line for each root, in this form, where `<n>` stands for a count:
+
+  ```
+  budget: 1 to add, 1 to change, 0 to destroy.
+  lab: <n> to add, <n> to change, <n> to destroy.
+  permanent: <n> to add, <n> to change, <n> to destroy.
+  ```
+
+  Send back the `budget:` line. The one to add is the test budget. The one change is the US$200 budget, whose alerts get CI's placeholder for your email address; the sensitivity of step 21 is in the state now, and adds nothing. If the `budget:` line shows anything to destroy, or more than one to add or to change, stop there and send it back.
+- **Step 10:** send back the line of checks.
+
+### 24. Add the test budget (you)
+
+After step 12, this checkout must hold PR 5's merge:
+
+```
+[ "$(git branch --show-current)" = main ] && git log -1 --format=%s
+```
+
+It must print the pull request's title, ending with its number, `(#<pr-number>)`. If it prints nothing, this checkout is not on `main`: stop there.
+
+Plan the budget root into a saved plan:
+
+```
+tools/tf.sh budget plan -out=budget.tfplan
+```
+
+Its summary, the line that begins with `Plan:`, must be this one; send it back:
+
+```
+Plan: 1 to add, 0 to change, 0 to destroy.
+```
+
+Above it, the plan lists one resource, `azurerm_consumption_budget_subscription.test`, which `will be created`, with `name = "budget-sre-lab-test"`, `amount = 1` and `time_grain = "Monthly"`, and its `notification` blocks, whose contents the plan hides, since they hold your address. Its `subscription_id` line holds the subscription's ID: do not copy it. `azurerm_consumption_budget_subscription.lab` is not listed. If the plan lists anything else, or its summary differs, stop there: do not apply, remove the saved plan with the block after next, and send back the summary.
+
+Check that neither the saved plan nor anything else of the root can reach Git:
+
+```
+git status --short -- infra/azure
+```
+
+It must print nothing.
+
+```
+tools/tf.sh budget apply budget.tfplan
+```
+
+It must print `Apply complete! Resources: 1 added, 0 changed, 0 destroyed.`; send that line back, with the date.
+
+```
+rm infra/azure/budget/budget.tfplan
+```
+
+### 25. Read the budget root back (you)
+
+```
+tools/tf.sh budget plan
+```
+
+It must print `No changes. Your infrastructure matches the configuration.`; send that line back.
+
+This is a read:
+
+```
+az consumption budget list --query "sort([].name)" --output tsv --only-show-errors
+```
+
+It must print two lines, `budget-sre-lab` and then `budget-sre-lab-test`; send them back.
+
+### 26. Wait for the test budget's emails (you)
+
+**When they come.** Microsoft's tutorial [Create and manage budgets](https://learn.microsoft.com/en-us/azure/cost-management-billing/costs/tutorial-acm-create-budgets) says that cost and usage data is typically available within 8 to 24 hours, that budgets are evaluated against it every 24 hours, and that an email is normally sent within an hour of the evaluation that finds a threshold met. [Understand Cost Management data](https://learn.microsoft.com/en-us/azure/cost-management-billing/costs/understand-cost-mgt-data) gives the 8 to 24 hours for Microsoft Customer Agreement and Enterprise Agreement subscriptions, and up to 72 hours for pay-as-you-go ones. So expect the first emails within about two days of step 24's apply, or within about four on a pay-as-you-go subscription.
+
+This month's spend is likely over US$1 already, so the first evaluation may find every threshold met, and the emails may come together: at 50%, 80% and 100% of actual spend, and for the forecast. The budget starts again on 1 January, and its alerts fire again as January's spend passes US$0.50, US$0.80 and US$1. The emails come from `azure-noreply@microsoft.com`: look in your junk mail folder before you count one as missing.
+
+**What to send back.** For each email that names `budget-sre-lab-test`, one line in this form, with the threshold it reports, whether of actual spend or of the forecast, and the date it arrived:
+
+```
+budget-sre-lab-test: <threshold>% <actual|forecast>, <date>
+```
+
+Send nothing else: not the email, a screenshot, an address or a link from it. An email that names `budget-sre-lab`, the US$200 budget, gets a line in the same form: it means the month's spend has reached that share of US$200.
+
+**When the proof fails.** If no email that names `budget-sre-lab-test` has arrived within 7 days of step 24's apply, the proof fails (BR6.3). Send back this line, and the agent raises it with you before the Phase 1 gate:
+
+```
+no test budget email within 7 days
+```
+
+### 27. Ask whether the Claude charges count in the subscription's spend (you)
+
+This is a read of the subscription's cost (BR6.4, REQ-130.6). It asks Azure's Cost Management query API ([Query - Usage](https://learn.microsoft.com/en-us/rest/api/cost-management/query/usage), api-version 2026-06-01) for the month's actual cost, grouped by service name and by publisher type. The API takes the question as a `POST`, and changes nothing. The block runs it through `az rest`, a command of the Azure CLI itself, so it needs no extension. It takes the subscription from `az account show` inside the block, and `--query "properties.rows"` prints only the rows, since the rest of the answer holds the subscription's ID. The block was written from that page and has not been run before.
+
+Run it after the first emails, in a month in which the lab has called Claude:
+
+```
+az rest --method post --url "https://management.azure.com/subscriptions/$(az account show --query id --output tsv)/providers/Microsoft.CostManagement/query?api-version=2026-06-01" --body '{"type":"ActualCost","timeframe":"MonthToDate","dataset":{"granularity":"None","aggregation":{"totalCost":{"name":"PreTaxCost","function":"Sum"}},"grouping":[{"type":"Dimension","name":"ServiceName"},{"type":"Dimension","name":"PublisherType"}]}}' --query "properties.rows" --output tsv --only-show-errors
+```
+
+It prints one line for each service and publisher type, its fields separated by tabs: the month's cost, then the service name and the publisher type, then the currency. No line holds an ID or an address.
+
+If it is January and nothing has called Claude since 1 January, the month so far cannot show Claude charges. Run this block instead, which asks the same of December:
+
+```
+az rest --method post --url "https://management.azure.com/subscriptions/$(az account show --query id --output tsv)/providers/Microsoft.CostManagement/query?api-version=2026-06-01" --body '{"type":"ActualCost","timeframe":"TheLastMonth","dataset":{"granularity":"None","aggregation":{"totalCost":{"name":"PreTaxCost","function":"Sum"}},"grouping":[{"type":"Dimension","name":"ServiceName"},{"type":"Dimension","name":"PublisherType"}]}}' --query "properties.rows" --output tsv --only-show-errors
+```
+
+**Which lines to send back.** Claude on Microsoft Foundry is billed through Azure Marketplace, in Claude consumption units, and Cost Management puts the charges on the Foundry resource ([Billing concepts for Microsoft Foundry](https://learn.microsoft.com/en-us/azure/foundry/concepts/billing-concepts), [Claude consumption units (CCU) billing](https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/claude-models-billing)). Neither page names the service name the charges carry. [Group and filter options](https://learn.microsoft.com/en-us/azure/cost-management-billing/costs/group-filter) says that Marketplace usage may show no service name, or an unassigned one, and that the publisher type is what identifies Marketplace charges. So the Claude charges are the lines whose publisher type is `Marketplace`. Send back each such line whole. If there is none, send back this line:
+
+```
+no Marketplace line
+```
+
+**What the answer means.** A subscription budget evaluates the same costs, Marketplace ones included: the tutorial above tells you to filter on the publisher type to evaluate first-party costs only, and neither budget here has a filter. So a `Marketplace` line means the budget counts the Claude charges. If the lab has called Claude in the month you asked about and no `Marketplace` line comes back, the Claude charges are not in the subscription's spend, and the budget does not count them. That gap goes back to NFR Requirements, with a budget at a scope that sees the charges as the proposal (BR6.4, REQ-130.6): tell the agent, and it is never accepted silently.
+
+### What comes next
+
+- **PR 16**, `chore/REQ-130-remove-test-budget`, removes the test budget once you have sent back its emails, or 7 days after step 24's apply, whichever comes first (BR6.3). Its part of this runbook applies the budget root and reads back that only `budget-sre-lab` is left.
+- **The gate record**, PR 17, takes the budget proof: the lines you sent back in steps 23 to 27.
+
+**If something fails.**
+- **Step 24's plan** lists the US$200 budget, a change, or anything to destroy: do not apply. Remove the saved plan with its `rm` block, and send back the summary.
+- **Step 24's apply** stops with a line that begins with `Error:`: Azure created nothing. Remove the saved plan with its `rm` block, and send back that line, with any ID in it replaced by `<id>`. If it names the start date, the month has passed: the agent opens a pull request that gives the test budget the first of the current month, and you run step 24 again once it is merged.
+- **Step 27** prints a line that begins with `ERROR:`: send back only the words between `ERROR:` and the first bracket, such as `Forbidden` or `Bad Request`. The rest of the line can carry an ID. If it is `Bad Request`, the billing account may name the cost column `Cost` rather than `PreTaxCost` (the API reference's own examples use `PreTaxCost`, at every scope); run this block, the first one with only that name changed, and send back its lines as step 27 says:
+
+  ```
+  az rest --method post --url "https://management.azure.com/subscriptions/$(az account show --query id --output tsv)/providers/Microsoft.CostManagement/query?api-version=2026-06-01" --body '{"type":"ActualCost","timeframe":"MonthToDate","dataset":{"granularity":"None","aggregation":{"totalCost":{"name":"Cost","function":"Sum"}},"grouping":[{"type":"Dimension","name":"ServiceName"},{"type":"Dimension","name":"PublisherType"}]}}' --query "properties.rows" --output tsv --only-show-errors
+  ```
+- **No email within 7 days:** step 26.
+
+**Rollback.** Revert the pull request, in a pull request of its own that you approve and merge as in step 23. Then run steps 24 and 25 with the revert merged: the plan's summary is `Plan: 0 to add, 0 to change, 1 to destroy.`, the test budget, and nothing else; the apply prints `Apply complete! Resources: 0 added, 0 changed, 1 destroyed.`; and the read-back prints `budget-sre-lab` alone. The US$200 budget stays. The revert brings back the `import` block too, which Terraform skips while the budget is in the root's state.
