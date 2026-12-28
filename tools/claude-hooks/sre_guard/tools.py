@@ -4,9 +4,9 @@
   ``command``. The command goes through the shell analyser, then each rule
   over every segment, in this order: the path rules (credential stores, then
   protected paths), the credential rule, the nested Claude Code rule, the
-  persistence rule, the live-checkout rule, the verb families, then the Azure
-  read model and the AWS switch. ``Monitor``'s
-  WebSocket form is denied (``monitor-not-command``).
+  persistence rule, the live-checkout rule, the verb families, the Azure
+  read model and the AWS switch, then the allow-list rules (u3's lab tool,
+  LSD-5). ``Monitor``'s WebSocket form is denied (``monitor-not-command``).
 - **File edit:** ``Write``, ``Edit``, ``MultiEdit`` and ``NotebookEdit``, judged
   by the path they write (``file_path``, or ``notebook_path``).
 - **Read tools:** ``Read``, ``Grep`` and ``Glob`` are known tools, also judged by
@@ -63,6 +63,7 @@ from sre_guard.reasons import (
     block,
 )
 from sre_guard.rules_agents import starts_claude
+from sre_guard.rules_allowlists import AllowListRules
 from sre_guard.rules_aws import AwsRules
 from sre_guard.rules_azure import AzureRules, is_ungated
 from sre_guard.rules_checkout import CheckoutRules
@@ -184,6 +185,7 @@ class Judge:
         self.verbs = VerbRules(policy)
         self.azure = AzureRules(policy)
         self.aws = AwsRules(policy)
+        self.allow_lists = AllowListRules(policy, project_root)
         self.mcp = McpRules(policy, project_root)
         self.remote_git = frozenset(name.casefold() for name in policy.remote_git_commands)
 
@@ -319,7 +321,7 @@ class Judge:
                 return Assessment(block(PERSISTENCE, ToolType.SHELL))
             if any(self.checkout.check(command) for command in commands):
                 return Assessment(block(LIVE_CHECKOUT, ToolType.SHELL))
-            for check in (self.verbs.check, self._cloud):
+            for check in (self.verbs.check, self._cloud, self.allow_lists.check):
                 for command in commands:
                     rule = check(command)
                     if rule is not None:

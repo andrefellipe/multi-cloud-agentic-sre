@@ -6,9 +6,9 @@ the load with :class:`PolicyError`, and the guard then blocks the call as
 the wrong type, a path that its scope does not allow, or a file too large to be
 the policy. The error names the key, never a value from the hook input.
 
-Every top-level key is required, those of the command rules, the identity
-checks and the MCP allowlist included, so a policy that leaves one out is
-refused rather than read with an empty list.
+Every top-level key is required, those of the command rules, the allow-list
+rules, the identity checks and the MCP allowlist included, so a policy that
+leaves one out is refused rather than read with an empty list.
 """
 
 import tomllib
@@ -22,6 +22,7 @@ from sre_guard.model import (
     Cloud,
     CloudCli,
     CloudCliReadModel,
+    CommandAllowList,
     CredentialProvider,
     CredentialSelector,
     GuardLimits,
@@ -70,6 +71,7 @@ TOP_LEVEL_KEYS = frozenset(
         "readOnlyIdentities",
         "agentGithubIdentity",
         "identityCommands",
+        "commandAllowLists",
     }
 )
 MCP_KEYS = frozenset({"server", "source", "tool", "purpose", "cloud"})
@@ -84,6 +86,14 @@ FAMILY_KEYS = {
     "protectedBranches": "protected_branches",
 }
 FAMILY_REQUIRED = frozenset({"rule", "executables", "blockedVerbs"})
+ALLOW_LIST_KEYS = {
+    "rule": "rule",
+    "scripts": "scripts",
+    "modules": "modules",
+    "programs": "programs",
+    "allowedFirstWords": "allowed_first_words",
+}
+ALLOW_LIST_REQUIRED = frozenset({"rule", "allowedFirstWords"})
 MODEL_LISTS = {
     "readOperations": "read_operations",
     "readCommands": "read_commands",
@@ -184,6 +194,9 @@ def parse_policy(data: Mapping[str, Any]) -> GuardPolicy:
             ),
             agent_github_identity=_agent(data["agentGithubIdentity"]),
             identity_commands=_identity_commands(data["identityCommands"]),
+            command_allow_lists=tuple(
+                _allow_list(e, i) for i, e in _tables(data, "commandAllowLists")
+            ),
         )
     except ModelError as error:
         raise PolicyError(f"the policy is out of shape: {error}") from None
@@ -315,6 +328,15 @@ def _family(entry: object, where: str) -> VerbFamily:
             raise PolicyError(f"{where}.leadingOperands must be a table")
         fields["leading_operands"] = {name: _integer(operands, name) for name in operands}
     return VerbFamily(**fields)
+
+
+def _allow_list(entry: object, where: str) -> CommandAllowList:
+    table = _check_keys(entry, frozenset(ALLOW_LIST_KEYS), ALLOW_LIST_REQUIRED, where)
+    fields: dict[str, Any] = {"rule": _text(table, "rule")}
+    for key in ("scripts", "modules", "programs", "allowedFirstWords"):
+        if key in table:
+            fields[ALLOW_LIST_KEYS[key]] = _texts(table, key)
+    return CommandAllowList(**fields)
 
 
 def _read_model(entry: object, where: str) -> CloudCliReadModel:
