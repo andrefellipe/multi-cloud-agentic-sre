@@ -486,6 +486,60 @@ wheels = [
 ]
 
 [[package]]
+name = "azure-mgmt-compute"
+version = "39.1.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "azure-mgmt-core" },
+    { name = "isodate" },
+    { name = "typing-extensions" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/7a/df/5b887137f7d70eb2cb43119b2612c71e63758987dcc624bccc2a187aef88/azure_mgmt_compute-39.1.0.tar.gz", hash = "sha256:3b6a1c9aed13edbaee1a54f909b22bc776875194ca0d096bab468d74a27cdc87", size = 703173, upload-time = "2026-12-09T03:17:35.444Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/be/c8/1a87186361be2c92ae31527d86e45deb4e7d5aad63ad72cbe0fedd7dd71b/azure_mgmt_compute-39.1.0-py3-none-any.whl", hash = "sha256:298459c49291561e506ac804976c1f2ba6c6adafc97706defc07f06308396919", size = 598466, upload-time = "2026-12-09T03:17:37.346Z" },
+]
+
+[[package]]
+name = "azure-mgmt-containerservice"
+version = "41.10.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "azure-mgmt-core" },
+    { name = "isodate" },
+    { name = "typing-extensions" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/65/0e/b72fe54a612aba038a45c19a19c865431bb7c2e79cc96495a9a1827e3727/azure_mgmt_containerservice-41.10.0.tar.gz", hash = "sha256:a4113f10645d7af436b17b4f0d64ec7af1123d3627e242ceb2b08479546bc9b3", size = 285773, upload-time = "2026-12-23T04:30:48.774Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/fb/69/ce8e21392ca55b4ae30485a18e23252f72543eacb91fbc32d2b3d15723bb/azure_mgmt_containerservice-41.10.0-py3-none-any.whl", hash = "sha256:a5c65c2ebc246d4303e0553bc25d72d626d8c6710cdfbcba8c0e7fa280606a40", size = 250270, upload-time = "2026-12-23T04:30:50.712Z" },
+]
+
+[[package]]
+name = "azure-mgmt-core"
+version = "1.6.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "azure-core" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/3e/99/fa9e7551313d8c7099c89ebf3b03cd31beb12e1b498d575aa19bb59a5d04/azure_mgmt_core-1.6.0.tar.gz", hash = "sha256:b26232af857b021e61d813d9f4ae530465255cb10b3dde945ad3743f7a58e79c", size = 30818, upload-time = "2025-07-03T02:02:24.093Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/a0/26/c79f962fd3172b577b6f38685724de58b6b4337a51d3aad316a43a4558c6/azure_mgmt_core-1.6.0-py3-none-any.whl", hash = "sha256:0460d11e85c408b71c727ee1981f74432bc641bb25dfcf1bb4e90a49e776dbc4", size = 29310, upload-time = "2025-07-03T02:02:25.203Z" },
+]
+
+[[package]]
+name = "azure-mgmt-resource"
+version = "26.0.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "azure-mgmt-core" },
+    { name = "isodate" },
+    { name = "typing-extensions" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/61/e1/c6196381cc6bb3eff9e24f5bf31b7fd962651ddbd6120bc2a4c482a7af16/azure_mgmt_resource-26.0.0.tar.gz", hash = "sha256:54227c5db06d3be4dd4b77ad885b273e9eb2606d1de653c5b534066cfbb60c0c", size = 117372, upload-time = "2026-06-24T09:48:29.546Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/e6/6e/3e776a0817ebe3558fbd8d3f98b1bd8fa75a46596e5cf9bb4377960c4611/azure_mgmt_resource-26.0.0-py3-none-any.whl", hash = "sha256:ef36559a4c0843b4272aa584efb455c686e4c3f6357421b38c82f405c01a9a9f", size = 102492, upload-time = "2026-06-24T09:48:30.854Z" },
+]
+
+[[package]]
 name = "azure-monitor-opentelemetry"
 version = "1.8.12"
 source = { registry = "https://pypi.org/simple" }
@@ -1755,7 +1809,7 @@ wheels = [
 name = "multi-cloud-agentic-sre"
 version = "0.1.0"
 source = { virtual = "." }
-default-groups = ["dev", "runtime"]
+default-groups = ["dev", "labstop", "runtime"]
 dependencies = [
     { name = "azure-cosmos" },
     { name = "azure-functions", version = "1.26.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.13'" },
@@ -1780,6 +1834,11 @@ dev = [
     { name = "pytest-cov" },
     { name = "pyyaml" },
     { name = "ruff" },
+]
+labstop = [
+    { name = "azure-mgmt-compute" },
+    { name = "azure-mgmt-containerservice" },
+    { name = "azure-mgmt-resource" },
 ]
 runtime = [
     { name = "agent-framework-anthropic" },
@@ -1815,6 +1874,11 @@ dev = [
     { name = "pytest-cov", specifier = ">=7.1.0" },
     { name = "pyyaml", specifier = ">=6.0.3" },
     { name = "ruff", specifier = ">=0.17.4" },
+]
+labstop = [
+    { name = "azure-mgmt-compute", specifier = "==39.1.0" },
+    { name = "azure-mgmt-containerservice", specifier = "==41.10.0" },
+    { name = "azure-mgmt-resource", specifier = "==26.0.0" },
 ]
 runtime = [
     { name = "agent-framework-anthropic", specifier = "==1.0.0b261112" },

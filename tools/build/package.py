@@ -1,17 +1,20 @@
 #!/usr/bin/env python3
 """Build the function apps' packages and the two images' build contexts reproducibly.
 
-(``cicd-pipeline.md``; plan Steps 28 and 33.) Six, built from the same sources:
+(``cicd-pipeline.md``; plan Steps 28 and 33, and u3's Step 17.) Seven, built from
+the same sources:
 
-- ``intake``, ``pipeline``, ``starter`` and ``notifier``: one zip package per
-  function app on Azure Functions Flex Consumption (``agents/functions/``). Each
-  holds the app's ``function_app.py`` and ``host.json`` at the root, the
-  repository's ``agents`` package beside them, and ``requirements.txt``. The
-  dependencies are not inside: Azure installs them from ``requirements.txt`` when
-  you deploy with a remote build, which is what Microsoft asks for with Python on
-  Flex Consumption (``tools/deploy/functions.md``). Their requirements are the
-  project's main dependencies, azure-monitor-opentelemetry included: the apps
-  export their own telemetry (ADR-0024);
+- ``intake``, ``pipeline``, ``starter``, ``notifier`` and ``labstop``: one zip
+  package per function app on Azure Functions Flex Consumption
+  (``agents/functions/``). Each holds the app's ``function_app.py`` and
+  ``host.json`` at the root, the repository's ``agents`` package beside them, and
+  ``requirements.txt``. The dependencies are not inside: Azure installs them from
+  ``requirements.txt`` when you deploy with a remote build, which is what
+  Microsoft asks for with Python on Flex Consumption (``tools/deploy/functions.md``).
+  Their requirements are the project's main dependencies, azure-monitor-opentelemetry
+  included: the apps export their own telemetry (ADR-0024). The lab stop job's,
+  ``labstop``, add the ``labstop`` group, its Resource Manager clients (u3, LSD-10);
+  the other four add no group, so they never carry those clients;
 - ``session`` and ``read-server``: the build context of a container image, the
   hosted agent's (LC6, ``python -m agents.session.main`` on port 8088) and the
   read server's (LC19, ``python -m agents.read_server.server`` on port 8080). Each
@@ -115,11 +118,13 @@ class PackageKind:
         return bool(self.module)
 
 
-def function_app(name: str) -> PackageKind:
-    """The package of the function app in ``agents/functions/<name>/``."""
+def function_app(name: str, groups: tuple[str, ...] = ()) -> PackageKind:
+    """The package of the function app in ``agents/functions/<name>/``, whose requirements
+    add ``groups`` to the project's main dependencies."""
     folder = f"agents/functions/{name}"
     return PackageKind(
         name,
+        groups=groups,
         root_files=(
             ("function_app.py", f"{folder}/function_app.py"),
             ("host.json", f"{folder}/host.json"),
@@ -132,8 +137,9 @@ def image(name: str, module: str, port: int) -> PackageKind:
     return PackageKind(name, groups=("runtime",), module=module, port=port)
 
 
-FUNCTION_APPS: Final = tuple(
-    function_app(name) for name in ("intake", "pipeline", "starter", "notifier")
+FUNCTION_APPS: Final = (
+    *(function_app(name) for name in ("intake", "pipeline", "starter", "notifier")),
+    function_app("labstop", groups=("labstop",)),
 )
 IMAGES: Final = (
     image("session", "agents.session.main", 8088),

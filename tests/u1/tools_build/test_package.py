@@ -12,12 +12,15 @@ from typing import Any
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-FUNCTION_APPS = ("intake", "pipeline", "starter", "notifier")
+U1_FUNCTION_APPS = ("intake", "pipeline", "starter", "notifier")
+FUNCTION_APPS = (*U1_FUNCTION_APPS, "labstop")
+"""u1's four apps, and u3's lab stop job, the fifth."""
 EPOCH = int(datetime(2026, 11, 12, 23, 0, tzinfo=UTC).timestamp())
 IMAGES = ("session", "read-server")
 AGENTS_FILES = [
     "agents/__init__.py",
     "agents/functions/intake/function_app.py",
+    "agents/functions/labstop/function_app.py",
     "agents/functions/notifier/function_app.py",
     "agents/functions/pipeline/function_app.py",
     "agents/functions/starter/function_app.py",
@@ -43,6 +46,14 @@ IMPORTED_BY_THE_FUNCTION_APPS = {
 """The distributions agents/functions/ imports, directly or through the agents package."""
 BLOCKED_IMPORTS = ("mcp", "anthropic", "agent_framework", "uvicorn")
 """Modules of the runtime group, which a function app's requirements leave out."""
+LAB_STOP_IMPORTS = ("azure.mgmt",)
+"""The lab stop job's Resource Manager clients, which only its own requirements hold (u3)."""
+LAB_STOP_DISTRIBUTIONS = {
+    "azure-mgmt-compute",
+    "azure-mgmt-containerservice",
+    "azure-mgmt-core",
+    "azure-mgmt-resource",
+}
 
 
 def sha256(data: bytes) -> str:
@@ -254,19 +265,53 @@ def test_req_112_function_app_requirements_are_the_lock_main_dependencies(
     pinned = package_script.required_distributions(exported)
     assert pinned >= IMPORTED_BY_THE_FUNCTION_APPS
     assert not pinned & package_script.NEVER_PACKAGED
+    assert not pinned & LAB_STOP_DISTRIBUTIONS
+    assert exported.count("--hash=sha256:") >= len(pinned)
+    for name in U1_FUNCTION_APPS:
+        assert package_script.export_arguments(app_kind(package_script, name)) == arguments
+
+
+def test_req_112_lab_stop_requirements_add_its_own_group_and_nothing_else(
+    package_script: ModuleType,
+) -> None:
+    """REQ-112.2, REQ-131.8: the lab stop job's requirements are the main dependencies and
+    its ``labstop`` group, the three Resource Manager clients pinned with their hashes; the
+    agent runtime's group stays out. Run on this repository's lock (no network: --frozen)."""
+    labstop = app_kind(package_script, "labstop")
+    arguments = package_script.export_arguments(labstop)
+    assert arguments[:3] == ["export", "--frozen", "--no-default-groups"]
+    assert arguments[arguments.index("--group") + 1] == "labstop"
+    assert arguments.count("--group") == 1
+    assert labstop.root_files == (
+        ("function_app.py", "agents/functions/labstop/function_app.py"),
+        ("host.json", "agents/functions/labstop/host.json"),
+    )
+    exported = subprocess.run(  # noqa: S603 - fixed arguments
+        ["uv", *arguments],  # noqa: S607 - uv is what runs the tests
+        cwd=REPO_ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout
+    pinned = package_script.required_distributions(exported)
+    assert pinned >= IMPORTED_BY_THE_FUNCTION_APPS | LAB_STOP_DISTRIBUTIONS
+    assert not pinned & package_script.NEVER_PACKAGED
+    assert not pinned & {"mcp", "anthropic", "agent-framework-core", "uvicorn"}
     assert exported.count("--hash=sha256:") >= len(pinned)
 
 
 @pytest.mark.parametrize("app", FUNCTION_APPS)
 def test_req_112_function_app_imports_without_what_its_requirements_leave_out(app: str) -> None:
-    """REQ-112.1: no function app needs a distribution its requirements leave out.
+    """REQ-112.1, REQ-112.2: no function app needs a distribution its requirements leave out.
 
     In a fresh interpreter where the agent runtime's group cannot be imported,
+    and, for u1's four apps, nor can the lab stop job's Resource Manager clients,
     the app's module still imports and declares its functions.
     """
+    blocked = BLOCKED_IMPORTS if app == "labstop" else (*BLOCKED_IMPORTS, *LAB_STOP_IMPORTS)
     program = (
         "import importlib, sys\n"
-        f"for name in {BLOCKED_IMPORTS!r}:\n"
+        f"for name in {blocked!r}:\n"
         "    sys.modules[name] = None\n"
         f"module = importlib.import_module('agents.functions.{app}.function_app')\n"
         "print(len(module.app.get_functions()))\n"

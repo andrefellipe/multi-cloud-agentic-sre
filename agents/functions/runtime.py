@@ -1,4 +1,4 @@
-"""What the four function apps share: telemetry, building a component once, plain answers."""
+"""What the function apps share: telemetry, building a component once, plain answers."""
 
 from __future__ import annotations
 
@@ -30,7 +30,7 @@ def start_telemetry(environ: Mapping[str, str] | None = None) -> bool:
     ``APPLICATIONINSIGHTS_CONNECTION_STRING`` the host itself uses and signs in
     as ``AZURE_CLIENT_ID``. It names the role after the app
     (``WEBSITE_SITE_NAME``), as the host names its requests: on Functions, the
-    distro's own resource detectors name no role, and the four apps would share
+    distro's own resource detectors name no role, and the apps would share
     ``unknown_service:python``. It never raises, so a missing setting cannot
     stop the host from indexing the functions; it is logged instead.
     """

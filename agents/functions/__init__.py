@@ -1,4 +1,4 @@
-"""The four Azure Functions apps of the pipeline (Python v2 programming model).
+"""The Azure Functions apps: the pipeline's four, and u3's lab stop job (Python v2 model).
 
 Each folder is one function app: ``function_app.py`` declares its triggers and
 ``host.json`` holds its limits (SC-1, PD-3). The build puts the two files at the
@@ -11,6 +11,7 @@ intake      HTTP ``POST /api/alerts``                      the webhook (LC2a)
 pipeline    Service Bus queue ``alerts``; timer, 5 min     consumer (LC2b), sweep (LC20)
 starter     Service Bus queue ``session-starts``           session starter (LC5)
 notifier    HTTP ``POST /api/notify``                      notifier (LC9)
+labstop     timer, every hour on the hour                  the lab stop job (u3)
 ==========  =============================================  ======================
 
 The starter is its own app because the Service Bus concurrency in ``host.json``
