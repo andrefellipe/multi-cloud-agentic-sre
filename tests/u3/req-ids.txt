@@ -20,3 +20,10 @@ REQ-131.11
 REQ-131.12
 REQ-131.17
 REQ-151.2
+
+# PR 2 (feat/REQ-152-lab-stop-plan-rules): role-scope's second exception, the
+# tightened judgement of unknown scopes, and lab-stop-roles in check_plan.py.
+REQ-102.1
+REQ-103.5
+REQ-131.8
+REQ-152.3

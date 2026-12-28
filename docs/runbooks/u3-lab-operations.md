@@ -33,7 +33,7 @@ The coding agent opens each pull request as the machine user. You approve it as 
 |---|---|---|---|
 | 0 | `docs/adr-0028-lab-operations` | ADR-0028 | Merged as #103 |
 | 1 | `feat/REQ-131-lab-settings` | The settings file and its model; the file among the Terraform workflow's inputs (staged) | Land the staged file, approve the plan run, merge: [rollout step 1](#rollout-step-1-the-settings-file-pr-1) |
-| 2 | `feat/REQ-152-lab-stop-plan-rules` | The plan check's rules for the job's roles (staged) | Land, approve the plan run, read the diff, merge |
+| 2 | `feat/REQ-152-lab-stop-plan-rules` | The plan check's rules for the job's roles (staged) | Land the staged file, read the diff, approve the plan run, merge: [rollout step 2](#rollout-step-2-the-plan-rules-pr-2) |
 | 3 | `feat/REQ-011-lab-tool-guard-rule` | The guard's rule for the lab tool (staged) | Land, read the diff, merge |
 | 4 | `feat/REQ-130-budget-root` | The budget's own root, `tools/tf.sh budget`, the root in the workflow's plan loop (staged) | Land, approve the plan run, merge; apply the permanent root, then the budget root; read both back |
 | 5 | `feat/REQ-130-test-budget` | The US$1 test budget | Approve the plan run, merge; apply the budget root; send back which alert emails arrived, and on which dates; run a read-only cost query |
@@ -70,9 +70,9 @@ The coding agent cannot write a protected path: `.github/`, `tools/ci/` or `tool
 
 Before you land them, some checks fail on the pull request by design:
 - `guardrail-paths` fails on every pull request that still holds `guardrail-staging/`, with or without the label.
-- `guard-tests` and `python-quality` fail too when the pull request's tests import code that is only in the staged copy, as PR 2's, PR 3's and PR 8's do. They pass once the code is in place.
+- A test job, `guard-tests` or `python-quality`, fails too when the pull request's tests read code that is only in the staged copy. It passes once the code is in place.
 
-For PR 1, only `guardrail-paths` fails before landing.
+For PR 1 and PR 2, only `guardrail-paths` fails before landing. PR 1's tests read no staged file. PR 2's new tests load the staged copy of `tools/ci/check_plan.py` while it exists, and the landed file once it is gone, and u1's and u2's plan tests pass with the old script and the new one. PR 3's and PR 8's parts of this runbook will say which test jobs fail before their landing.
 
 When the pull request changes a Terraform input, landed or not, every push to it makes CI plan both Azure roots, and the plan waits for your approval (step 9). `.github/workflows/terraform.yml` and `tools/ci/check_plan.py` are Terraform inputs too.
 
@@ -173,7 +173,7 @@ gh run watch "$RUN_ID" --exit-status > /dev/null && echo "plan run passed" || ec
 It must print `plan run passed`.
 
 ```
-gh run view "$RUN_ID" --log | grep -oE '(lab|permanent): (plan|no-nat-gateway|role-scope): .*'
+gh run view "$RUN_ID" --log | grep -oE '(lab|permanent): (plan|no-nat-gateway|role-scope|lab-stop-roles): .*'
 ```
 
 It prints each root's result for each rule of `tools/ci/check_plan.py`. The pull request's part of this runbook names the lines it must print; send them back. No line may hold `FAIL`. CI plans with placeholders for your private values, so its change counts include changes to those fields.
@@ -259,3 +259,43 @@ Run steps 1 to 13 with PR 1's number. At these steps, expect:
 - **Step 10:** send back the line of checks.
 
 **Rollback.** Revert the pull request. The revert stages the workflow without the line, and you land it the same way. Nothing deployed reads the settings file before PR 7.
+
+## Rollout step 2: the plan rules (PR 2)
+
+`feat/REQ-152-lab-stop-plan-rules` stages a new `tools/ci/check_plan.py`, the script the Terraform workflow runs on every plan (REQ-152.3, REQ-131.8, REQ-102.1, REQ-103.5). It changes the plan check in three ways:
+- **A second exception to `role-scope`.** Four of the stop job's assignments may be wider than one resource: its group list at the subscription, in the permanent root, and its three readers on the lab's groups, in the lab root. Each is named by its address, and must take its principal, role and scope from exactly the references of u3's design. A reader's scope, once known, must be its own group from `infra/azure/lab-operations.json`, in the plan's own subscription, and the Container Apps group's scope must be known in the plan.
+- **A stricter judgement of a scope the plan does not know yet.** Such a scope now passes only through a resource's `id`. Another attribute of a resource, such as a cluster's node group ID, is refused, as a variable, a local and a module output already were.
+- **A new rule, `lab-stop-roles`.** It reads both roots' plans together and attributes every role assignment to its principal. It fails when the job holds anything beyond its twelve roles, when the job's role definitions grant more than their lists, when anyone but you can write the lab's lease, when a role assignment is made through `azapi_resource`, or when an assignment cannot be attributed. Each failure names the rule and the resource's address, never a value.
+
+The pull request also adds the rules' tests, `tests/u3/test_check_plan_lab_stop.py`, and changes one test each of u1 and u2 so that they expect the new rule's line. Today's plans hold none of the job's resources, so the new rule passes them, and the job's exception passes nothing before PR 7.
+
+Nothing here changes Azure, and there is nothing to apply. Before landing, the pull request changes no Terraform input, since the staged copy is not one. The landed script is one, so your push in step 7 starts a plan run that waits for your approval.
+
+### 15. Land, plan and merge PR 2 (you)
+
+Run steps 1 to 13 with PR 2's number. At these steps, expect:
+- **Step 5:** `land-staged: landed 1 file(s)`.
+- **Step 6:** the first block lists two lines, `M` with `tools/ci/check_plan.py` and `D` with `guardrail-staging/tools/ci/check_plan.py`. The second block shows the change to `tools/ci/check_plan.py` alone: about 1,100 lines added and about 100 removed. Read it against the three changes above, and check in particular that:
+  - the docstring at the top states each rule, both exceptions, the attribution and the seven conditions of `lab-stop-roles` in words;
+  - `JOB_RIGHTS` lists the job's nine control-plane assignments, and `STOP_JOB_EXCEPTION` the four of them that may be wider than one resource;
+  - `JOB_DEFINITIONS`, `DATA_DEFINITIONS` and `JOB_DATA_ROLES` hold the actions and data roles of u3's `infrastructure-specification.md`, except that `lab-run-writer` and `lab-run-reader` also hold `readChangeFeed`: a query through the SDKs needs it beside `executeQuery`, as u1's ledger roles already show, and it only reads;
+  - `_judge_unknown_scope` ends with the check that a scope passes only through a resource's `id`;
+  - every failure names a rule and an address, and no line prints a value;
+  - the script imports only Python's standard library, and reads no file but the plans and `infra/azure/lab-operations.json`.
+- **Step 9:** the pull request changes a Terraform input, the plan check itself, so run this step. Its last block must print these seven lines; send them back:
+
+  ```
+  lab: no-nat-gateway: pass
+  lab: role-scope: pass
+  lab: lab-stop-roles: pass
+  permanent: no-nat-gateway: pass
+  permanent: role-scope: pass
+  permanent: role-scope: the coding agent's read-only assignment at the subscription passed through its exception (REQ-013.2)
+  permanent: lab-stop-roles: pass
+  ```
+
+  If a line holds `FAIL`, stop there and send that line back. It names a rule and an address, and means that the new rules refuse one of today's assignments. The agent then rewrites that assignment, or names it in the pull request, before you go on.
+
+- **Step 10:** send back the line of checks.
+
+**Rollback.** Revert the pull request. The revert stages the old script, and you land it the same way. Its plan run prints the five lines of rollout step 1 again, with no `lab-stop-roles` line. Nothing deployed runs the script: only CI does.
