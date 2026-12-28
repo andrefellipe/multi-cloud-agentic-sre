@@ -28,6 +28,7 @@ CREDENTIAL_SWITCH = "credential-switch"
 NESTED_AGENT = "nested-agent"
 PERSISTENCE = "persistence"
 LIVE_CHECKOUT = "live-checkout"
+LAB_TOOL_WRITE = "lab-tool-write"
 IDENTITY_NOT_READ_ONLY = "identity-not-read-only"
 GITHUB_IDENTITY = "github-identity"
 IDENTITY_CHECK_FAILED = "identity-check-failed"
@@ -58,6 +59,7 @@ JUDGED_RULES = (
     NESTED_AGENT,
     PERSISTENCE,
     LIVE_CHECKOUT,
+    LAB_TOOL_WRITE,
 )
 """The rules that judge a tool call once the guard is running with a valid policy."""
 
@@ -163,6 +165,13 @@ _REASONS = {
         "settings or CI with another copy. Do branch work in a worktree under build/ (git "
         "worktree add build/wt-<name>); the human brings merged changes into the project "
         "checkout from their own terminal."
+    ),
+    LAB_TOOL_WRITE: (
+        "Only the lab tool's status and its help are open to the coding agent. Its other "
+        "commands, those that rebuild, start, keep or tear down the lab and any it gains "
+        "later, are the human's, and a flag before the command, or no command, is blocked "
+        "too. Read the lab with status, or ask the human to run the command from their own "
+        "terminal."
     ),
     IDENTITY_NOT_READ_ONLY: (
         "This session is not signed in to the cloud as the agent's read-only identity, so that "

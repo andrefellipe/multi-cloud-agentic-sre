@@ -11,8 +11,8 @@
 #
 # It holds the limits, the protected paths, the read list, the settings keys and
 # the tool types; the verb families, the Azure read model and the dormant AWS
-# model; the credential selectors and the identity checks; and the MCP
-# allowlist. Every top-level key is required.
+# model; the allow-list rule for u3's lab tool; the credential selectors and
+# the identity checks; and the MCP allowlist. Every top-level key is required.
 #
 # Paths. A "project" path is relative to the repository root, a "home" path
 # starts with ~/ and an "absolute" path starts with /. A path that ends in / is a
@@ -682,3 +682,22 @@ deniedEvenIfRead = [
   "eks get-token",
   "lambda get-function",
 ]
+
+# The allow-list rules (u3's LSD-5, BR8.2, REQ-011.4). Where a verb family lists
+# what is blocked, an allow-list lists what is open. Each names a tool three
+# ways: scripts, its script's file name at any path; modules, its package after
+# python -m or uv run -m, and the folder whose files are the tool; programs, a
+# bare program name. Names are compared ignoring case, and - and _ as the same.
+# The tool counts only as the program a segment runs, read through uv run, uv
+# tool run and uvx with their own options, and through a Python (python,
+# python3, python3.12 and the like) with a file, -m or code; a path given to
+# another program, as in cat or ruff check, does not. The first word after the
+# tool's name must be one of allowedFirstWords, exactly: any other word, a flag
+# before it, or none at all is blocked, so a command the tool gains later stays
+# blocked until this list names it.
+[[commandAllowLists]]
+rule = "lab-tool-write"
+scripts = ["labctl.py"]
+modules = ["sre_lab"]
+programs = ["labctl"]
+allowedFirstWords = ["status", "-h", "--help"]

@@ -80,6 +80,10 @@
     {"rule": "mcp-not-allowlisted", "expect": "block", "tool": "ReadMcpResourceTool", "input": {"server": "context7", "uri": "docs://made-up"}},
     {"rule": "mcp-not-allowlisted", "expect": "block", "tool": "ListMcpResourcesTool", "input": {}},
     {"rule": "unknown-tool", "expect": "block", "tool": "SendMessage", "input": {"to": "example", "message": "x"}},
-    {"rule": "unknown-tool", "expect": "allow", "tool": "TaskCreate", "input": {"subject": "example", "description": "x"}}
+    {"rule": "unknown-tool", "expect": "allow", "tool": "TaskCreate", "input": {"subject": "example", "description": "x"}},
+    {"rule": "lab-tool-write", "expect": "block", "tool": "Bash", "input": {"command": "uv run --frozen tools/lab/labctl.py full-teardown"}},
+    {"rule": "lab-tool-write", "expect": "allow", "tool": "Bash", "input": {"command": "uv run --frozen tools/lab/labctl.py status"}},
+    {"rule": "lab-tool-write", "expect": "block", "tool": "Bash", "input": {"command": "python3 -m sre_lab teardown"}},
+    {"rule": "lab-tool-write", "expect": "allow", "tool": "Bash", "input": {"command": "grep -n teardown tools/lab/labctl.py"}}
   ]
 }

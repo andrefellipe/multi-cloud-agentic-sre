@@ -27,6 +27,15 @@ SESSION_ID = re.compile(r"[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}")
 
 VARIABLE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
+PROGRAM_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}")
+"""A program's or a script's file name, with no folder: an allow-list names its tool so."""
+
+MODULE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,99}")
+"""A top-level Python package or module name, as ``python -m`` takes it."""
+
+FIRST_WORD = re.compile(r"(?:--?)?[A-Za-z0-9][A-Za-z0-9_-]{0,99}")
+"""A word an allow-list lets come first: a subcommand, or a flag such as ``--help``."""
+
 LAUNCH_FINGERPRINT = re.compile(r"[0-9a-f]{64}")
 """A verdict's launch fingerprint: a SHA-256 digest in lower-case hex (BR4.8)."""
 
@@ -280,6 +289,48 @@ class VerbFamily:
 
 
 @dataclass(frozen=True, slots=True)
+class CommandAllowList:
+    """A tool the agent may run only with a listed first word (LSD-5, BR8.2, REQ-011.4).
+
+    Where a verb family lists what is blocked, an allow-list lists what is open,
+    so a subcommand the tool gains later stays blocked until the policy names it.
+    Not an entity of ``entities.md``: u3's security design adds the kind. The
+    tool is named three ways, each compared ignoring case, and ``-`` and ``_``
+    as the same:
+
+    - ``scripts``: its script's file name, at any path (``labctl.py``);
+    - ``modules``: its package, as ``python -m`` or ``uv run -m`` runs it, and the
+      folder whose files are the tool (``sre_lab``);
+    - ``programs``: a bare program name (``labctl``).
+
+    ``allowed_first_words`` are the words that may come first after the tool's
+    name, compared exactly; any other word, a flag before them, or none at all
+    is blocked by the list's ``rule``.
+    """
+
+    rule: str
+    allowed_first_words: tuple[str, ...]
+    scripts: tuple[str, ...] = ()
+    modules: tuple[str, ...] = ()
+    programs: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        _require_pattern(RULE_ID, self.rule, "allow-list rule")
+        _require_texts(self.allowed_first_words, "an allow-list's first words")
+        for word in self.allowed_first_words:
+            _require_pattern(FIRST_WORD, word, "allowed first word")
+        for names, pattern, what in (
+            (self.scripts, PROGRAM_NAME, "script"),
+            (self.modules, MODULE_NAME, "module"),
+            (self.programs, PROGRAM_NAME, "program"),
+        ):
+            _require_texts(names, f"an allow-list's {what}s", allow_empty=True)
+            for name in names:
+                _require_pattern(pattern, name, f"allow-list {what} name")
+        _require(bool(self.scripts or self.modules or self.programs), "an allow-list names a tool")
+
+
+@dataclass(frozen=True, slots=True)
 class CloudCliReadModel:
     """The allow-reads-only model of one cloud CLI (BR3.6, BR3.8, SD-5).
 
@@ -462,8 +513,8 @@ class GuardPolicy:
     the entity's attributes: ``settings_keys``, ``write_commands``, the
     read-command flag tables, ``limits``, ``tool_types``, ``remote_git_commands``
     (the git subcommands that talk to the remote, which need the GitHub verdict,
-    BR4.5) and ``identity_commands`` (the absolute path of the CLI each identity
-    check runs, SD-7).
+    BR4.5), ``identity_commands`` (the absolute path of the CLI each identity
+    check runs, SD-7) and ``command_allow_lists`` (u3's allow-list rules, LSD-5).
     """
 
     policy_version: int
@@ -491,6 +542,7 @@ class GuardPolicy:
     agent_github_identity: AgentIdentityRef | None = None
     remote_git_commands: tuple[str, ...] = ()
     identity_commands: Mapping[Provider, str] = MappingProxyType({})
+    command_allow_lists: tuple[CommandAllowList, ...] = ()
 
     def __post_init__(self) -> None:
         _require(type(self.policy_version) is int and self.policy_version >= 1, "bad version")
@@ -523,6 +575,18 @@ class GuardPolicy:
         _require(len(rules) == len(set(rules)), "each verb family has its own rule")
         names = [name.casefold() for family in self.verb_families for name in family.executables]
         _require(len(names) == len(set(names)), "an executable belongs to one verb family")
+        _require(isinstance(self.command_allow_lists, tuple), "commandAllowLists is a tuple")
+        rules += [entry.rule for entry in self.command_allow_lists]
+        _require(len(rules) == len(set(rules)), "each verb family and allow-list has its own rule")
+        tools = [
+            name
+            for entry in self.command_allow_lists
+            for name in {
+                each.casefold().replace("-", "_").removesuffix(".py")
+                for each in (*entry.scripts, *entry.modules, *entry.programs)
+            }
+        ]
+        _require(len(tools) == len(set(tools)), "a tool's name belongs to one allow-list")
         clis = [model.cli for model in self.cloud_cli_read_models]
         _require(len(clis) == len(set(clis)), "one read model per CLI")
         keys = [(ref.server, ref.source, ref.tool) for ref in self.mcp_allowlist]
@@ -784,6 +848,7 @@ __all__ = [
     "Cloud",
     "CloudCli",
     "CloudCliReadModel",
+    "CommandAllowList",
     "CommandSegment",
     "CredentialProvider",
     "CredentialSelector",

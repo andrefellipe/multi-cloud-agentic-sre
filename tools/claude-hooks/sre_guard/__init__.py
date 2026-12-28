@@ -15,6 +15,8 @@ The package judges one Claude Code tool call against the guard policy:
 - ``rules_aws``: the AWS switch and its dormant read model (BR3.6, BR3.9);
 - ``rules_credentials``: credential selection and stored-credential reads (BR4.4, BR4.6);
 - ``rules_mcp``: the MCP allowlist (SD-6, BR2.1 to BR2.3);
+- ``launchers``: what ``uv run``, ``uvx`` and a Python interpreter finally run (u3's LSD-5);
+- ``rules_allowlists``: the allow-list rules, the lab tool's among them (LSD-5, REQ-011.4);
 - ``identity_file``: the local identity file (SD-7, BR4.2);
 - ``verdicts``: the per-session identity verdicts (BR4.7, BR4.8);
 - ``environment``: the guard's environment and the shell startup files (REQ-012.3);
