@@ -11,6 +11,7 @@ rest.
 """
 
 import json
+import os
 import re
 from datetime import UTC, datetime
 from pathlib import Path
@@ -19,8 +20,10 @@ from typing import Any
 import pytest
 
 from agents import azure as clients
+from agents.contracts.lab_operations import SETTINGS_FILE, LabOperations
 from agents.functions import runtime
 from agents.functions.intake import function_app as intake_app
+from agents.functions.labstop import function_app as labstop_app
 from agents.functions.notifier import function_app as notifier_app
 from agents.functions.pipeline import function_app as pipeline_app
 from agents.functions.starter import function_app as starter_app
@@ -33,7 +36,9 @@ from tests.u1.fakes.service_bus import FakeQueue
 REPO_ROOT = Path(__file__).resolve().parents[3]
 PERMANENT = REPO_ROOT / "infra" / "azure" / "permanent"
 APPS = REPO_ROOT / "agents" / "functions"
-FUNCTION_APPS = ("intake", "pipeline", "starter", "notifier")
+# u3 adds the fifth, the lab stop job; tests/u3/test_permanent_lab_stop_wiring.py
+# checks the rest of its wiring.
+FUNCTION_APPS = ("intake", "pipeline", "starter", "notifier", "labstop")
 ALERTS_QUEUE = consumer.DEFAULT_LAB_TOPIC
 
 # A value for each setting whose content the code checks when it starts; any
@@ -49,6 +54,9 @@ VALUES = {
     "ALERTS_MAX_DELIVERY_COUNT": "3",
     "HOSTED_AGENT_PROJECT_ENDPOINT": "https://aif-example.services.ai.invalid/api/projects/p",
     "HOSTED_AGENT_NAME": "sre-skeleton",
+    # The lab stop job's: the value Terraform's jsonencode builds from the file.
+    "LAB_SETTINGS": LabOperations.from_file(SETTINGS_FILE).job_settings().to_app_setting(),
+    "AZURE_SUBSCRIPTION_ID": "00000000-0000-0000-0000-000000000000",
 }
 
 
@@ -95,6 +103,11 @@ def app_settings(app: str) -> set[str]:
         assert trigger, "the module's trigger settings were not found"
         settings |= trigger
     return settings
+
+
+def build_lab_stop_run() -> object:
+    """The lab stop job's run, built from the environment as each invocation builds it."""
+    return labstop_app.build_run(os.environ)
 
 
 def literal_word(body: str, name: str) -> str:
@@ -179,6 +192,7 @@ def test_req_102_each_app_starts_from_the_settings_terraform_gives_it(
         "pipeline": pipeline_app.build_pipeline,
         "starter": starter_app.build_starter,
         "notifier": notifier_app.build_endpoint,
+        "labstop": build_lab_stop_run,
     }[app]
 
     assert build() is not None
@@ -214,7 +228,7 @@ def test_req_130_http_caps_and_routes_match_the_apps() -> None:
         assert f'route="{route}"' in (APPS / app / "function_app.py").read_text(encoding="utf-8")
         url = f'"https://${{module.function_app["{app}"].host_name}}/{http["routePrefix"]}/{route}"'
         assert url in monitoring
-    for app in ("pipeline", "starter"):
+    for app in ("pipeline", "starter", "labstop"):
         assert literal_word(block(apps, f"{app} = {{"), "http_concurrency") == "null"
 
 

@@ -102,6 +102,41 @@ resource "azurerm_cosmosdb_sql_container" "incidents" {
   default_ttl = -1
 }
 
+# --- The lab stop job's containers (u3; infrastructure-specification.md, "The
+# lease and the run records") ----------------------------------------------------
+# Terraform manages the containers, never their items: the lease and the
+# records are data, so they never show as drift. The account's lock refuses a
+# delete of either, so only the full teardown removes them.
+
+# The lease: one document, `lab`, which is its own partition (agents/labstop/
+# model.py, LEASE_ID). You write it through the lab tool; the job only reads
+# it (REQ-131.8). Time to live stays off: the lease never expires.
+resource "azurerm_cosmosdb_sql_container" "lab_lease" {
+  name                = "lab-lease"
+  resource_group_name = azurerm_cosmosdb_account.ledger.resource_group_name
+  account_name        = azurerm_cosmosdb_account.ledger.name
+  database_name       = azurerm_cosmosdb_sql_database.sre.name
+
+  partition_key_paths = ["/id"]
+  partition_key_kind  = "Hash"
+}
+
+# One record per run of the job, partitioned by its UTC date (RunRecord.day),
+# expiring after the settings file's records.expiry_days (REQ-131.17). The
+# default indexing policy's range index on every path serves the newest-record
+# query's ORDER BY.
+resource "azurerm_cosmosdb_sql_container" "lab_stop_runs" {
+  name                = "lab-stop-runs"
+  resource_group_name = azurerm_cosmosdb_account.ledger.resource_group_name
+  account_name        = azurerm_cosmosdb_account.ledger.name
+  database_name       = azurerm_cosmosdb_sql_database.sre.name
+
+  partition_key_paths = ["/day"]
+  partition_key_kind  = "Hash"
+
+  default_ttl = local.lab_operations.records.expiry_days * 86400
+}
+
 # --- Data roles (SD-1, REQ-102.1) -------------------------------------------------
 # Two custom roles, narrower than the built-in ones (which add stored procedures
 # and conflict management), each assignable on the one container only.
@@ -156,5 +191,113 @@ resource "azurerm_cosmosdb_sql_role_assignment" "starter_reads_ledger" {
   account_name        = azurerm_cosmosdb_account.ledger.name
   role_definition_id  = azurerm_cosmosdb_sql_role_definition.ledger_reader.id
   principal_id        = module.function_app["starter"].principal_id
+  scope               = "${azurerm_cosmosdb_account.ledger.id}/dbs/${azurerm_cosmosdb_sql_database.sre.name}/colls/${azurerm_cosmosdb_sql_container.incidents.name}"
+}
+
+# --- The lab stop job's data roles (u3; infrastructure-specification.md, "Data
+# roles"; REQ-152.3, REQ-131.8) -----------------------------------------------------
+# Four custom roles, each assignable on its one container only, and assigned
+# there, as ledger-reader is. None grants items/upsert, items/delete or
+# items/*: the job cannot replace or delete a record, and no role deletes the
+# lease document. Only your sign-in may write the lease (lab-lease-writer, in
+# operator.tf). tools/ci/check_plan.py holds each list (rule lab-stop-roles).
+#
+# The two run-record roles hold readChangeFeed beside executeQuery, which the
+# specification's table leaves out: a query through the SDKs needs both, as
+# local.ledger_read_actions says. It only reads.
+
+resource "azurerm_cosmosdb_sql_role_definition" "lab_lease_reader" {
+  name                = "lab-lease-reader"
+  resource_group_name = azurerm_cosmosdb_account.ledger.resource_group_name
+  account_name        = azurerm_cosmosdb_account.ledger.name
+  type                = "CustomRole"
+  assignable_scopes   = ["${azurerm_cosmosdb_account.ledger.id}/dbs/${azurerm_cosmosdb_sql_database.sre.name}/colls/${azurerm_cosmosdb_sql_container.lab_lease.name}"]
+
+  permissions {
+    data_actions = [
+      "Microsoft.DocumentDB/databaseAccounts/readMetadata",
+      "Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers/items/read",
+    ]
+  }
+}
+
+resource "azurerm_cosmosdb_sql_role_definition" "lab_run_writer" {
+  name                = "lab-run-writer"
+  resource_group_name = azurerm_cosmosdb_account.ledger.resource_group_name
+  account_name        = azurerm_cosmosdb_account.ledger.name
+  type                = "CustomRole"
+  assignable_scopes   = ["${azurerm_cosmosdb_account.ledger.id}/dbs/${azurerm_cosmosdb_sql_database.sre.name}/colls/${azurerm_cosmosdb_sql_container.lab_stop_runs.name}"]
+
+  permissions {
+    data_actions = [
+      "Microsoft.DocumentDB/databaseAccounts/readMetadata",
+      "Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers/items/create",
+      "Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers/items/read",
+      "Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers/executeQuery",
+      "Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers/readChangeFeed",
+    ]
+  }
+}
+
+resource "azurerm_cosmosdb_sql_role_definition" "lab_lease_writer" {
+  name                = "lab-lease-writer"
+  resource_group_name = azurerm_cosmosdb_account.ledger.resource_group_name
+  account_name        = azurerm_cosmosdb_account.ledger.name
+  type                = "CustomRole"
+  assignable_scopes   = ["${azurerm_cosmosdb_account.ledger.id}/dbs/${azurerm_cosmosdb_sql_database.sre.name}/colls/${azurerm_cosmosdb_sql_container.lab_lease.name}"]
+
+  permissions {
+    data_actions = [
+      "Microsoft.DocumentDB/databaseAccounts/readMetadata",
+      "Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers/items/read",
+      "Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers/items/create",
+      "Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers/items/replace",
+    ]
+  }
+}
+
+resource "azurerm_cosmosdb_sql_role_definition" "lab_run_reader" {
+  name                = "lab-run-reader"
+  resource_group_name = azurerm_cosmosdb_account.ledger.resource_group_name
+  account_name        = azurerm_cosmosdb_account.ledger.name
+  type                = "CustomRole"
+  assignable_scopes   = ["${azurerm_cosmosdb_account.ledger.id}/dbs/${azurerm_cosmosdb_sql_database.sre.name}/colls/${azurerm_cosmosdb_sql_container.lab_stop_runs.name}"]
+
+  permissions {
+    data_actions = [
+      "Microsoft.DocumentDB/databaseAccounts/readMetadata",
+      "Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers/items/read",
+      "Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers/executeQuery",
+      "Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers/readChangeFeed",
+    ]
+  }
+}
+
+# The job reads the lease (LSD-1), and does nothing else with it.
+resource "azurerm_cosmosdb_sql_role_assignment" "lab_stop_reads_lease" {
+  resource_group_name = azurerm_cosmosdb_account.ledger.resource_group_name
+  account_name        = azurerm_cosmosdb_account.ledger.name
+  role_definition_id  = azurerm_cosmosdb_sql_role_definition.lab_lease_reader.id
+  principal_id        = module.function_app["labstop"].principal_id
+  scope               = "${azurerm_cosmosdb_account.ledger.id}/dbs/${azurerm_cosmosdb_sql_database.sre.name}/colls/${azurerm_cosmosdb_sql_container.lab_lease.name}"
+}
+
+# The job creates one record per run, and reads the newest to carry its fields
+# forward and to find the nightly check owed (LOD-2, REQ-131.7).
+resource "azurerm_cosmosdb_sql_role_assignment" "lab_stop_writes_runs" {
+  resource_group_name = azurerm_cosmosdb_account.ledger.resource_group_name
+  account_name        = azurerm_cosmosdb_account.ledger.name
+  role_definition_id  = azurerm_cosmosdb_sql_role_definition.lab_run_writer.id
+  principal_id        = module.function_app["labstop"].principal_id
+  scope               = "${azurerm_cosmosdb_account.ledger.id}/dbs/${azurerm_cosmosdb_sql_database.sre.name}/colls/${azurerm_cosmosdb_sql_container.lab_stop_runs.name}"
+}
+
+# The job counts the ledger's open agent sessions (LSD-10), with u1's
+# ledger-reader: Azure has no data action that allows a count but not a read.
+resource "azurerm_cosmosdb_sql_role_assignment" "lab_stop_reads_ledger" {
+  resource_group_name = azurerm_cosmosdb_account.ledger.resource_group_name
+  account_name        = azurerm_cosmosdb_account.ledger.name
+  role_definition_id  = azurerm_cosmosdb_sql_role_definition.ledger_reader.id
+  principal_id        = module.function_app["labstop"].principal_id
   scope               = "${azurerm_cosmosdb_account.ledger.id}/dbs/${azurerm_cosmosdb_sql_database.sre.name}/colls/${azurerm_cosmosdb_sql_container.incidents.name}"
 }

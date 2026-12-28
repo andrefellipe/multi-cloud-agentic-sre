@@ -50,3 +50,26 @@ resource "azurerm_cosmosdb_sql_role_assignment" "operator_reads_ledger" {
   principal_id        = var.operator_object_id
   scope               = "${azurerm_cosmosdb_account.ledger.id}/dbs/${azurerm_cosmosdb_sql_database.sre.name}/colls/${azurerm_cosmosdb_sql_container.incidents.name}"
 }
+
+# --- The lab's lease and the stop job's records (u3; infrastructure-
+# specification.md, "Data roles") --------------------------------------------------
+# The lab tool runs as you. It writes the lease and the in-progress mark, which
+# no other identity may write (REQ-131.8, BR2.2), and status reads the job's
+# run records. The coding agent holds neither role, so its status prints both
+# parts as not readable with its sign-in (REQ-152.4).
+
+resource "azurerm_cosmosdb_sql_role_assignment" "operator_writes_lease" {
+  resource_group_name = azurerm_cosmosdb_account.ledger.resource_group_name
+  account_name        = azurerm_cosmosdb_account.ledger.name
+  role_definition_id  = azurerm_cosmosdb_sql_role_definition.lab_lease_writer.id
+  principal_id        = var.operator_object_id
+  scope               = "${azurerm_cosmosdb_account.ledger.id}/dbs/${azurerm_cosmosdb_sql_database.sre.name}/colls/${azurerm_cosmosdb_sql_container.lab_lease.name}"
+}
+
+resource "azurerm_cosmosdb_sql_role_assignment" "operator_reads_runs" {
+  resource_group_name = azurerm_cosmosdb_account.ledger.resource_group_name
+  account_name        = azurerm_cosmosdb_account.ledger.name
+  role_definition_id  = azurerm_cosmosdb_sql_role_definition.lab_run_reader.id
+  principal_id        = var.operator_object_id
+  scope               = "${azurerm_cosmosdb_account.ledger.id}/dbs/${azurerm_cosmosdb_sql_database.sre.name}/colls/${azurerm_cosmosdb_sql_container.lab_stop_runs.name}"
+}

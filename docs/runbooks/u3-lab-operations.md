@@ -38,7 +38,7 @@ The coding agent opens each pull request as the machine user. You approve it as 
 | 4 | `feat/REQ-130-budget-root` | The budget's own root, `tools/tf.sh budget`, the root in the workflow's plan loop (staged) | Land, approve the plan run, merge; apply the permanent root, then the budget root; read both back: [rollout step 4](#rollout-step-4-the-budgets-own-root-pr-4) |
 | 5 | `feat/REQ-130-test-budget` | The US$1 test budget; the budget root's `import` block removed | Approve the plan run, merge; apply the budget root; send back which alert emails arrived, and on which dates; run a read-only cost query: [rollout step 5](#rollout-step-5-the-test-budget-pr-5) |
 | 6 | `feat/REQ-131-lab-stop-job` | The stop job's code and its package | Merge |
-| 7 | `feat/REQ-131-lab-stop-permanent` | The job's app, containers, roles, outputs and alert rules | Approve the plan run, merge; apply between 5 and 50 minutes past the hour; deploy the package at once; watch its first 3 hours of runs; run the live tests |
+| 7 | `feat/REQ-131-lab-stop-permanent` | The job's app, containers, roles, outputs and alert rules | Approve the plan run, merge; apply between 5 and 50 minutes past the hour; deploy the package at once; watch its first 3 hours of runs; run the live tests: [rollout step 6](#rollout-step-6-the-jobs-permanent-resources-pr-7) |
 | 8 | `feat/REQ-152-lab-stop-drift-check` | The drift run's second part (staged), and the role-check role's two read actions | Land, merge; rerun the bootstrap step that defines the role-check role; read the next daily run |
 | 9 | `feat/REQ-131-lab-stop-lab-scope` | The job's rights on the lab; the 03:00 shutdown removed | Approve the plan run; merge only after PR 7 is applied and its live tests have passed. It takes effect at the next rebuild |
 | 10 | `feat/REQ-103-rancher-config-for-rebuild` | u1's Rancher configuration, made ready for the rebuild | Merge |
@@ -710,6 +710,8 @@ no Marketplace line
 
 ### What comes next
 
+- **PR 6**, `feat/REQ-131-lab-stop-job`, the stop job's code and package, needs only its merge (#111).
+- **PR 7**, `feat/REQ-131-lab-stop-permanent`, gives the job its app, roles and alert rules: [rollout step 6](#rollout-step-6-the-jobs-permanent-resources-pr-7). Steps 26 and 27 above wait for Azure's emails and for a month with Claude charges; PR 7 does not need their answers.
 - **PR 16**, `chore/REQ-130-remove-test-budget`, removes the test budget once you have sent back its emails, or 7 days after step 24's apply, whichever comes first (BR6.3). Its part of this runbook applies the budget root and reads back that only `budget-sre-lab` is left.
 - **The gate record**, PR 17, takes the budget proof: the lines you sent back in steps 23 to 27.
 
@@ -724,3 +726,326 @@ no Marketplace line
 - **No email within 7 days:** step 26.
 
 **Rollback.** Revert the pull request, in a pull request of its own that you approve and merge as in step 23. Then run steps 24 and 25 with the revert merged: the plan's summary is `Plan: 0 to add, 0 to change, 1 to destroy.`, the test budget, and nothing else; the apply prints `Apply complete! Resources: 0 added, 0 changed, 1 destroyed.`; and the read-back prints `budget-sre-lab` alone. The US$200 budget stays. The revert brings back the `import` block too, which Terraform skips while the budget is in the root's state.
+
+## Rollout step 6: the job's permanent resources (PR 7)
+
+`feat/REQ-131-lab-stop-permanent` gives the stop job of PR 6 its place in the permanent root, `infra/azure/permanent/`. The root starts to read the settings file, `infra/azure/lab-operations.json`. The pull request adds:
+- **The job's app**, `func-sre-labstop-<suffix>`, a fifth entry of u1's function app module, tagged `unit = u3`: one instance at most, none kept warm. Its app settings are the settings file's `lab`, `mark` and `job` sections as one JSON value, `LAB_SETTINGS`, the timer's schedule, the subscription, and the ledger's endpoint, database and containers. They hold no secret: the job signs in with its own identity.
+- **Two containers** in the ledger's database: `lab-lease`, which never expires, and `lab-stop-runs`, whose records expire after the settings file's 90 days.
+- **Four data roles**, each on one container. The job reads the lease, writes and reads its run records, and reads the incident ledger through u1's `ledger-reader`. You write the lease and read the run records, which the lab tool needs from PR 11 on. No one else holds a role that writes the lease.
+- **Four control-plane roles.** One lets the job list the subscription's resource groups, and is assigned to it at the subscription: this is the job's only right on Azure's control plane after this pull request, and it shows group names only. The other three let it read the lab, stop the cluster and deallocate the host; they are defined here, and PR 9 assigns them on the lab's own groups.
+- **Four outputs** that PR 9's lab root reads: the job's principal and the three role IDs. They are marked sensitive, so `tools/tf.sh permanent output` hides them.
+- **Four alert rules** on `log-sre-lab`, which notify `ag-ops`: `Lab stop job failed` (AR-1), `Lab stop job not running` (AR-2), `Lab notices held back - daily cap reached` (AR-3) and `Lab left stopped` (AR-4). Each email holds the rule's fixed text and no run data.
+- **The notifier's second prefix.** u1's notifier now admits the log search rules of `rg-sre-lab` too, and drops them without posting to Slack, as it drops every notice but the dead-letter one.
+
+The design estimates its cost at about US$2.10 a month, at Azure's list prices in US dollars: US$2.00 for the four rules, under US$0.10 for the job's host storage, under US$0.01 for the containers, and nothing for the runs, which stay within the plan's free grant. Your subscription is billed in reais.
+
+Nothing is staged, so of the landing steps you run 1, 2, 3, 9, 10, 11 and 12, as for PR 5 in step 23. Steps 28 to 37 need the Azure CLI, signed in as yourself with `az login`, and Terraform 1.17.1, as in [azure-lab.md](azure-lab.md). Every time below is UTC. The lab stays absent until PR 14's first rebuild, as [the order](#the-order) says, and every live test here runs with it absent.
+
+### 28. Plan and merge PR 7 (you)
+
+Run steps 1, 2, 3, 9, 10, 11 and 12 with PR 7's number. At these steps, expect:
+- **Step 1:** `landing feat/REQ-131-lab-stop-permanent`. The landing folder that the step names is never made.
+- **Steps 2 and 3:** `opened by the machine user`, then `checkout at main`.
+- **Step 9:** the pull request changes the permanent root, so run this step. Its last block must print these eleven lines; send them back:
+
+  ```
+  budget: no-nat-gateway: pass
+  budget: role-scope: pass
+  budget: lab-stop-roles: pass
+  lab: no-nat-gateway: pass
+  lab: role-scope: pass
+  lab: lab-stop-roles: pass
+  permanent: no-nat-gateway: pass
+  permanent: role-scope: pass
+  permanent: role-scope: the coding agent's read-only assignment at the subscription passed through its exception (REQ-013.2)
+  permanent: role-scope: 1 of the stop job's assignments passed through its exception (REQ-152.3)
+  permanent: lab-stop-roles: pass
+  ```
+
+  The tenth line is new: the job's group list at the subscription, which passes through the exception of PR 2. Then read the count lines with step 23's block:
+
+  ```
+  gh run view "$RUN_ID" --log | grep -oE '(budget|lab|permanent): [0-9]+ to add, [0-9]+ to change, [0-9]+ to destroy\.'
+  ```
+
+  Send back the three lines. The `permanent:` line is the one this pull request changes, and should be this one:
+
+  ```
+  permanent: 46 to add, 11 to change, 16 to destroy.
+  ```
+
+  That is PR 5's line, `permanent: 16 to add, 10 to change, 16 to destroy.`, with the 30 resources that step 30 lists to add, and one more change: the notifier's settings. The action group's change, the other one of step 30, is already among PR 5's ten: CI's placeholder for your email address changes it. These counts were worked out from the configuration before CI planned it. If the `permanent:` line differs, send it back and wait for the agent's answer before you merge.
+- **Step 10:** send back the line of checks.
+
+### 29. Check that the lab is absent (you)
+
+This reads whether the lab's three resource groups exist:
+
+```
+for group in rg-sre-lab-env rg-sre-lab-aks-nodes rg-sre-lab-cae; do echo "$group $(az group exists --name "$group")"; done
+```
+
+It must print three lines, each ending with `false`; send them back. If one ends with `true`, the lab is up: stop there and send back the lines. The job would find it, and before PR 9 it cannot read it, so every run would fail.
+
+### 30. Apply the permanent root between runs (you)
+
+After step 12, this checkout must hold PR 7's merge:
+
+```
+[ "$(git branch --show-current)" = main ] && git log -1 --format=%s
+```
+
+It must print the pull request's title, ending with its number, `(#<pr-number>)`. If it prints nothing, this checkout is not on `main`: stop there.
+
+Plan the permanent root into a saved plan:
+
+```
+tools/tf.sh permanent plan -out=permanent.tfplan
+```
+
+Its summary, the line that begins with `Plan:`, must be this one; send it back:
+
+```
+Plan: 30 to add, 2 to change, 0 to destroy.
+```
+
+This count is worked out from the configuration and from your state, whose plan showed `No changes.` after PR 5. Above the summary, the plan lists these 30 resources, which `will be created`:
+- the nine of the job's app, under `module.function_app["labstop"]`: its identity, its host's storage account, the deployment container, the identity's two roles on that account, its plan, its site, and the two updates that turn basic publishing off, `["ftp"]` and `["scm"]`;
+- `azurerm_role_assignment.function_publishes_telemetry["labstop"]`: the job's identity publishes to `appi-sre-lab`, as u1's apps do;
+- `azurerm_cosmosdb_sql_container.lab_lease` and `azurerm_cosmosdb_sql_container.lab_stop_runs`;
+- four `azurerm_cosmosdb_sql_role_definition`s: `lab_lease_reader`, `lab_run_writer`, `lab_lease_writer` and `lab_run_reader`;
+- five `azurerm_cosmosdb_sql_role_assignment`s: `lab_stop_reads_lease`, `lab_stop_writes_runs`, `lab_stop_reads_ledger`, `operator_writes_lease` and `operator_reads_runs`;
+- four `azurerm_role_definition`s: `lab_stop_group_list`, `lab_stop_reader`, `lab_stop_cluster` and `lab_stop_host`;
+- `azurerm_role_assignment.lab_stop_lists_groups`;
+- four `azurerm_monitor_scheduled_query_rules_alert_v2`s: `lab_stop_failed`, `lab_stop_not_running`, `lab_notices_held_back` and `lab_left_stopped`.
+
+It lists these two, which `will be updated in-place`:
+- `module.function_app["notifier"].azapi_resource.site`: its body's `ALERT_RULE_ID_PREFIXES` gains the second prefix. The plan may show the body as a sensitive value;
+- `azurerm_monitor_action_group.ops`: its webhook's `service_uri` becomes `(known after apply)`. The notifier's address does not change: Terraform only learns it again after the notifier's update.
+
+Several lines hold the subscription's ID, the role definitions' scopes for example: do not copy them. If the plan lists anything else, anything to destroy, or its summary differs, stop there: do not apply, remove the saved plan with the block after next, and send back the summary.
+
+Check that neither the saved plan nor anything else of the root can reach Git:
+
+```
+git status --short -- infra/azure
+```
+
+It must print nothing.
+
+**The notifier restarts.** Its site's update sends the whole list of its settings, so Azure then holds exactly the list that Terraform writes: the same values as now, with the second prefix, and without any setting added by hand. Microsoft's [site update strategies in Flex Consumption](https://learn.microsoft.com/en-us/azure/azure-functions/flex-consumption-site-updates) say that a settings change is a site update, and that the default strategy, `Recreate`, which u1's module keeps, restarts every instance and ends any execution in progress. The restart takes the notifier away for a moment. The only notice it posts to Slack is the dead-letter one, whose email still reaches you through `ag-ops`.
+
+The job is new and runs nothing yet, but each later apply that changes its settings restarts it too, so apply between 5 and 50 minutes past the hour every time:
+
+```
+date -u +%M
+```
+
+It prints the minutes past the hour. Run the next block only if they are from 05 to 50; otherwise wait and run this one again.
+
+```
+tools/tf.sh permanent apply permanent.tfplan
+```
+
+It must print `Apply complete! Resources: 30 added, 2 changed, 0 destroyed.`; send that line back, with the date and time.
+
+```
+rm infra/azure/permanent/permanent.tfplan
+```
+
+### 31. Deploy the job's package at once (you)
+
+Within 30 minutes of the apply, AR-2 sends you `Lab stop job not running`. Its query counts the job's runs over the last 2 hours, and a job that has not run yet has none. The email is expected, even when you deploy at once; send back the time it arrived. AR-2 resolves itself once the job has run, and a resolved notice follows. Deploy now, so that it resolves after the next hour's run:
+- [tools/deploy/functions.md](../../tools/deploy/functions.md), step 2: build the packages. Send back the `labstop` line.
+- The same page, step 3: deploy the `labstop` package alone, with its time check first. u1's four apps need no deployment: their packages changed with PR 6's code, but nothing of theirs calls it.
+- The same page, step 4: the functions of the five apps, and the names of the job's settings. Send back the settings line.
+
+### 32. Watch the job's first three runs (you)
+
+The job runs on the hour. After the third run since the deployment, at 10 minutes past the hour or later, read the job's events in `log-sre-lab`. This is a read, and prints only each run's time and codes:
+
+```
+wid="$(az resource show --resource-group rg-sre-lab --name log-sre-lab --resource-type Microsoft.OperationalInsights/workspaces --query properties.customerId --output tsv)" && az rest --method post --url "https://api.loganalytics.io/v1/workspaces/$wid/query" --resource https://api.loganalytics.io --body '{"query":"AppTraces | where TimeGenerated > ago(4h) | where AppRoleName startswith \"func-sre-labstop-\" and Message == \"lab-stop-run\" | order by TimeGenerated asc | project runAt = format_datetime(TimeGenerated, \"yyyy-MM-dd HH:mm\"), decision = tostring(Properties.decision), labState = tostring(Properties.labState), errorCode = tostring(Properties.errorCode)"}' --query "tables[0].rows" --output tsv --only-show-errors
+```
+
+It prints one line for each run of the last 4 hours, its fields separated by tabs: the time the run's event was written, its decision, the lab's state and, for a failed run only, its error code. It must print three lines, each holding its time, then `lab-absent` and `absent`, and nothing after them; send them back. The block was written from the query of [azure-lab.md](azure-lab.md) and has not been run before.
+
+During these 3 hours, after AR-2's resolved notice from step 31, no email may come from AR-1 or AR-2. If one comes, send back its rule's name and the time it arrived.
+
+### 33. Live test: a failed run that writes its record (you)
+
+For one run, the job's `AZURE_SUBSCRIPTION_ID` names a subscription that does not exist, all zeros. Its first read of Azure, the list of resource groups, then fails. The run records `failed`, with `lab-unreadable`, and the invocation fails, which AR-1 reads (REQ-131.15). A broken lease would prove nothing here: with the lab absent, a run never reads the lease.
+
+A settings change restarts the job, so change it between 5 and 50 minutes past the hour:
+
+```
+date -u +%M
+```
+
+Run the next block only if the minutes are from 05 to 50.
+
+```
+az functionapp config appsettings set --resource-group rg-sre-lab --name "func-sre-labstop-$(tools/tf.sh permanent output -raw name_suffix)" --settings "AZURE_SUBSCRIPTION_ID=00000000-0000-0000-0000-000000000000" --output none --only-show-errors && echo "subscription setting changed"
+```
+
+It must print `subscription setting changed`.
+
+The next run, on the hour, fails. AR-1's email, `Lab stop job failed`, must arrive within 30 minutes of that hour. Send back this line, with the hour of the run and the time the email arrived:
+
+```
+AR-1 after a failed read: run at <hh>:00, email at <hh:mm>
+```
+
+If no email has come by 30 minutes past the hour, send back `no AR-1 email within 30 minutes` instead. Either way, put the setting back before 50 past that hour, after the date check above. The block passes the subscription's ID from your sign-in straight into the setting, so it is never printed:
+
+```
+az functionapp config appsettings set --resource-group rg-sre-lab --name "func-sre-labstop-$(tools/tf.sh permanent output -raw name_suffix)" --settings "AZURE_SUBSCRIPTION_ID=$(az account show --query id --output tsv)" --output none --only-show-errors && echo "subscription setting restored"
+```
+
+It must print `subscription setting restored`. This compares the setting with your sign-in's subscription, and prints neither:
+
+```
+[ "$(az functionapp config appsettings list --resource-group rg-sre-lab --name "func-sre-labstop-$(tools/tf.sh permanent output -raw name_suffix)" --query "[?name=='AZURE_SUBSCRIPTION_ID'].value | [0]" --output tsv --only-show-errors)" = "$(az account show --query id --output tsv)" ] && echo "subscription setting matches" || echo "subscription setting differs"
+```
+
+It must print `subscription setting matches`; send that line back. If it prints `subscription setting differs`, run the restoring block again. Applying the permanent root would not put the setting back: u1's module sends the app's settings inside the app's own resource, and Azure leaves them out when it returns that resource, so Terraform sees no drift.
+
+After the next run, at 10 minutes past the hour or later, run step 32's block. Its last two lines must be the failed run's, holding `failed`, `unknown` and `lab-unreadable`, then the next run's, holding `lab-absent` and `absent`; send back those two lines. AR-1 resolves itself after an hour with no failed run, and a resolved notice follows.
+
+### 34. Live test: a run that fails before it writes (you)
+
+For one run, the job's `COSMOS_ENDPOINT` names an address that does not answer: `192.0.2.1`, an address set aside for documentation, which no network routes. The job then cannot read its newest run record, its first read, nor write this run's. Its invocation fails, which AR-1 reads (REQ-131.15).
+
+```
+date -u +%M
+```
+
+Run the next block only if the minutes are from 05 to 50.
+
+```
+az functionapp config appsettings set --resource-group rg-sre-lab --name "func-sre-labstop-$(tools/tf.sh permanent output -raw name_suffix)" --settings "COSMOS_ENDPOINT=https://192.0.2.1/" --output none --only-show-errors && echo "ledger endpoint changed"
+```
+
+It must print `ledger endpoint changed`.
+
+The next run, on the hour, fails, and AR-1's email must arrive within 30 minutes of that hour. Send back this line:
+
+```
+AR-1 after a failed write: run at <hh>:00, email at <hh:mm>
+```
+
+If no email has come by 30 minutes past the hour, send back `no AR-1 email within 30 minutes` instead. Either way, put the setting back before 50 past that hour, after the date check above. The block passes the ledger's endpoint from the permanent root's outputs straight into the setting:
+
+```
+az functionapp config appsettings set --resource-group rg-sre-lab --name "func-sre-labstop-$(tools/tf.sh permanent output -raw name_suffix)" --settings "COSMOS_ENDPOINT=$(tools/tf.sh permanent output -raw ledger_endpoint)" --output none --only-show-errors && echo "ledger endpoint restored"
+```
+
+It must print `ledger endpoint restored`.
+
+```
+[ "$(az functionapp config appsettings list --resource-group rg-sre-lab --name "func-sre-labstop-$(tools/tf.sh permanent output -raw name_suffix)" --query "[?name=='COSMOS_ENDPOINT'].value | [0]" --output tsv --only-show-errors)" = "$(tools/tf.sh permanent output -raw ledger_endpoint)" ] && echo "ledger endpoint matches" || echo "ledger endpoint differs"
+```
+
+It must print `ledger endpoint matches`; send that line back. If it prints `ledger endpoint differs`, run the restoring block again.
+
+After the next run, at 10 minutes past the hour or later, run step 32's block. Its last two lines must be the failed run's, holding `failed`, `unknown` and `record-write-failed`, then the next run's, holding `lab-absent` and `absent`; send back those two lines. The failed run's event still reaches the workspace: the job writes it to Application Insights, not to the ledger.
+
+### 35. Live test: a job that stops running (you)
+
+The job's timer is turned off for at least 7 hours, while the lab is absent, with the app setting `AzureWebJobs.lab_stop.Disabled` ([How to disable functions in Azure Functions](https://learn.microsoft.com/en-us/azure/azure-functions/disable-function)). AR-2 must notice that the job has stopped running (REQ-131.16). Then a platform metric of the app is read, to learn whether it shows the hours without a run as zeros or as a gap.
+
+Turn the timer off after a run, between 5 and 50 minutes past the hour:
+
+```
+date -u +%M
+```
+
+Run the next block only if the minutes are from 05 to 50.
+
+```
+az functionapp config appsettings set --resource-group rg-sre-lab --name "func-sre-labstop-$(tools/tf.sh permanent output -raw name_suffix)" --settings "AzureWebJobs.lab_stop.Disabled=true" --output none --only-show-errors && echo "timer off"
+```
+
+It must print `timer off`. The run at the top of this hour is the last one. AR-2's email, `Lab stop job not running`, must arrive within 2 hours 30 minutes of it. Send back this line, with the hour of the last run and the time the email arrived:
+
+```
+AR-2 after the timer was turned off: last run at <hh>:00, email at <hh:mm>
+```
+
+If none has come within 2 hours 30 minutes, send back `no AR-2 email within 2 hours 30 minutes` instead, and leave the timer off all the same.
+
+At least 7 hours after the last run, between 5 and 50 minutes past the hour, turn the timer on again by removing the setting:
+
+```
+date -u +%M
+```
+
+Run the next block only if the minutes are from 05 to 50.
+
+```
+az functionapp config appsettings delete --resource-group rg-sre-lab --name "func-sre-labstop-$(tools/tf.sh permanent output -raw name_suffix)" --setting-names AzureWebJobs.lab_stop.Disabled --output none --only-show-errors && echo "timer setting removed"
+```
+
+It must print `timer setting removed`. This counts the job's settings whose names begin with `AzureWebJobs.`:
+
+```
+az functionapp config appsettings list --resource-group rg-sre-lab --name "func-sre-labstop-$(tools/tf.sh permanent output -raw name_suffix)" --query "length([?starts_with(name, 'AzureWebJobs.')])" --output tsv --only-show-errors
+```
+
+It must print `0`.
+
+Then read the metric over the last 12 hours, one value an hour:
+
+```
+az monitor metrics list --resource "func-sre-labstop-$(tools/tf.sh permanent output -raw name_suffix)" --resource-group rg-sre-lab --resource-type Microsoft.Web/sites --metrics OnDemandFunctionExecutionCount --aggregation Total --interval 1h --offset 12h --query "value[0].timeseries[0].data[].[timeStamp, total]" --output tsv --only-show-errors
+```
+
+It prints one line for each hour, its start time, then the hour's count of executions. Send back the lines of the hours the timer was off. An hour with `0.0` after its time is a zero; an hour with nothing after its time is a gap. If those hours show zeros, the design adds a metric alert on this metric as a backstop to AR-2, in a pull request of its own, which the agent opens: AR-2 is held back while the workspace's daily cap holds, and a platform metric is not. If they show gaps, a metric alert could not tell them from a quiet hour, and no backstop is added. The block was written from the [az monitor metrics reference](https://learn.microsoft.com/en-us/cli/azure/monitor/metrics) and has not been run before.
+
+After the next run, at 10 minutes past the hour or later, run step 32's block. Its last line must hold `lab-absent` and `absent`; send it back. AR-2 resolves itself, and a resolved notice follows.
+
+### 36. Live test: AR-3's query (you)
+
+AR-3 fires when the workspace reaches its daily cap. The cap is not forced here: this runs AR-3's query once, over the last day, to show that the workspace takes it (REQ-131.16). It is a read:
+
+```
+wid="$(az resource show --resource-group rg-sre-lab --name log-sre-lab --resource-type Microsoft.OperationalInsights/workspaces --query properties.customerId --output tsv)" && az rest --method post --url "https://api.loganalytics.io/v1/workspaces/$wid/query" --resource https://api.loganalytics.io --body '{"query":"_LogOperation | where TimeGenerated > ago(1d) | where Category =~ \"Ingestion\" | where Detail contains \"OverQuota\" | count"}' --query "tables[0].rows[0][0]" --output tsv --only-show-errors
+```
+
+It must print a number, `0` unless the cap was reached in the last day; send it back. A line that begins with `ERROR:` means the query failed: send back only the words between `ERROR:` and the first bracket.
+
+### 37. Live test: AR-4's query over seeded events (you)
+
+AR-4 reminds you of a lab left stopped: it fires when the job's newest event of the last 2 hours says the lab is stopped, and has been for 48 hours or more (REQ-130.5). With the lab absent, no real event says that, so this block runs AR-4's query on three seeded events in place of `AppTraces`: stopped for 47 hours, 30 minutes old; stopped for 48 hours, 30 minutes old; and stopped for 50 hours, but 3 hours old. Each is checked on its own. The query is the rule's, with the settings file's `notices.stopped_after_hours`, 48, written out, and `func-sre-labstop-seeded` in place of the app's name. The events are made with `print` rather than a `datatable`, which takes only fixed times, since the query compares each event's time with `ago(2h)`. It is a read, and writes nothing to the workspace:
+
+```
+wid="$(az resource show --resource-group rg-sre-lab --name log-sre-lab --resource-type Microsoft.OperationalInsights/workspaces --query properties.customerId --output tsv)" && az rest --method post --url "https://api.loganalytics.io/v1/workspaces/$wid/query" --resource https://api.loganalytics.io --body '{"query":"let ar4 = (T: (TimeGenerated: datetime, AppRoleName: string, Message: string, Properties: dynamic)) { T | where TimeGenerated > ago(2h) | where AppRoleName =~ \"func-sre-labstop-seeded\" and Message == \"lab-stop-run\" | top 1 by TimeGenerated desc | where tostring(Properties.labState) == \"stopped\" | where todouble(Properties.hoursStopped) >= 48 | count }; let seed = (age: timespan, hours: string) { print TimeGenerated = ago(age), AppRoleName = \"func-sre-labstop-seeded\", Message = \"lab-stop-run\", Properties = bag_pack(\"labState\", \"stopped\", \"hoursStopped\", hours) }; union (ar4(seed(30m, \"47.0\")) | extend seeded = \"47 hours, 30 minutes old\"), (ar4(seed(30m, \"48.0\")) | extend seeded = \"48 hours, 30 minutes old\"), (ar4(seed(3h, \"50.0\")) | extend seeded = \"50 hours, 3 hours old\") | project seeded, found = Count | order by seeded asc"}' --query "tables[0].rows" --output tsv --only-show-errors
+```
+
+It must print these three lines, each seeded event and the rows AR-4 finds for it, separated by a tab; send them back:
+
+```
+47 hours, 30 minutes old	0
+48 hours, 30 minutes old	1
+50 hours, 3 hours old	0
+```
+
+Only the 48-hour event makes AR-4 fire. Step 32 showed that the job's real events carry the attributes AR-4 reads, `labState` among them; `hoursStopped` is set only once the lab is stopped, and the first real reminder, after PR 14's first stop, shows it. The block was written from Microsoft's KQL reference and has not been run before. A line that begins with `ERROR:` means the query failed: send back only the words between `ERROR:` and the first bracket.
+
+### What comes next
+
+- **PR 8**, `feat/REQ-152-lab-stop-drift-check`, adds the job's roles to the daily drift run.
+- **PR 9**, `feat/REQ-131-lab-stop-lab-scope`, assigns the job's three lab roles and removes the Rancher host's 03:00 shutdown. It waits until steps 33 to 37 have passed, as [the order](#the-order) says.
+- **The gate record**, PR 17, takes the job's proof: the lines you sent back in steps 28 to 37.
+
+**If something fails.**
+- **Step 30's plan** lists anything to destroy, anything not listed there, or another summary: do not apply. Remove the saved plan with its `rm` block, and send back the summary.
+- **Step 30's apply** stops with a line that begins with `Error:`: the resources Terraform made before it stay, and its state knows them. Remove the saved plan with its `rm` block, and send back that line, with any ID in it replaced by `<id>`. Once the fix is merged, run step 30 again: its plan then lists only what is left to make.
+- **Step 31's deployment** ends with an error: AR-2 stays fired until the job runs. Send back the error's last line. Deploying again is safe.
+- **Step 32** prints another code than `lab-absent` and `absent`, or fewer lines than runs: send back the lines. A line ending with an error code means that run failed, and AR-1 tells you too.
+- **A live test's email** does not arrive in time: the proof fails. Send back the line its step names, and the agent raises it with you before PR 9. Put the setting back all the same.
+- **A check prints `differs`:** run its restoring block again, and never print the setting's value to compare it by eye.
+- **An alert rule that misfires** is turned off with `enabled = false` in a pull request, never by hand, which Terraform would not see.
+
+**Rollback.** A plain revert does not work here: its apply would delete the two containers, which the ledger's delete lock refuses. So, on your word, the agent opens a pull request that removes the job's app, its rights, its rules, its outputs and the notifier's second prefix, and keeps the two containers and your two data roles, which cost nothing at rest. If PR 9 is merged, roll it back first: it brings back the 03:00 shutdown, and stops the lab root reading the job's outputs. You approve and merge the pull request as in step 28, and apply it as in step 30, between 5 and 50 minutes past the hour. Its plan's summary should be `Plan: 0 to add, 2 to change, 24 to destroy.`: the 30 resources of step 30 but the containers, your two data roles and their two assignments; and the notifier and the action group, changed back. That count is worked out from this configuration.
