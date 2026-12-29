@@ -8,7 +8,9 @@
 # telemetry stores, the alert rules and their action groups
 # (monitoring.tf), and the pipeline: Service Bus (service_bus.tf), the incident
 # ledger (cosmos.tf) and the four function apps (functions.tf). PR 5 adds the
-# Foundry resource, the registry and the tool gateway.
+# Foundry resource, the registry and the tool gateway. u3 adds the lab stop
+# job: a fifth function app, its containers and data roles in cosmos.tf, its
+# control-plane roles (lab_stop.tf) and its alert rules (lab_stop_alerts.tf).
 #
 # infra/azure/bootstrap.sh, not this root, creates the state storage, the App
 # Configuration store and the CI plan identity. The budget has a root of its
@@ -25,6 +27,13 @@ locals {
 
   lab_zone_name    = "lab.${var.domain_name}"
   rancher_hostname = "rancher.${local.lab_zone_name}"
+
+  # The lab's operations settings: one file for this root, the lab root, the
+  # stop job and the lab tool (agents/contracts/lab_operations.py checks it).
+  # This root reads the job's sections into its app settings, the record
+  # expiry into lab-stop-runs, and the reminder's threshold, repeat and cost
+  # into alert rule AR-4. A change reaches the job when this root is applied.
+  lab_operations = jsondecode(file("${path.module}/../lab-operations.json"))
 }
 
 resource "azurerm_resource_group" "permanent" {

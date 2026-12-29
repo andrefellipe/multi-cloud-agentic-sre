@@ -136,7 +136,7 @@ output "ledger_endpoint" {
 }
 
 output "function_apps" {
-  description = "The four function apps, by short name: the app a package is deployed to, and its host storage account (tools/deploy/functions.md)."
+  description = "The five function apps, by short name: the app a package is deployed to, and its host storage account (tools/deploy/functions.md)."
   value = {
     for key, app in module.function_app : key => {
       name            = app.name
@@ -152,6 +152,38 @@ output "alert_webhook_urls" {
     intake   = local.lab_alert_webhooks["intake"]
     notifier = "https://${module.function_app["notifier"].host_name}/api/notify"
   }
+}
+
+# --- The lab stop job (u3; infrastructure-specification.md, "Outputs the lab root
+# reads") ------------------------------------------------------------------------
+# The lab root assigns the job its reader, cluster and host roles on the lab's
+# groups and resources, reading these as local.permanent. Each is exactly the
+# expression below: tools/ci/check_plan.py (rule lab-stop-roles) checks that.
+# An object ID, and role definition IDs that hold the subscription ID, so all
+# four are sensitive.
+
+output "lab_stop_principal_id" {
+  description = "The lab stop job's identity: the principal the lab root's assignments name."
+  value       = module.function_app["labstop"].principal_id
+  sensitive   = true
+}
+
+output "lab_stop_reader_role_id" {
+  description = "The role definition sre-lab-stop-reader, which the lab root assigns on each lab group."
+  value       = azurerm_role_definition.lab_stop_reader.role_definition_resource_id
+  sensitive   = true
+}
+
+output "lab_stop_cluster_role_id" {
+  description = "The role definition sre-lab-stop-cluster, which the lab root assigns on the cluster."
+  value       = azurerm_role_definition.lab_stop_cluster.role_definition_resource_id
+  sensitive   = true
+}
+
+output "lab_stop_host_role_id" {
+  description = "The role definition sre-lab-stop-host, which the lab root assigns on the Rancher host."
+  value       = azurerm_role_definition.lab_stop_host.role_definition_resource_id
+  sensitive   = true
 }
 
 # --- Foundry, the registry and the tool gateway (plan Step 33) ----------------------

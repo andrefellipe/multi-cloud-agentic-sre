@@ -11,7 +11,8 @@
 # the pipeline's own metrics (Intake errors, Ledger failures, Start failures,
 # Slow record), which need the telemetry port of PR 5; Model call failures and
 # Slow session, with the agent session of PR 5; and the two guards "Too many
-# series" and "Demo log volume".
+# series" and "Demo log volume". u3's lab stop job adds four log search rules
+# of its own, also to ag-ops, in lab_stop_alerts.tf.
 
 # --- Logs and traces (REQ-024, REQ-130.2) ---------------------------------------
 
@@ -65,8 +66,9 @@ resource "azurerm_application_insights" "demo" {
   tags = local.tags
 }
 
-# The pipeline's own logs and traces: the four function apps today, the agent
-# session and the tool gateway from PR 5 (LC12). Entra ID only: the connection
+# The pipeline's own logs and traces: the four function apps and u3's lab stop
+# job, the agent session and the tool gateway from PR 5 (LC12). The lab stop
+# job's alert rules read them here (lab_stop_alerts.tf). Entra ID only: the connection
 # string is an address, not a credential, and each writer's identity holds
 # Monitoring Metrics Publisher on this one resource (functions.tf). It has no
 # cap of its own: the workspace's 0.5 GB a day bounds it.

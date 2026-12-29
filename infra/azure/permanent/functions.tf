@@ -1,8 +1,8 @@
 # The pipeline's four function apps (plan Step 28; LC2a, LC2b, LC5, LC9, LC20;
-# infrastructure-specification.md, resource and identity tables). Each is its
-# own app with its own identity, plan and storage (modules/function_app), so
-# each concurrency cap is its own (SC-1, REQ-130.3) and each identity holds only
-# what its app needs (SD-1).
+# infrastructure-specification.md, resource and identity tables), and u3's
+# lab stop job. Each is its own app with its own identity, plan and storage
+# (modules/function_app), so each concurrency cap is its own (SC-1,
+# REQ-130.3) and each identity holds only what its app needs (SD-1).
 #
 # Terraform creates the apps empty. Their code is deployed by you, from the
 # packages tools/build/package.py builds (tools/deploy/functions.md).
@@ -24,11 +24,14 @@ locals {
   }
 
   # Which alert rules each receiver takes a notification from: the demo's
-  # Prometheus rule groups for the intake, the operations metric alerts for the
-  # notifier, both only of this resource group. Prefixes, not the rules' own
-  # IDs: a rule names its action group, and the action group names the app.
-  intake_rule_id_prefix   = "${azurerm_resource_group.permanent.id}/providers/Microsoft.AlertsManagement/prometheusRuleGroups/"
-  notifier_rule_id_prefix = "${azurerm_resource_group.permanent.id}/providers/Microsoft.Insights/metricAlerts/"
+  # Prometheus rule groups for the intake; for the notifier, the operations
+  # metric alerts and the log search alerts (u3's lab stop rules,
+  # lab_stop_alerts.tf); all only of this resource group. Prefixes, not the
+  # rules' own IDs: a rule names its action group, and the action group names
+  # the app. The webhook compares them in lower case (agents/secure_webhook.py).
+  intake_rule_id_prefix       = "${azurerm_resource_group.permanent.id}/providers/Microsoft.AlertsManagement/prometheusRuleGroups/"
+  notifier_rule_id_prefix     = "${azurerm_resource_group.permanent.id}/providers/Microsoft.Insights/metricAlerts/"
+  notifier_log_rule_id_prefix = "${azurerm_resource_group.permanent.id}/providers/Microsoft.Insights/scheduledQueryRules/"
 
   function_apps = {
     # LC2a: answers Azure Monitor and puts the alert on the queue.
@@ -96,9 +99,36 @@ locals {
         ENTRA_TENANT_ID           = data.azurerm_client_config.current.tenant_id
         WEBHOOK_AUDIENCE          = local.webhook_audience["notifier"]
         WEBHOOK_REQUIRED_ROLE     = local.webhook_role_value
-        ALERT_RULE_ID_PREFIXES    = local.notifier_rule_id_prefix
+        ALERT_RULE_ID_PREFIXES    = join(",", [local.notifier_rule_id_prefix, local.notifier_log_rule_id_prefix])
         DEAD_LETTER_ALERT_RULE    = local.dead_letter_alert_name
         DEAD_LETTER_QUEUE_LABELS  = join(",", [azurerm_servicebus_queue.alerts.name, azurerm_servicebus_queue.session_starts.name])
+      }
+    }
+
+    # u3: the lab stop job (LSD-1, REQ-131.3 to REQ-131.7). A timer, on the
+    # hour, that stops the lab when nothing holds it up, and records each run
+    # (agents/functions/labstop). One instance at most, the module's cap for
+    # every app, so two runs never overlap (REQ-131.7). Its control-plane
+    # roles are in lab_stop.tf, its data roles in cosmos.tf.
+    labstop = {
+      http_concurrency    = null
+      service_bus_trigger = false
+      tags                = { unit = "u3" }
+      settings = {
+        # The timer reads its schedule as %LAB_STOP_SCHEDULE%, so it is not in code.
+        LAB_STOP_SCHEDULE = local.lab_operations.job.schedule
+        # The job's sections of the settings file, as compact JSON: jsonencode
+        # sorts the keys, as JobSettings.to_app_setting does.
+        LAB_SETTINGS          = jsonencode({ lab = local.lab_operations.lab, mark = local.lab_operations.mark, job = local.lab_operations.job })
+        AZURE_SUBSCRIPTION_ID = data.azurerm_client_config.current.subscription_id
+        COSMOS_ENDPOINT       = azurerm_cosmosdb_account.ledger.endpoint
+        COSMOS_DATABASE       = azurerm_cosmosdb_sql_database.sre.name
+        COSMOS_CONTAINER      = azurerm_cosmosdb_sql_container.incidents.name
+        LAB_LEASE_CONTAINER   = azurerm_cosmosdb_sql_container.lab_lease.name
+        LAB_RUNS_CONTAINER    = azurerm_cosmosdb_sql_container.lab_stop_runs.name
+        # SRE_STALE_SESSION_MINUTES is not set, here or for any of u1's apps, so
+        # the job counts a session as open by u1's own default, 15 minutes
+        # (agents/contracts/settings.py), and the two cannot differ.
       }
     }
   }
@@ -117,7 +147,8 @@ module "function_app" {
   resource_group_name = azurerm_resource_group.permanent.name
   resource_group_id   = azurerm_resource_group.permanent.id
   location            = local.location
-  tags                = local.tags
+  # An entry may add tags of its own: the stop job's unit = "u3".
+  tags = merge(local.tags, try(each.value.tags, {}))
 
   http_concurrency            = each.value.http_concurrency
   telemetry_connection_string = azurerm_application_insights.lab.connection_string

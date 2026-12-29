@@ -50,3 +50,11 @@ REQ-131.10
 REQ-131.14
 REQ-131.15
 REQ-152.2
+
+# PR 7 (feat/REQ-131-lab-stop-permanent): the job's permanent resources: its app
+# and settings, containers, control-plane and data roles, the outputs the lab root
+# reads, alert rules AR-1 to AR-4, and the notifier's second prefix. Its other
+# requirements (REQ-131.3, .4, .6, .7, .8, .14, .15, .17, REQ-130.5, REQ-152.2,
+# REQ-152.3, REQ-103.5, REQ-102.1) are listed above. REQ-131.15 now has its alert.
+REQ-131.16
+REQ-152.4
